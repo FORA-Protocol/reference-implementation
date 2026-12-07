@@ -9,16 +9,12 @@ import (
 	"testing"
 
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
-	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	sharedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo/repotest"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service/servicetest"
 )
 
@@ -85,45 +81,16 @@ func TestPushResources_AtomicRollbackOnMidBatchFailure(t *testing.T) {
 	ctx := context.Background()
 	pool := servicetest.AcquireTestDB(t, ctx)
 
-	// The seat's domain is this Exchange's own domain: the push resolves the
-	// seat from EXCHANGE_DOMAIN, not from the entry's domain. No public RPC
-	// creates a seat, so it is arranged through repo.SeatProvisionRepo, the port
-	// a deployment's boot fixture provisions its seats through.
-	repotest.SeedSeat(t, ctx, pool, repotest.Seat{ID: "t1", Domain: pushTestExchangeDomain, Ed25519KeyRef: "k"})
-	// The site both entries are pushed for, under the payee its manifest
-	// attests, listed active on the seat. Without all three the push is refused
-	// before any upsert runs and the rollback under test never happens.
-	repotest.SeedSite(t, ctx, pool, repotest.Site{
-		SeatTenantID: "t1",
-		Domain:       pushTestSiteDomain,
-		PublisherID:  "owner-" + pushTestSiteDomain,
-		NewPublisher: true,
-	})
-
+	// The site both entries are pushed for must be registered and listed, or the
+	// push is refused before any upsert runs and the rollback under test never
+	// happens; newPushService arranges both.
 	realRepo := repo.NewCatalogRepo(sqlc.New(pool))
-	failing := &failOnNthUpsertTx{CatalogRepo: realRepo, failAt: 2}
-	queries := sqlc.New(pool)
-	svc := service.NewCatalogService(service.CatalogDeps{
-		Catalog:        failing,
-		Tenants:        repo.NewTenantReadRepo(queries),
-		Sites:          repo.NewPublisherDomainReadRepo(queries),
-		Listings:       repo.NewPublisherListingReadRepo(queries),
-		Registry:       nopRegistry{},
-		Manifests:      authorizeAllManifests{},
-		TxRunner:       sharedb.PoolRunner{Pool: pool},
-		ExchangeDomain: pushTestExchangeDomain,
-	})
+	svc := newPushService(t, ctx, pool, &failOnNthUpsertTx{CatalogRepo: realRepo, failAt: 2})
 
-	_, err := svc.PushResources(ctx, &forav1.PushResourcesRequest{
-		Exchange: pushTestExchangeDomain,
-		Ver:      helpers.ProtocolVersion,
-		TenantId: "t1",
-		CallerId: pushTestSiteDomain,
-		Entries: []*forav1.ResourceEntry{
-			{Domain: pushTestSiteDomain, Path: "/a"},
-			{Domain: pushTestSiteDomain, Path: "/b"},
-		},
-	}, service.PushSourceOther)
+	err := push(ctx, svc,
+		&forav1.ResourceEntry{Domain: pushTestSiteDomain, Path: "/a"},
+		&forav1.ResourceEntry{Domain: pushTestSiteDomain, Path: "/b"},
+	)
 	if err == nil {
 		t.Fatal("expected PushResources to fail on the injected mid-batch error")
 	}

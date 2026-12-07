@@ -4,6 +4,16 @@ SELECT * FROM fora.catalog WHERE tenant_id = $1 ORDER BY uri_prefix;
 -- name: ListAllCatalog :many
 SELECT * FROM fora.catalog ORDER BY tenant_id, uri_prefix;
 
+-- name: ListCatalogOwnership :many
+-- The rows the URI-ownership gate checks one push against: every row that holds
+-- one of the pushed URIs or one of the pushed resource ids. Both columns are
+-- indexed (UNIQUE(uri), PRIMARY KEY), so the read costs the size of the push,
+-- not of the catalog. admin:cross_tenant — ownership is a global property.
+SELECT resource_id, uri
+  FROM fora.catalog
+ WHERE uri = ANY(sqlc.arg(uris)::text[])
+    OR resource_id = ANY(sqlc.arg(resource_ids)::text[]);
+
 -- name: GetCatalogEntry :one
 SELECT * FROM fora.catalog WHERE resource_id = $1;
 

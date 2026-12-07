@@ -11,7 +11,6 @@ require (
 	connectrpc.com/connect v1.19.1
 	filippo.io/edwards25519 v1.2.0
 	github.com/FORA-Protocol/protocol v1.2.0
-	github.com/armon/go-radix v1.0.0
 	github.com/aws/aws-sdk-go-v2 v1.47.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.6
 	github.com/aws/aws-sdk-go-v2/feature/cloudfront/sign v1.9.21
@@ -21,6 +20,7 @@ require (
 	github.com/golang-migrate/migrate/v4 v4.19.1
 	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
+	github.com/hashicorp/go-immutable-radix/v2 v2.1.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/jackc/pgx/v5 v5.9.1
 	github.com/moby/moby/api v1.54.1
