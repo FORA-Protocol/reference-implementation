@@ -214,36 +214,74 @@ func TestPushResources_RolledBackPushPublishesNothing(t *testing.T) {
 type requestDoneKey struct{}
 
 // pushObserver exposes each request's own Done channel to the handlers below it
-// and reports when the server has finished handling a PushResources request.
-type pushObserver struct{ handled chan struct{} }
+// and to the test, and reports when the server has finished handling a
+// PushResources request.
+type pushObserver struct {
+	started chan (<-chan struct{})
+	handled chan struct{}
+}
+
+func newPushObserver(pushes int) *pushObserver {
+	return &pushObserver{started: make(chan (<-chan struct{}), pushes), handled: make(chan struct{}, pushes)}
+}
 
 func (o *pushObserver) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		push := r.URL.Path == foraconnect.CatalogServicePushResourcesProcedure
+		if push {
+			o.started <- r.Context().Done()
+		}
 		ctx := context.WithValue(r.Context(), requestDoneKey{}, r.Context().Done())
 		next.ServeHTTP(w, r.WithContext(ctx))
-		if r.URL.Path == foraconnect.CatalogServicePushResourcesProcedure {
+		if push {
 			o.handled <- struct{}{}
 		}
 	})
 }
 
-// cancelAfterCommit commits through the real runner, then cancels the caller's
-// request and returns only once the server has seen the cancellation, so the
-// service publishes for a caller that has gone away.
-type cancelAfterCommit struct {
-	inner  sharedb.TxRunner
-	cancel context.CancelFunc
+// awaitHandled waits until the server has finished handling n more pushes.
+func (o *pushObserver) awaitHandled(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		select {
+		case <-o.handled:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the server did not finish a push")
+		}
+	}
 }
 
-func (r *cancelAfterCommit) wrap(inner sharedb.TxRunner) sharedb.TxRunner {
+// cancelCaller runs the push's writes in a real transaction and cancels the
+// caller's request, before or after the COMMIT. It goes on only once the server
+// has seen the cancellation, so the service commits or publishes for a caller
+// that has gone away.
+type cancelCaller struct {
+	inner        sharedb.TxRunner
+	cancel       context.CancelFunc
+	beforeCommit bool
+}
+
+func (r *cancelCaller) wrap(inner sharedb.TxRunner) sharedb.TxRunner {
 	r.inner = inner
 	return r
 }
 
-func (r *cancelAfterCommit) WithTx(ctx context.Context, fn func(pgx.Tx) error) error {
-	if err := r.inner.WithTx(ctx, fn); err != nil {
-		return err
+func (r *cancelCaller) WithTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	if !r.beforeCommit {
+		if err := r.inner.WithTx(ctx, fn); err != nil {
+			return err
+		}
+		return r.cancelAndWait(ctx)
 	}
+	return r.inner.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return r.cancelAndWait(ctx)
+	})
+}
+
+func (r *cancelCaller) cancelAndWait(ctx context.Context) error {
 	requestDone, ok := ctx.Value(requestDoneKey{}).(<-chan struct{})
 	if !ok {
 		return errors.New("the push context carries no request Done channel")
@@ -253,15 +291,14 @@ func (r *cancelAfterCommit) WithTx(ctx context.Context, fn func(pgx.Tx) error) e
 	return nil
 }
 
-// TestPushResources_PublishesACommitWhoseCallerWentAway: a caller that cancels
-// its push after the push committed gets no answer, and the Exchange serves the
-// page as committed all the same.
-func TestPushResources_PublishesACommitWhoseCallerWentAway(t *testing.T) {
-	runner := &cancelAfterCommit{}
-	observer := &pushObserver{handled: make(chan struct{}, 1)}
+// assertCancelledPushServed pushes path at rate through runner, which cancels
+// the caller's request on the way, and asserts the caller gets no answer while
+// the Exchange serves the page at the price the push committed.
+func assertCancelledPushServed(t *testing.T, runner *cancelCaller, path string) {
+	t.Helper()
+	observer := newPushObserver(1)
 	h := newPushHarnessWith(t, pushHarnessOptions{catalogTxRunnerWrap: runner.wrap, wrapMux: observer.wrap})
 	client := setupTermContributor(t, h, publishTestCaller)
-	const path = "/caller-went-away"
 	rate := money(t, 0.03)
 
 	pushCtx, cancel := context.WithCancel(h.ctx)
@@ -270,13 +307,85 @@ func TestPushResources_PublishesACommitWhoseCallerWentAway(t *testing.T) {
 	if err := <-goPush(pushCtx, h, client, pricedPage(h, path, rate)); connect.CodeOf(err) != connect.CodeCanceled {
 		t.Fatalf("push = %v, want the caller's own cancellation", err)
 	}
-	select {
-	case <-observer.handled:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the server did not finish the cancelled push")
-	}
+	observer.awaitHandled(t, 1)
 
 	if got := servedRate(t, h, path); got != rate {
 		t.Fatalf("%s is offered at %q, want %q, the price its push committed", path, got, rate)
+	}
+}
+
+// TestPushResources_CommitsAPushWhoseCallerLeftDuringItsTransaction: a caller
+// that cancels its push after the push wrote its rows and before it committed
+// them gets no answer, and the Exchange commits and serves the page all the
+// same: the caller's cancellation does not reach a started transaction.
+func TestPushResources_CommitsAPushWhoseCallerLeftDuringItsTransaction(t *testing.T) {
+	assertCancelledPushServed(t, &cancelCaller{beforeCommit: true}, "/caller-left-before-commit")
+}
+
+// TestPushResources_PublishesACommitWhoseCallerWentAway: a caller that cancels
+// its push after the push committed gets no answer, and the Exchange serves the
+// page as committed all the same.
+func TestPushResources_PublishesACommitWhoseCallerWentAway(t *testing.T) {
+	assertCancelledPushServed(t, &cancelCaller{}, "/caller-went-away")
+}
+
+// countingRunner counts the transactions a catalog push asks for.
+type countingRunner struct {
+	inner sharedb.TxRunner
+	calls atomic.Int64
+}
+
+func (r *countingRunner) wrap(inner sharedb.TxRunner) sharedb.TxRunner {
+	r.inner = inner
+	return r
+}
+
+func (r *countingRunner) WithTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	r.calls.Add(1)
+	return r.inner.WithTx(ctx, fn)
+}
+
+// TestPushResources_StartsNoTransactionForACallerGoneBeforeTheLock: a push whose
+// caller cancels while the push waits for the writer lock asks for no
+// transaction once it holds the lock, so nothing of it is stored or served.
+func TestPushResources_StartsNoTransactionForACallerGoneBeforeTheLock(t *testing.T) {
+	counter := &countingRunner{}
+	holder := &holdAfterCommit{held: make(chan struct{}), release: make(chan struct{})}
+	observer := newPushObserver(2)
+	h := newPushHarnessWith(t, pushHarnessOptions{
+		catalogTxRunnerWrap: func(inner sharedb.TxRunner) sharedb.TxRunner { return holder.wrap(counter.wrap(inner)) },
+		wrapMux:             observer.wrap,
+	})
+	client := setupTermContributor(t, h, publishTestCaller)
+	const path = "/gone-before-the-lock"
+	held, abandoned := money(t, 0.01), money(t, 0.02)
+
+	holder.armed.Store(true)
+	first := goPush(h.ctx, h, client, pricedPage(h, path, held))
+	<-observer.started
+	<-holder.held
+	pushCtx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	second := goPush(pushCtx, h, client, pricedPage(h, path, abandoned))
+	secondDone := <-observer.started
+	// Nothing public shows a push waiting for the lock; the window that the
+	// commit-order test shows a waiting push cannot finish in lets it get there.
+	time.Sleep(serializationWindow)
+	cancel()
+	if err := <-second; connect.CodeOf(err) != connect.CodeCanceled {
+		t.Fatalf("second push = %v, want the caller's own cancellation", err)
+	}
+	<-secondDone
+	close(holder.release)
+	if err := <-first; err != nil {
+		t.Fatalf("first push: %v", err)
+	}
+	observer.awaitHandled(t, 2)
+
+	if got := counter.calls.Load(); got != 1 {
+		t.Fatalf("the pushes asked for %d transactions, want 1, the held push's own", got)
+	}
+	if got := servedRate(t, h, path); got != held {
+		t.Fatalf("%s is offered at %q, want %q, the price of the only push that committed", path, got, held)
 	}
 }
