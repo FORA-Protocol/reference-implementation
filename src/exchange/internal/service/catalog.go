@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
@@ -58,6 +59,12 @@ func currentCatalogURIScheme() string {
 type ManifestCache interface {
 	Get(ctx context.Context, host string) (*forawellknown.Manifest, error)
 }
+
+// pushCommitLimit bounds the transaction a push commits its rows in. The
+// transaction is detached from the caller's cancellation, so that a caller who
+// goes away cannot end it between its commit and the snapshot publish; this
+// limit, not the caller, is what ends a transaction a slow database stalls.
+const pushCommitLimit = 30 * time.Second
 
 // CatalogService handles the CatalogService.PushResources RPC and owns the
 // in-memory catalog snapshot. Bootstrap loads the whole catalog once; every
@@ -125,7 +132,7 @@ type CatalogDeps struct {
 
 // NewCatalogService constructs the service from its wiring dependencies.
 func NewCatalogService(d CatalogDeps) *CatalogService {
-	return &CatalogService{
+	svc := &CatalogService{
 		repo:           d.Catalog,
 		tenants:        d.Tenants,
 		sites:          d.Sites,
@@ -136,6 +143,9 @@ func NewCatalogService(d CatalogDeps) *CatalogService {
 		exchangeDomain: d.ExchangeDomain,
 		clk:            clock.System{},
 	}
+	// Never nil: discovery before Bootstrap reads an empty catalog.
+	svc.snapshot.Store(newEmptySnapshot())
+	return svc
 }
 
 // SetClock replaces the clock used for time-dependent CatalogService state.
@@ -177,14 +187,9 @@ func (s *CatalogService) Bootstrap(ctx context.Context) error {
 	return nil
 }
 
-// Snapshot returns the current catalog snapshot (never nil after Bootstrap).
+// Snapshot returns the current catalog snapshot. It is never nil: before
+// Bootstrap it is the empty catalog NewCatalogService stored.
 func (s *CatalogService) Snapshot() *CatalogSnapshot {
-	if snap := s.snapshot.Load(); snap != nil {
-		return snap
-	}
-	// Swap, not store: a push or Bootstrap may have published a snapshot since
-	// the load above, and an empty one must never replace it.
-	s.snapshot.CompareAndSwap(nil, newEmptySnapshot())
 	return s.snapshot.Load()
 }
 
@@ -252,17 +257,26 @@ func (s *CatalogService) PushResources(
 // order. Only this push's rows are decoded and rendered: the cost is the size of
 // the push, not of the catalog (ADR-031).
 //
-// Applying is pure in-memory work that cannot fail and does not depend on ctx:
-// once the rows are committed they are published even when the caller has gone
-// away meanwhile, so a push a proxy timed out is still discoverable.
+// A caller that has gone away while the push waited for writeMu gets no
+// transaction. Once one starts, the caller can no longer interrupt it: it runs
+// detached from the caller's cancellation, bounded by pushCommitLimit, so a
+// caller cannot cancel between the commit and its publish. The service publishes
+// the rows whenever the transaction runner reports a successful commit, also
+// when the caller has gone away meanwhile, so a push a proxy timed out is still
+// discoverable. Applying is pure in-memory work that cannot fail.
 func (s *CatalogService) commitAndPublish(ctx context.Context, accepted []repo.CatalogEntry) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	committed, err := s.persistAccepted(ctx, accepted)
+	if err := ctx.Err(); err != nil {
+		return exchange.Wrap(exchange.KindUnavailable, err, "push abandoned before its commit, nothing persisted")
+	}
+	txCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushCommitLimit)
+	defer cancel()
+	committed, err := s.persistAccepted(txCtx, accepted)
 	if err != nil {
 		return err
 	}
-	s.snapshot.Store(s.Snapshot().withRows(context.WithoutCancel(ctx), committed, s.supportedProfiles))
+	s.snapshot.Store(s.Snapshot().withRows(txCtx, committed, s.supportedProfiles))
 	return nil
 }
 

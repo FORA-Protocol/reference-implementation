@@ -62,8 +62,12 @@ type TradingDeps struct {
 	// production's none.
 	Lifetimes service.Lifetimes
 	// TxRunner is nil for a runner over Pool. A failing runner drives the
-	// persist-failure path.
+	// persist-failure path. Only the exchange service runs on it.
 	TxRunner sharedb.TxRunner
+	// CatalogTxRunner is the runner a catalog push commits in; nil is a runner
+	// over Pool. It is apart from TxRunner, so a suite that fails the exchange
+	// service's transactions can still push its catalog.
+	CatalogTxRunner sharedb.TxRunner
 	// Audit decorates the audit repository rather than replacing it, so a test
 	// repo can delegate to real appends and fail only once armed.
 	Audit func(repo.AuditRepo) repo.AuditRepo
@@ -146,7 +150,7 @@ func tradingServices(d TradingDeps) (*service.CatalogService, *service.ExchangeS
 		Listings:       repo.NewPublisherListingReadRepo(d.Queries),
 		Registry:       d.Registry,
 		Manifests:      d.Manifests,
-		TxRunner:       sharedb.PoolRunner{Pool: d.Pool},
+		TxRunner:       cmp.Or[sharedb.TxRunner](d.CatalogTxRunner, sharedb.PoolRunner{Pool: d.Pool}),
 		ExchangeDomain: d.ExchangeDomain,
 	})
 	// Set before any bootstrap or push, or the CoMP cache stays empty.

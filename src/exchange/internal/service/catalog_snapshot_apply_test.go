@@ -49,15 +49,36 @@ func withMetadata(t *testing.T, row repo.CatalogEntry) repo.CatalogEntry {
 
 const pub = "https://pub.example"
 
+// probe is a URI a test reads and the resource whose stored prefix is the
+// longest one it starts with; an empty resource means no stored prefix matches.
+type probe struct{ uri, resource string }
+
+// assertLookups fails when snap's longest-prefix lookup of any probe returns
+// another resource than the probe expects. It checks Lookup against fixed
+// answers, which assertSameAnswers cannot: both its sides call the same Lookup.
+func assertLookups(t *testing.T, snap *CatalogSnapshot, probes []probe) {
+	t.Helper()
+	for _, p := range probes {
+		entry, verdict := snap.Lookup(p.uri)
+		if p.resource == "" && verdict != LookupMiss {
+			t.Errorf("Lookup(%s) = %q, want a miss", p.uri, entry.ResourceID)
+		}
+		if p.resource != "" && (verdict != LookupHitPublic || entry.ResourceID != p.resource) {
+			t.Errorf("Lookup(%s) = %q/%v, want resource %q", p.uri, entry.ResourceID, verdict, p.resource)
+		}
+	}
+}
+
 // assertSameAnswers fails when the two snapshots answer any read differently
 // for any of the probe URIs: the longest-prefix lookup, the exact execute-time
 // binding, and the per-resource caches the discovery path reads.
-func assertSameAnswers(t *testing.T, got, want *CatalogSnapshot, probes []string) {
+func assertSameAnswers(t *testing.T, got, want *CatalogSnapshot, probes []probe) {
 	t.Helper()
 	if got.Len() != want.Len() {
 		t.Errorf("Len = %d, want %d", got.Len(), want.Len())
 	}
-	for _, uri := range probes {
+	for _, p := range probes {
+		uri := p.uri
 		gotEntry, gotVerdict := got.Lookup(uri)
 		wantEntry, wantVerdict := want.Lookup(uri)
 		if gotVerdict != wantVerdict || gotEntry.ResourceID != wantEntry.ResourceID || gotEntry.URI != wantEntry.URI {
@@ -115,7 +136,16 @@ func TestSnapshotApplyMatchesALoadOfTheFinalRows(t *testing.T) {
 	}
 	loaded := newEmptySnapshot().withRows(ctx, all, profiles)
 
-	probes := []string{pub + "/a", pub + "/a/b", pub + "/a/b/c", pub + "/a/x", pub + "/b", pub + "/c", "https://other.example/a"}
+	probes := []probe{
+		{pub + "/a", "a"},
+		{pub + "/a/b", "ab"},
+		{pub + "/a/b/c", "ab"},
+		{pub + "/a/x", "a"},
+		{pub + "/b", "b"},
+		{pub + "/c", ""},
+		{"https://other.example/a", ""},
+	}
+	assertLookups(t, snap, probes)
 	assertSameAnswers(t, snap, loaded, probes)
 	if got := snap.DecodedTerms("a"); len(got) != 1 || got[0].GetPricing().GetRate() != "0.10" {
 		t.Errorf("re-pushed resource a carries %v, want the re-pushed rate 0.10", got)

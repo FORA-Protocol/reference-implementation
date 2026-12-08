@@ -4,8 +4,6 @@ package service_test
 
 import (
 	"context"
-	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -87,17 +85,20 @@ func page(path, title string) *forav1.ResourceEntry {
 	return &forav1.ResourceEntry{Domain: pushTestSiteDomain, Path: path, Title: &title}
 }
 
-// TestPushResources_PublishesItsRowsWithoutReadingTheWholeCatalog: Bootstrap
-// is the only full read of the catalog. A push — a first one and a re-push of
-// the same pages — reads only the rows it touches, and its entries are
-// discoverable, as stored, as soon as it returns.
-func TestPushResources_PublishesItsRowsWithoutReadingTheWholeCatalog(t *testing.T) {
+// TestPushResources_ReadsTheWholeCatalogOnlyAtBootstrap counts the calls to the
+// catalog repository's ListAll, the full read a push used to pay twice: once for
+// the URI-ownership gate and once to rebuild the snapshot. Bootstrap makes the
+// one call; a first push and a re-push of the same pages make none. It calls the
+// service directly because the count is visible only at the repository port;
+// what a push publishes, and in which order, is tested through the
+// PushResources and DiscoverResources RPCs in the transport package.
+func TestPushResources_ReadsTheWholeCatalogOnlyAtBootstrap(t *testing.T) {
 	ctx := context.Background()
 	pool := servicetest.AcquireTestDB(t, ctx)
 	catalog := &countingListAll{CatalogRepo: repo.NewCatalogRepo(sqlc.New(pool))}
 	svc := bootstrapped(t, ctx, newPushService(t, ctx, pool, catalog))
 	if got := catalog.calls.Load(); got != 1 {
-		t.Fatalf("Bootstrap read the whole catalog %d times, want once", got)
+		t.Fatalf("Bootstrap called ListAll %d times, want once", got)
 	}
 
 	if err := push(ctx, svc, page("/a", "first"), page("/b", "first")); err != nil {
@@ -107,63 +108,6 @@ func TestPushResources_PublishesItsRowsWithoutReadingTheWholeCatalog(t *testing.
 		t.Fatalf("re-push: %v", err)
 	}
 	if got := catalog.calls.Load(); got != 1 {
-		t.Fatalf("pushes read the whole catalog %d more times, want none", got-1)
-	}
-
-	snap := svc.Snapshot()
-	for path, title := range map[string]string{"/a": "second", "/b": "first"} {
-		entry, verdict := snap.Lookup("https://" + pushTestSiteDomain + path)
-		if verdict != service.LookupHitPublic || entry.Title == nil || *entry.Title != title {
-			t.Errorf("Lookup(%s) = %+v/%v, want title %q", path, entry, verdict, title)
-		}
-	}
-	if snap.Len() != 2 {
-		t.Errorf("snapshot holds %d rows, want 2", snap.Len())
-	}
-}
-
-// TestPushResources_ConcurrentPushesLeaveTheSnapshotAsCommitted: pushes that
-// run at once and overlap on the same pages leave the snapshot answering for
-// every page exactly what the database holds for it, so the snapshot never
-// publishes an earlier version of a page last.
-func TestPushResources_ConcurrentPushesLeaveTheSnapshotAsCommitted(t *testing.T) {
-	ctx := context.Background()
-	pool := servicetest.AcquireTestDB(t, ctx)
-	realRepo := repo.NewCatalogRepo(sqlc.New(pool))
-	svc := bootstrapped(t, ctx, newPushService(t, ctx, pool, realRepo))
-
-	const pushers, pages = 8, 5
-	var wg sync.WaitGroup
-	errs := make(chan error, pushers)
-	for p := range pushers {
-		wg.Go(func() {
-			entries := make([]*forav1.ResourceEntry, 0, pages)
-			for i := range pages {
-				entries = append(entries, page(fmt.Sprintf("/p%d", i), fmt.Sprintf("pusher-%d", p)))
-			}
-			if err := push(ctx, svc, entries...); err != nil {
-				errs <- err
-			}
-		})
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("concurrent push: %v", err)
-	}
-
-	stored, err := realRepo.ListAll(ctx)
-	if err != nil {
-		t.Fatalf("ListAll: %v", err)
-	}
-	snap := svc.Snapshot()
-	if len(stored) != pages || snap.Len() != pages {
-		t.Fatalf("database holds %d rows and snapshot %d, want %d each", len(stored), snap.Len(), pages)
-	}
-	for _, row := range stored {
-		entry, ok := snap.EntryByURI(row.URI)
-		if !ok || entry.Title == nil || *entry.Title != *row.Title {
-			t.Errorf("snapshot serves %s as %+v, database holds title %q", row.URI, entry, *row.Title)
-		}
+		t.Fatalf("pushes called ListAll %d more times, want none", got-1)
 	}
 }

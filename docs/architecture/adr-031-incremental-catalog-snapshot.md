@@ -37,7 +37,9 @@ Should a row arrive under a URI other than the one its resource was stored under
 
 A mutex is held from the start of a push's transaction until its snapshot is published, so snapshots follow commit order. Without it, two pushes of the same resource could commit in one order and publish in the other, and the snapshot would serve the older row. The gate checks that precede the transaction — site and listing lookups, the manifest fetch, the URI-ownership read — stay outside the lock and run in parallel. Only the upsert transaction and the in-memory apply are serialized.
 
-Applying cannot fail and does not depend on the request context. Rows that were committed are published even when the caller has gone away meanwhile.
+A push whose caller has gone away while it waited for the lock starts no transaction. Once the transaction starts, it runs detached from the caller's cancellation and is bounded by a limit of 30 seconds (`pushCommitLimit`), so the caller cannot interrupt it between its commit and the publish. The service publishes the rows whenever the transaction runner reports a successful commit, also when the caller has gone away meanwhile. Applying cannot fail.
+
+Two cases remain in which Postgres may have committed while the runner reports an error: the limit ends the transaction during its commit, or the database connection fails then. The service then does not publish, and the rows are served after the next push of the same resources or a restart.
 
 ### D4 — The URI-ownership gate reads only what the push can collide with
 
@@ -55,7 +57,7 @@ The deployment model already runs one Exchange process per catalog database: one
 
 - The cost of a push follows the size of the submission. Feeds of millions of pages can be pushed in submissions without the push slowing down as the catalog grows.
 - A push no longer reads the catalog table at all beyond the rows it names. The database and the Exchange's CPU and memory are no longer loaded by one push per catalog row.
-- A push whose caller timed out after the commit is still published, so the snapshot no longer falls behind the database until the next push.
+- A push whose caller goes away once its transaction has started, for example because a proxy timed the request out, is still committed and published. Before, the cancelled request also failed the rebuild, so the snapshot fell behind the database until the next push.
 - Unchanged rows keep their decoded terms, metadata and rendered profiles. Only pushed rows are decoded again.
 
 ### Negative
@@ -63,6 +65,7 @@ The deployment model already runs one Exchange process per catalog database: one
 - One more dependency (`go-immutable-radix/v2`, MPL-2.0) in place of the one it replaces.
 - The upsert transactions of concurrent pushes run one at a time. Each holds at most one submission, so this bounds push throughput by commit latency, not by catalog size.
 - Rows written to the catalog table by anything other than this process's pushes — another process, or manual SQL — are not served until restart (D5).
+- A commit that Postgres completes while the runner reports an error (D3: the 30-second limit ends during the commit, or the connection fails) is not served until the next push of the same resources or a restart. Before, the next push of any resource repaired it with its full rebuild.
 
 ## Rejected alternatives
 
