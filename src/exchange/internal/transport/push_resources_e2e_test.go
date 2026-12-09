@@ -28,6 +28,7 @@ import (
 
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
+	sharedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	wkserver "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/server"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
@@ -345,11 +346,16 @@ func newPushHarness(t *testing.T) *pushHarness {
 //   - publisherDomain: the seeded default publisher; empty is a fresh random
 //     .example host, so sibling tests never collide on tenants.domain.
 //   - defaultAgentCredits: the welcome credit granted at Register; nil grants none.
+//   - catalogTxRunnerWrap: decorates the pool runner a catalog push commits in;
+//     nil leaves the plain runner.
+//   - wrapMux: decorates the mounted routes (exchangeServerDeps.wrapMux).
 type pushHarnessOptions struct {
 	trustProxyHeaders   bool
 	billing             billing.Adapter
 	publisherDomain     string
 	defaultAgentCredits map[string]*big.Rat
+	catalogTxRunnerWrap func(sharedb.TxRunner) sharedb.TxRunner
+	wrapMux             func(http.Handler) http.Handler
 }
 
 // newPushHarnessWith is newPushHarness with explicit options, following the
@@ -423,6 +429,10 @@ func newPushHarnessWith(t *testing.T, opts pushHarnessOptions) *pushHarness {
 		t.Fatalf("discover ed25519: %v", err)
 	}
 
+	var catalogTxRunner sharedb.TxRunner
+	if opts.catalogTxRunnerWrap != nil {
+		catalogTxRunner = opts.catalogTxRunnerWrap(sharedb.PoolRunner{Pool: pool})
+	}
 	srv := startExchangeServer(t, exchangeServerDeps{
 		pool: pool, queries: queries, registry: registry, manifests: manifests,
 		bill: bill, signer: offerSigner, keystore: keystore, logger: logger,
@@ -440,6 +450,8 @@ func newPushHarnessWith(t *testing.T, opts pushHarnessOptions) *pushHarness {
 		defaultTenantDomain: harnessExchangeDomain,
 		defaultAgentCredits: opts.defaultAgentCredits,
 		trustProxyHeaders:   trustProxyHeaders,
+		catalogTxRunner:     catalogTxRunner,
+		wrapMux:             opts.wrapMux,
 	})
 	if err := srv.catalogSvc.Bootstrap(ctx); err != nil {
 		t.Fatalf("catalog bootstrap: %v", err)

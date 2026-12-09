@@ -119,6 +119,14 @@ type exchangeServerDeps struct {
 	// txRunner overrides the service's transaction runner. nil →
 	// PoolRunner{Pool}. A failing runner drives the persist-failure hot path
 	txRunner sharedb.TxRunner
+	// catalogTxRunner overrides the runner a catalog push commits in. nil →
+	// PoolRunner{Pool}. It is apart from txRunner: a suite that fails the
+	// exchange service's transactions still pushes its catalog.
+	catalogTxRunner sharedb.TxRunner
+	// wrapMux decorates the mounted routes inside the production public-surface
+	// wrapper; nil serves them bare. A test wraps them to observe a request's
+	// own context, which the service passes on only in part.
+	wrapMux func(http.Handler) http.Handler
 	// keystoreOverride replaces the KeyStore the ExchangeService consults
 	// when minting signed URLs. nil → deps.keystore. A failing keystore drives
 	// the URL-sign-failure hot path. The well-known RSA wiring
@@ -213,7 +221,11 @@ func startExchangeServer(t *testing.T, deps exchangeServerDeps) *exchangeServerF
 
 	// trustProxyHeaders wires the same forwarded-header rewrite production
 	// wires under FORA_TRUST_PROXY_HEADERS.
-	server := httptest.NewServer(transport.WrapPublicSurface(deps.logger, mux,
+	var routes http.Handler = mux
+	if deps.wrapMux != nil {
+		routes = deps.wrapMux(mux)
+	}
+	server := httptest.NewServer(transport.WrapPublicSurface(deps.logger, routes,
 		runhttp.PublicSurfaceOptions{TrustProxyHeaders: deps.trustProxyHeaders}))
 	t.Cleanup(server.Close)
 
@@ -253,6 +265,7 @@ func (d exchangeServerDeps) trading() exchangetest.TradingDeps {
 		CallerKeys:          d.httpsigKeys,
 		Clock:               d.clk,
 		TxRunner:            d.txRunner,
+		CatalogTxRunner:     d.catalogTxRunner,
 		Audit:               d.auditWrap,
 		MaxSignatures:       d.maxSignatures,
 		BrokerHost:          cmp.Or(d.brokerHost, harnessBrokerHost),

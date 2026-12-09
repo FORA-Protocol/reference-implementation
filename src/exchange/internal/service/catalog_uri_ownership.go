@@ -44,16 +44,17 @@ const RejectionReasonURIMoved = "uri_immutable_for_resource"
 // failure a per-entry rejection rather than the batch-aborting UNIQUE(uri)
 // violation it backstops, and keeps the surviving entries' upsert atomic.
 //
-// The ownership snapshot is read through the same repo.ListAll the trie rebuild
-// uses (admin:cross_tenant — ownership is a global property; a URI's domain pins
-// it to one tenant, so the cross-tenant read cannot leak isolation). The UNIQUE
-// (uri) constraint added in migration 000012 is the concurrency backstop for the
-// narrow window between this read and the commit.
+// The ownership view is read from the database, not from the in-memory
+// snapshot, and only for the URIs and resource_ids this batch names
+// (repo.OwnersOf; admin:cross_tenant — ownership is a global property; a URI's
+// domain pins it to one tenant, so the cross-tenant read cannot leak isolation).
+// The UNIQUE(uri) constraint added in migration 000012 is the concurrency
+// backstop for the narrow window between this read and the commit.
 func (s *CatalogService) rejectURIConflicts(
 	ctx context.Context,
 	accepted []repo.CatalogEntry,
 ) ([]repo.CatalogEntry, []CatalogPushRejection, error) {
-	owners, uriByResource, err := s.uriOwners(ctx)
+	owners, uriByResource, err := s.uriOwners(ctx, accepted)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,13 +85,25 @@ func (s *CatalogService) rejectURIConflicts(
 	return survivors, rejections, nil
 }
 
-// uriOwners builds two views of committed catalog state: uri -> resource_id
-// (ownership) and resource_id -> uri (the immutability check's baseline).
-// admin:cross_tenant — the read spans all tenants; ownership is a global
-// property (a URI's domain pins it to exactly one tenant), so the
+// uriOwners builds two views of committed catalog state, limited to what the
+// batch can collide with: uri -> resource_id (ownership) for every URI the batch
+// pushes, and resource_id -> uri (the immutability check's baseline) for every
+// resource it pushes. A row outside both sets cannot collide with the batch, so
+// leaving it out changes no verdict, and the read costs the size of the batch,
+// not of the catalog. admin:cross_tenant — the read spans all tenants; ownership
+// is a global property (a URI's domain pins it to exactly one tenant), so the
 // un-tenant-filtered read cannot surface a cross-tenant shadowing.
-func (s *CatalogService) uriOwners(ctx context.Context) (map[string]string, map[string]string, error) {
-	rows, err := s.repo.ListAll(ctx) // admin:cross_tenant — intentional global read
+func (s *CatalogService) uriOwners(
+	ctx context.Context,
+	accepted []repo.CatalogEntry,
+) (map[string]string, map[string]string, error) {
+	uris := make([]string, 0, len(accepted))
+	resourceIDs := make([]string, 0, len(accepted))
+	for _, entry := range accepted {
+		uris = append(uris, entry.URI)
+		resourceIDs = append(resourceIDs, entry.ResourceID)
+	}
+	rows, err := s.repo.OwnersOf(ctx, uris, resourceIDs) // admin:cross_tenant — intentional global read
 	if err != nil {
 		return nil, nil, err
 	}

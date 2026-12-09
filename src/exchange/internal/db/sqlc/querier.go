@@ -242,6 +242,11 @@ type Querier interface {
 	InsertTransactionRequestClaim(ctx context.Context, arg InsertTransactionRequestClaimParams) (int64, error)
 	ListAllCatalog(ctx context.Context) ([]ForaCatalog, error)
 	ListCatalogByTenant(ctx context.Context, tenantID string) ([]ForaCatalog, error)
+	// The rows the URI-ownership gate checks one push against: every row that holds
+	// one of the pushed URIs or one of the pushed resource ids. Both columns are
+	// indexed (UNIQUE(uri), PRIMARY KEY), so the read costs the size of the push,
+	// not of the catalog. admin:cross_tenant — ownership is a global property.
+	ListCatalogOwnership(ctx context.Context, arg ListCatalogOwnershipParams) ([]ListCatalogOwnershipRow, error)
 	// The rows the automatic import compares a site's pages with: every row of one
 	// seat pushed under one domain, whatever scheme its URI was built with. The
 	// comparison is on the stored domain and exact, so publisher.example never

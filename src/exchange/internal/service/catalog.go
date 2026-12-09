@@ -6,7 +6,9 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
@@ -48,34 +50,6 @@ func currentCatalogURIScheme() string {
 	return defaultCatalogURIScheme
 }
 
-// LookupVerdict describes how a catalog lookup resolved.
-type LookupVerdict int
-
-const (
-	// LookupMiss means no catalog entry matches the requested URI.
-	LookupMiss LookupVerdict = iota
-	// LookupHitPublic means an entry matched. The v1 surface emits a
-	// per-request offer.
-	LookupHitPublic
-)
-
-// Lookup returns the single catalog entry that matches uri by longest prefix.
-// Returns (entry, LookupHitPublic) on hit; (zero, LookupMiss) on miss.
-func (s *CatalogSnapshot) Lookup(uri string) (repo.CatalogEntry, LookupVerdict) {
-	if s == nil || s.trie == nil {
-		return repo.CatalogEntry{}, LookupMiss
-	}
-	_, raw, ok := s.trie.LongestPrefix(uri)
-	if !ok {
-		return repo.CatalogEntry{}, LookupMiss
-	}
-	entry, typed := raw.(repo.CatalogEntry)
-	if !typed {
-		return repo.CatalogEntry{}, LookupMiss
-	}
-	return entry, LookupHitPublic
-}
-
 // ManifestCache is the narrow port the CatalogService needs from the shared
 // publisher-manifest cache: fetch a host's manifest (a 404 surfaces as
 // forawellknown.ErrNoDocument, and a document version this build does not accept
@@ -86,8 +60,20 @@ type ManifestCache interface {
 	Get(ctx context.Context, host string) (*forawellknown.Manifest, error)
 }
 
+// pushCommitLimit bounds the transaction a push commits its rows in. The
+// transaction is detached from the caller's cancellation, so that a caller who
+// goes away cannot end it between its commit and the snapshot publish; this
+// limit, not the caller, is what ends a transaction a slow database stalls.
+const pushCommitLimit = 30 * time.Second
+
 // CatalogService handles the CatalogService.PushResources RPC and owns the
-// in-memory radix trie rebuilt on every push.
+// in-memory catalog snapshot. Bootstrap loads the whole catalog once; every
+// accepted push then applies only its own committed rows to it (ADR-031).
+//
+// The snapshot is therefore the catalog as this process loaded it at start plus
+// every push this process committed since. A row another process writes to the
+// same database is not seen until restart: one Exchange process is the single
+// writer of its catalog.
 type CatalogService struct {
 	repo      repo.CatalogRepo
 	tenants   repo.TenantReadRepo
@@ -104,13 +90,17 @@ type CatalogService struct {
 	// entry and no seat, so every push would be refused.
 	exchangeDomain string
 	snapshot       atomic.Pointer[CatalogSnapshot]
+	// writeMu serializes the commit of a push's rows with the snapshot update
+	// that publishes them, so snapshots follow commit order: two pushes of one
+	// resource can never publish the earlier row last. Readers never take it.
+	writeMu sync.Mutex
 	// clk drives any time-dependent CatalogService state. Defaults to
 	// clock.System{} per ADR-008 D1; integration tests inject a DeterministicClock
 	// via SetClock. Retained for future per-entry clock hooks (e.g. valid_until).
 	clk clock.Clock
 	// supportedProfiles is the Exchange's advertised extension-profile set, set
-	// via SetSupportedProfiles before Bootstrap. rebuild() pre-renders the CoMP
-	// projection for these profiles into the snapshot; empty = no
+	// via SetSupportedProfiles before Bootstrap. Every row entering the snapshot
+	// has its CoMP projection pre-rendered for these profiles; empty = no
 	// pre-render (no comp ext). Single source = cmd/server exchangeSupportedProfiles().
 	supportedProfiles []string
 }
@@ -142,7 +132,7 @@ type CatalogDeps struct {
 
 // NewCatalogService constructs the service from its wiring dependencies.
 func NewCatalogService(d CatalogDeps) *CatalogService {
-	return &CatalogService{
+	svc := &CatalogService{
 		repo:           d.Catalog,
 		tenants:        d.Tenants,
 		sites:          d.Sites,
@@ -153,6 +143,9 @@ func NewCatalogService(d CatalogDeps) *CatalogService {
 		exchangeDomain: d.ExchangeDomain,
 		clk:            clock.System{},
 	}
+	// Never nil: discovery before Bootstrap reads an empty catalog.
+	svc.snapshot.Store(newEmptySnapshot())
+	return svc
 }
 
 // SetClock replaces the clock used for time-dependent CatalogService state.
@@ -163,32 +156,46 @@ func (s *CatalogService) SetClock(c clock.Clock) {
 	s.clk = c
 }
 
-// SetSupportedProfiles sets the extension-profile set rebuild() pre-renders into
-// the snapshot. Call BEFORE Bootstrap so the first rebuild renders.
+// SetSupportedProfiles sets the extension-profile set pre-rendered into the
+// snapshot. Call BEFORE Bootstrap so the first load renders.
 // Both production (cmd/server) and the integration harness must call it with the
 // SAME list the Exchange advertises, else the CoMP cache is empty.
 func (s *CatalogService) SetSupportedProfiles(profiles []string) {
 	s.supportedProfiles = profiles
 }
 
-// Bootstrap loads existing rows into the snapshot so that discovery works
-// after a service restart without requiring a PushResources first.
+// Bootstrap loads the whole catalog (all tenants) into a fresh snapshot, so that
+// discovery works after a service restart without requiring a PushResources
+// first. It is the only full read of the catalog; pushes apply their own rows.
+//
+// admin:cross_tenant — the ListAll read is DELIBERATELY un-tenant-filtered
+// and carries the explicit cross-tenant marker. Discovery spans every
+// publisher, so the snapshot is a single global index. Isolation is preserved at
+// the WRITE boundary: tenant_id is the seat resolved server-side from
+// EXCHANGE_DOMAIN, never a caller-supplied value, and a URI belongs to exactly
+// one row (UNIQUE(uri)), so the global read cannot surface a cross-tenant
+// shadowing. Lookup() inherits this — it returns the single owning row, never
+// another tenant's.
 func (s *CatalogService) Bootstrap(ctx context.Context) error {
-	return s.rebuild(ctx)
-}
-
-// Snapshot returns the current catalog snapshot (never nil after Bootstrap).
-func (s *CatalogService) Snapshot() *CatalogSnapshot {
-	snap := s.snapshot.Load()
-	if snap == nil {
-		empty := newEmptySnapshot()
-		s.snapshot.Store(empty)
-		return empty
+	rows, err := s.repo.ListAll(ctx) // admin:cross_tenant — intentional global read; see doc above
+	if err != nil {
+		return err
 	}
-	return snap
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.snapshot.Store(newEmptySnapshot().withRows(ctx, rows, s.supportedProfiles))
+	return nil
 }
 
-// PushResources upserts the entries and swaps the in-memory snapshot. Gate 1
+// Snapshot returns the current catalog snapshot. It is never nil: before
+// Bootstrap it is the empty catalog NewCatalogService stored.
+func (s *CatalogService) Snapshot() *CatalogSnapshot {
+	return s.snapshot.Load()
+}
+
+// PushResources upserts the entries and publishes them in the in-memory
+// snapshot before it answers, so an accepted entry is discoverable as soon as
+// the push returns. Gate 1
 // (caller-signature) is enforced by the transport layer before invocation;
 // this method enforces Gate 2 (contributor authorization) per entry. source is
 // which client made the push, as the transport read it; every row the push
@@ -232,14 +239,10 @@ func (s *CatalogService) PushResources(
 	}
 	// The accepted entries upsert atomically: a mid-batch failure rolls the
 	// whole batch back rather than leaving the catalog half-written (Arch rule 7).
-	// The snapshot rebuild reads committed state, so it runs after the commit.
 	if len(accepted) > 0 {
 		stampSource(accepted, source)
-		if err := s.persistAccepted(ctx, accepted); err != nil {
+		if err := s.commitAndPublish(ctx, accepted); err != nil {
 			return nil, err
-		}
-		if err := s.rebuild(ctx); err != nil {
-			return nil, exchange.Wrap(exchange.KindInternal, err, "rebuild catalog snapshot")
 		}
 	}
 	return &forav1.PushResourcesResponse{
@@ -249,28 +252,64 @@ func (s *CatalogService) PushResources(
 	}, nil
 }
 
+// commitAndPublish commits the accepted entries and applies the rows the
+// database returned to the snapshot, under writeMu so snapshots follow commit
+// order. Only this push's rows are decoded and rendered: the cost is the size of
+// the push, not of the catalog (ADR-031).
+//
+// A caller that has gone away while the push waited for writeMu gets no
+// transaction. Once one starts, the caller can no longer interrupt it: it runs
+// detached from the caller's cancellation, bounded by pushCommitLimit, so a
+// caller cannot cancel between the commit and its publish. The service publishes
+// the rows whenever the transaction runner reports a successful commit, also
+// when the caller has gone away meanwhile, so a push a proxy timed out is still
+// discoverable. Applying is pure in-memory work that cannot fail.
+func (s *CatalogService) commitAndPublish(ctx context.Context, accepted []repo.CatalogEntry) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return exchange.Wrap(exchange.KindUnavailable, err, "push abandoned before its commit, nothing persisted")
+	}
+	txCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushCommitLimit)
+	defer cancel()
+	committed, err := s.persistAccepted(txCtx, accepted)
+	if err != nil {
+		return err
+	}
+	s.snapshot.Store(s.Snapshot().withRows(txCtx, committed, s.supportedProfiles))
+	return nil
+}
+
 // persistAccepted upserts the accepted entries in one transaction (Arch rule
-// 7: a mid-batch failure rolls the whole batch back). The guarded upsert
-// refuses a URI move for an existing resource_id — the race-safe backstop
-// behind the rejectURIConflicts precheck — and a push that loses that race is
-// a caller-fixable conflict, not an infrastructure failure.
-func (s *CatalogService) persistAccepted(ctx context.Context, accepted []repo.CatalogEntry) error {
+// 7: a mid-batch failure rolls the whole batch back) and returns the rows as
+// committed. The guarded upsert refuses a URI move for an existing resource_id —
+// the race-safe backstop behind the rejectURIConflicts precheck — and a push
+// that loses that race is a caller-fixable conflict, not an infrastructure
+// failure.
+func (s *CatalogService) persistAccepted(
+	ctx context.Context,
+	accepted []repo.CatalogEntry,
+) ([]repo.CatalogEntry, error) {
+	committed := make([]repo.CatalogEntry, 0, len(accepted))
 	err := s.tx.WithTx(ctx, func(tx pgx.Tx) error {
+		committed = committed[:0]
 		for _, entry := range accepted {
-			if _, err := s.repo.UpsertTx(ctx, tx, entry); err != nil {
+			row, err := s.repo.UpsertTx(ctx, tx, entry)
+			if err != nil {
 				return err
 			}
+			committed = append(committed, row)
 		}
 		return nil
 	})
 	if err == nil {
-		return nil
+		return committed, nil
 	}
 	if errors.Is(err, repo.ErrCatalogURIImmutable) {
-		return exchange.Wrap(exchange.KindInvalidRequest, err,
+		return nil, exchange.Wrap(exchange.KindInvalidRequest, err,
 			"push rejected, nothing persisted: catalog uri is immutable for an existing resource")
 	}
-	return exchange.Wrap(exchange.KindInternal, err, "upsert catalog entries")
+	return nil, exchange.Wrap(exchange.KindInternal, err, "upsert catalog entries")
 }
 
 // partitionByContributor walks req.Entries, classifying each through the full
@@ -435,43 +474,4 @@ func (s *CatalogService) classifyEntry(
 		return repo.CatalogEntry{}, rej, nil, nil
 	}
 	return entry, nil, entryWarnings, nil
-}
-
-// rebuild reloads the WHOLE catalog (all tenants) into the in-memory radix trie.
-//
-// admin:cross_tenant — the ListAll read is DELIBERATELY un-tenant-filtered
-// and carries the explicit cross-tenant marker. Discovery spans every
-// publisher, so the trie is a single global index. Isolation is preserved at the
-// WRITE boundary: tenant_id is the seat resolved server-side from
-// EXCHANGE_DOMAIN, never a caller-supplied value, and a URI belongs to exactly
-// one row (UNIQUE(uri)), so the global read cannot surface a cross-tenant
-// shadowing. Lookup() inherits this — it returns the single owning row, never
-// another tenant's.
-func (s *CatalogService) rebuild(ctx context.Context) error {
-	rows, err := s.repo.ListAll(ctx) // admin:cross_tenant — intentional global read; see doc above
-	if err != nil {
-		return err
-	}
-	snap := newEmptySnapshot()
-	for _, row := range rows {
-		snap.trie.Insert(row.URIPrefix, row)
-		snap.byURI[row.URI] = row
-		snap.tenant[row.ResourceID] = row.TenantID
-		// Decode the row's terms ONCE here. A row whose stored JSONB fails
-		// to decode is cached as zero terms (decodeRowTerms logs + returns nil), so
-		// one bad row cannot poison the snapshot or crash rebuild.
-		snap.terms[row.ResourceID] = decodeRowTerms(ctx, row)
-		// Decode the row's metadata ONCE here too (same rationale). A row without
-		// metadata or whose document fails to decode caches nil and yields no
-		// metadata on the Offer.
-		if md := decodeRowMetadata(ctx, row); md != nil {
-			snap.metadata[row.ResourceID] = md
-		}
-		// Pre-render the CoMP projection for each stored term x supported profile
-		// ONCE here, so the discovery hot path looks up a blob rather
-		// than rendering per request. Runs AFTER terms+metadata are cached for the row.
-		renderRowProfiles(ctx, snap, row.ResourceID, s.supportedProfiles)
-	}
-	s.snapshot.Store(snap)
-	return nil
 }

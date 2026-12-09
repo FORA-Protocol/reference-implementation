@@ -11,8 +11,8 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 )
 
-// TestDecodeRowMetadata asserts a catalog row's metadata JSONB decodes once at
-// rebuild: a row carrying metadata decodes to the projected ResourceEntry, and a
+// TestDecodeRowMetadata asserts a catalog row's metadata JSONB decodes once, when
+// the row enters the snapshot: a row carrying metadata decodes to the projected ResourceEntry, and a
 // row with no metadata (NULL column) decodes to nil.
 func TestDecodeRowMetadata(t *testing.T) {
 	raw, err := metadatacodec.Marshal(metadatacodectest.FullEntry(t))
@@ -35,9 +35,8 @@ func TestDecodeRowMetadata(t *testing.T) {
 // TestSnapshotDecodedMetadata asserts the DecodedMetadata accessor returns the
 // cached entry for a known resource, nil for an unknown id, and is nil-safe.
 func TestSnapshotDecodedMetadata(t *testing.T) {
-	snap := newEmptySnapshot()
 	want := metadatacodectest.FullEntry(t)
-	snap.metadata["r1"] = want
+	snap := snapshotHolding(&snapshotResource{entry: repo.CatalogEntry{ResourceID: "r1"}, metadata: want})
 
 	if got := snap.DecodedMetadata("r1"); got != want {
 		t.Errorf("DecodedMetadata(r1) = %v, want the cached entry", got)
@@ -52,22 +51,22 @@ func TestSnapshotDecodedMetadata(t *testing.T) {
 }
 
 // TestSnapshotRenderedProfile asserts the RenderedProfile accessor returns the
-// CoMP blob rendered ONCE at rebuild for a known (resourceID, termIndex, profile)
+// CoMP blob rendered ONCE, when its row entered the snapshot, for a known (resourceID, termIndex, profile)
 // triple, nil for any unknown level of the lookup, and is nil-receiver-safe. This
-// is the render-once-at-rebuild proof for the Slice 7 refactor: the
+// is the render-once proof for the Slice 7 refactor: the
 // per-(term,profile) render moves off the discovery hot path into the snapshot
-// rebuild cache, and RenderedProfile is the production read surface CatalogSnapshot
+// snapshot cache, and RenderedProfile is the production read surface CatalogSnapshot
 // exposes for that cache — mirroring DecodedMetadata exactly (white-box, package
-// service, populated directly via newEmptySnapshot).
+// service, populated directly via snapshotHolding).
 func TestSnapshotRenderedProfile(t *testing.T) {
-	snap := newEmptySnapshot()
 	want, err := structpb.NewStruct(map[string]any{"id": "r1#0"})
 	if err != nil {
 		t.Fatalf("build rendered struct: %v", err)
 	}
-	snap.rendered["r1"] = map[int]map[string]*structpb.Struct{
-		0: {profileCoMPV1: want},
-	}
+	snap := snapshotHolding(&snapshotResource{
+		entry:    repo.CatalogEntry{ResourceID: "r1"},
+		rendered: map[int]map[string]*structpb.Struct{0: {profileCoMPV1: want}},
+	})
 
 	if got := snap.RenderedProfile("r1", 0, profileCoMPV1); got != want {
 		t.Errorf("RenderedProfile(r1,0,%s) = %v, want the cached struct", profileCoMPV1, got)
@@ -85,4 +84,17 @@ func TestSnapshotRenderedProfile(t *testing.T) {
 	if got := nilSnap.RenderedProfile("r1", 0, profileCoMPV1); got != nil {
 		t.Errorf("nil snapshot RenderedProfile = %v, want nil", got)
 	}
+}
+
+// snapshotHolding builds a snapshot holding exactly the given resources, as
+// cached, without decoding or rendering anything: the accessor tests pin what a
+// cached value reads back as, independent of how it was produced.
+func snapshotHolding(resources ...*snapshotResource) *CatalogSnapshot {
+	snap := newEmptySnapshot()
+	txn := snap.resources.Txn()
+	for _, res := range resources {
+		txn.Insert([]byte(res.entry.ResourceID), res)
+	}
+	snap.resources = txn.CommitOnly()
+	return snap
 }

@@ -172,6 +172,47 @@ func (q *Queries) ListCatalogByTenant(ctx context.Context, tenantID string) ([]F
 	return items, nil
 }
 
+const listCatalogOwnership = `-- name: ListCatalogOwnership :many
+SELECT resource_id, uri
+  FROM fora.catalog
+ WHERE uri = ANY($1::text[])
+    OR resource_id = ANY($2::text[])
+`
+
+type ListCatalogOwnershipParams struct {
+	Uris        []string `json:"uris"`
+	ResourceIds []string `json:"resource_ids"`
+}
+
+type ListCatalogOwnershipRow struct {
+	ResourceID string `json:"resource_id"`
+	Uri        string `json:"uri"`
+}
+
+// The rows the URI-ownership gate checks one push against: every row that holds
+// one of the pushed URIs or one of the pushed resource ids. Both columns are
+// indexed (UNIQUE(uri), PRIMARY KEY), so the read costs the size of the push,
+// not of the catalog. admin:cross_tenant — ownership is a global property.
+func (q *Queries) ListCatalogOwnership(ctx context.Context, arg ListCatalogOwnershipParams) ([]ListCatalogOwnershipRow, error) {
+	rows, err := q.db.Query(ctx, listCatalogOwnership, arg.Uris, arg.ResourceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCatalogOwnershipRow{}
+	for rows.Next() {
+		var i ListCatalogOwnershipRow
+		if err := rows.Scan(&i.ResourceID, &i.Uri); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCatalogPagesOfSite = `-- name: ListCatalogPagesOfSite :many
 SELECT resource_id, uri, title, metadata, auto_imported
   FROM fora.catalog

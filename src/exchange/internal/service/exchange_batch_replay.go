@@ -332,7 +332,7 @@ func (s *ExchangeService) entryForAuthenticOffer(offer *forav1.Offer) (repo.Cata
 	if canonicalURL == "" {
 		return repo.CatalogEntry{}, false
 	}
-	entry, ok := s.catalog.Snapshot().byURI[canonicalURL]
+	entry, ok := s.catalog.Snapshot().EntryByURI(canonicalURL)
 	return entry, ok
 }
 

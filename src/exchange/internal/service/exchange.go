@@ -436,7 +436,7 @@ func (s *ExchangeService) resolveOfferForTx(req *forav1.TransactionRequest) (res
 	// key and leave the agent unable to retry with a corrected one.
 	canonicalURL := presented.GetIdentity().GetCanonicalUrl()
 	snap := s.catalog.Snapshot()
-	entry, ok := snap.byURI[canonicalURL]
+	entry, ok := snap.EntryByURI(canonicalURL)
 	if !ok {
 		// The offer is authentic but the resource behind it is gone from the
 		// catalog. That is a per-item DENIAL (DENIAL_REASON_CONTENT_UNAVAILABLE),

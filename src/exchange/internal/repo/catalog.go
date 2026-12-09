@@ -54,6 +54,18 @@ type CatalogRepo interface {
 	UpsertTx(ctx context.Context, tx pgx.Tx, e CatalogEntry) (CatalogEntry, error)
 	ListAll(ctx context.Context) ([]CatalogEntry, error)
 	ByID(ctx context.Context, resourceID string) (CatalogEntry, error)
+	// OwnersOf returns who holds each of uris and where each of resourceIDs
+	// lives: one CatalogURIOwner per stored row whose uri is in uris or whose
+	// resource_id is in resourceIDs, across every tenant. The read is indexed on
+	// both columns, so it costs the size of the request, not of the catalog.
+	OwnersOf(ctx context.Context, uris, resourceIDs []string) ([]CatalogURIOwner, error)
+}
+
+// CatalogURIOwner pairs a stored catalog row's resource_id with its URI: which
+// resource owns a URI, and which URI a resource is fixed to.
+type CatalogURIOwner struct {
+	ResourceID string
+	URI        string
 }
 
 // ErrCatalogNotFound is returned when a catalog lookup has no match.
@@ -128,6 +140,20 @@ func (r *catalogRepo) ListAll(ctx context.Context) ([]CatalogEntry, error) {
 	out := make([]CatalogEntry, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, catalogFromRow(row))
+	}
+	return out, nil
+}
+
+func (r *catalogRepo) OwnersOf(ctx context.Context, uris, resourceIDs []string) ([]CatalogURIOwner, error) {
+	rows, err := r.q.ListCatalogOwnership(ctx, sqlc.ListCatalogOwnershipParams{
+		Uris: uris, ResourceIds: resourceIDs,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list catalog ownership: %w", err)
+	}
+	out := make([]CatalogURIOwner, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, CatalogURIOwner{ResourceID: row.ResourceID, URI: row.Uri})
 	}
 	return out, nil
 }
