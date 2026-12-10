@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -53,14 +52,19 @@ func mustKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 
 // directoryOrigin serves a directory listing pub over [from, until), signed by
 // priv, and returns the origin and the key's RFC 7638 thumbprint.
-func directoryOrigin(t *testing.T, pub ed25519.PublicKey, priv ed25519.PrivateKey, from, until time.Time) (*testutil.Origin, string) {
+func directoryOrigin(
+	t *testing.T,
+	pub ed25519.PublicKey,
+	priv ed25519.PrivateKey,
+	from, until time.Time,
+) (*testutil.Origin, string) {
 	t.Helper()
 	key := forawellknown.NewKey(pub, from, until)
 	tp, err := forawellknown.Thumbprint(key)
 	if err != nil {
 		t.Fatalf("thumbprint: %v", err)
 	}
-	o := testutil.NewTLSOrigin(nil)
+	o := testutil.NewOrigin(nil)
 	t.Cleanup(o.Close)
 	o.SetWBA(testutil.MarshalWBA(testutil.WBAFile(key)))
 	o.SetWBASigners(priv)
@@ -127,14 +131,14 @@ func TestResolver_UnsignedDirectoryResolvesNoKey(t *testing.T) {
 }
 
 func TestResolver_DirectoryMissing(t *testing.T) {
-	o := testutil.NewTLSOrigin(nil)
+	o := testutil.NewOrigin(nil)
 	t.Cleanup(o.Close)
 	o.SetWBAStatus(http.StatusNotFound)
 	assertUnknown(t, resolverFor(t, o), o.DirectoryOrigin(), "any-thumbprint")
 }
 
 func TestResolver_OriginUnreachable(t *testing.T) {
-	o := testutil.NewTLSOrigin(nil)
+	o := testutil.NewOrigin(nil)
 	r := resolverFor(t, o)
 	dir := o.DirectoryOrigin()
 	o.Close()
@@ -143,7 +147,7 @@ func TestResolver_OriginUnreachable(t *testing.T) {
 
 func TestResolver_MalformedDirectory(t *testing.T) {
 	_, priv := mustKey(t)
-	o := testutil.NewTLSOrigin(nil)
+	o := testutil.NewOrigin(nil)
 	t.Cleanup(o.Close)
 	o.SetWBA([]byte("{not valid jwk set"))
 	o.SetWBASigners(priv)
@@ -194,7 +198,7 @@ func TestResolver_PollerAppliesRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("thumbprint: %v", err)
 	}
-	o := testutil.NewTLSOrigin(nil)
+	o := testutil.NewOrigin(nil)
 	t.Cleanup(o.Close)
 	wba := testutil.WBAFile(key)
 	wba.RevocationUrl = testutil.Ptr(o.RevocationURL())
@@ -224,34 +228,6 @@ func TestResolver_PollerAppliesRevocation(t *testing.T) {
 
 	if _, err := resolve(r, o.DirectoryOrigin(), tp); !errors.Is(err, helpers.ErrUnknownKey) {
 		t.Fatalf("running poller did not apply the revocation: got %v", err)
-	}
-}
-
-// captureTransport records the outbound directory fetch so a test can assert
-// the URL the resolver built, then fails the request — the captured URL is the
-// assertion, no live directory is needed.
-type captureTransport struct{ scheme, host string }
-
-func (c *captureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	c.scheme, c.host = req.URL.Scheme, req.URL.Host
-	return nil, errors.New("captured")
-}
-
-// TestNewService_NoDeploymentSettingReshapesTheDirectory pins that the
-// well-known shaping knobs the manifest fetches read cannot reach a key
-// directory: with FORA_WELLKNOWN_SCHEME=http and FORA_WELLKNOWN_PORT set, the
-// directory a signature names is still fetched over https at exactly the origin
-// the member names.
-func TestNewService_NoDeploymentSettingReshapesTheDirectory(t *testing.T) {
-	t.Setenv("FORA_WELLKNOWN_SCHEME", "http")
-	t.Setenv("FORA_WELLKNOWN_PORT", "8123")
-	ct := &captureTransport{}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	r := agentkeys.NewService(ctx, &http.Client{Transport: ct}, slog.Default())
-	_, _ = resolve(r, "https://agent.example", "some-thumbprint")
-	if ct.scheme != "https" || ct.host != "agent.example" {
-		t.Fatalf("directory fetched at %s://%s, want https://agent.example", ct.scheme, ct.host)
 	}
 }
 

@@ -68,8 +68,15 @@ func TestIngest_LicenseShapePermutations(t *testing.T) {
 			record: rec("/perm/enum-nolic-paid-bare", "", `"semantics":"enumerated",`+paid), wantRate: "0.02",
 		},
 		{
-			name: "ENUMERATED / uri+digest / FREE / machine-fields", path: "/perm/enum-lic-free-mf",
-			record: rec("/perm/enum-lic-free-mf", lic, `"semantics":"enumerated",`+fns+quota+free), wantFn: "ai-train", wantRate: "0",
+			name: "ENUMERATED / uri+digest / FREE / machine-fields",
+			path: "/perm/enum-lic-free-mf",
+			record: rec(
+				"/perm/enum-lic-free-mf",
+				lic,
+				`"semantics":"enumerated",`+fns+quota+free,
+			),
+			wantFn:   "ai-train",
+			wantRate: "0",
 		},
 		{
 			name: "ENUMERATED / uri+digest / PER_UNIT / bare", path: "/perm/enum-lic-paid-bare",
@@ -81,12 +88,26 @@ func TestIngest_LicenseShapePermutations(t *testing.T) {
 			record: rec("/perm/ref-lic-free-bare", lic, `"semantics":"reference_only",`+free), wantRate: "0",
 		},
 		{
-			name: "REFERENCE_ONLY / uri+digest / PER_UNIT / machine-fields", path: "/perm/ref-lic-paid-mf",
-			record: rec("/perm/ref-lic-paid-mf", lic, `"semantics":"reference_only",`+fns+quota+paid), wantFn: "ai-train", wantRate: "0.02",
+			name: "REFERENCE_ONLY / uri+digest / PER_UNIT / machine-fields",
+			path: "/perm/ref-lic-paid-mf",
+			record: rec(
+				"/perm/ref-lic-paid-mf",
+				lic,
+				`"semantics":"reference_only",`+fns+quota+paid,
+			),
+			wantFn:   "ai-train",
+			wantRate: "0.02",
 		},
 		{
-			name: "REFERENCE_ONLY / uri+digest / FREE / machine-fields", path: "/perm/ref-lic-free-mf",
-			record: rec("/perm/ref-lic-free-mf", lic, `"semantics":"reference_only",`+fns+free), wantFn: "ai-train", wantRate: "0",
+			name: "REFERENCE_ONLY / uri+digest / FREE / machine-fields",
+			path: "/perm/ref-lic-free-mf",
+			record: rec(
+				"/perm/ref-lic-free-mf",
+				lic,
+				`"semantics":"reference_only",`+fns+free,
+			),
+			wantFn:   "ai-train",
+			wantRate: "0",
 		},
 		// --- invalid: uri WITHOUT digest (protovalidate license.digest_required_with_uri) ---
 		{
@@ -159,7 +180,11 @@ func TestIngest_LicenseShapePermutations(t *testing.T) {
 				t.Fatalf("accepted shape %s not discoverable", tc.name)
 			}
 			if tc.wantFn != "" && !termHasFunction(terms[0], tc.wantFn) {
-				t.Fatalf("accepted shape %s: machine fields not carried — FUNCTION %q absent from projected term", tc.name, tc.wantFn)
+				t.Fatalf(
+					"accepted shape %s: machine fields not carried — FUNCTION %q absent from projected term",
+					tc.name,
+					tc.wantFn,
+				)
 			}
 			if tc.wantRate != "" {
 				assertOfferRate(t, tc.name, offers[0], tc.wantRate)

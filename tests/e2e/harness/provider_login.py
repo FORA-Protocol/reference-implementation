@@ -26,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from html import unescape
 from http.cookies import SimpleCookie
+from typing import Self
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -128,7 +129,7 @@ class Browser:
         # Every Set-Cookie header received, with the host that sent it.
         self.set_cookies: list[tuple[str, str]] = []
 
-    def __enter__(self) -> Browser:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -265,13 +266,27 @@ def asks_to_accept_terms(page: httpx.Response) -> bool:
     return "register-term-confirmation" in page.text
 
 
-def asset_url(page: httpx.Response, name: str, *, attribute: str = "href") -> str:
-    """The absolute address of the first file page links to, in ``attribute``,
-    whose address contains name."""
-    found = re.search(rf'{attribute}="([^"]*{re.escape(name)}[^"]*)"', page.text)
+def asset_url(page: httpx.Response, name: str) -> str:
+    """The absolute address of the first file page links to whose address
+    contains name."""
+    found = re.search(rf'href="([^"]*{re.escape(name)}[^"]*)"', page.text)
     if not found:
         raise ProviderLoginError(f"no {name} on {page.request.url}")
     return urljoin(str(page.request.url), unescape(found.group(1)))
+
+
+def header_logo_urls(page: httpx.Response) -> dict[str, str]:
+    """The absolute address of each logo in the provider page's header, by the
+    theme it is for: "dark" and "light". The page shows the one of its theme."""
+    found = {
+        theme: urljoin(str(page.request.url), unescape(src))
+        for theme, src in re.findall(
+            r'<img class="lgn-logo lgn-logo-(dark|light)" src="([^"]*)"', page.text
+        )
+    }
+    if not found:
+        raise ProviderLoginError(f"no header logo on {page.request.url}")
+    return found
 
 
 def submit_login_name(

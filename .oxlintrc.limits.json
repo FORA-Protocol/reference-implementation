@@ -1,0 +1,15 @@
+{
+  "$schema": "./src/edge/node_modules/oxlint/configuration_schema.json",
+  "categories": { "correctness": "off" },
+  "ignorePatterns": ["src/console/internal/web/static/alpine.min.js"],
+  "rules": {
+    "eslint/complexity": ["warn", { "max": 10 }],
+    "eslint/max-params": ["warn", { "max": 5 }],
+    "eslint/max-lines-per-function": ["warn", { "max": 60 }],
+    "eslint/max-lines": ["warn", { "max": 400 }],
+    "typescript/ban-ts-comment": [
+      "warn",
+      { "ts-ignore": true, "ts-expect-error": true, "ts-nocheck": true, "ts-check": false }
+    ]
+  }
+}

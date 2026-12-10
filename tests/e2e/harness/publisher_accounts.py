@@ -39,6 +39,7 @@ import httpx
 
 from .console_dashboard import parse_html
 from .console_login import ConsoleBrowser, attempt_sign_in, landed_in_console
+from .provider_login import Login as ProviderLogin
 from .stack_urls import StackURLs
 
 #: The admin token of the provider's developers' instance, which its first start
@@ -89,6 +90,10 @@ class Login:
     password: str
     subject: str
     issuer: str
+
+    def at_provider(self) -> ProviderLogin:
+        """This login as the provider-login drivers take it."""
+        return ProviderLogin(self.name, self.password)
 
 
 def import_login(zitadel: str, token_file: Path, *, verified: bool) -> Login:

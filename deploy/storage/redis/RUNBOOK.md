@@ -133,9 +133,6 @@ docker compose logs exchange | grep -c exchange.httpsig.replay_store_ready
   Every replica of both services must see the same instance, or replay protection
   stops working while every request still succeeds. Each replica reports its own
   choice once at boot (§2.2); no line reports a *mismatch* between them.
-- **`docker-compose.e2e.cache.yml` is not about Redis.** Despite the name it is a
-  BuildKit registry layer cache overlay for CI image builds. There is no Redis
-  configuration in it.
 
 ---
 

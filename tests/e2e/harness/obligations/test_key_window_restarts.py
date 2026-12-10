@@ -23,7 +23,6 @@ directory served.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -32,7 +31,7 @@ from fora_sdk.client import CallError
 from fora_sdk.resolvers.errors import DirectoryUnavailableError
 from wire.models import WBAFile
 
-from .._compose import stopped_service
+from .._compose import require_docker_socket, stopped_service
 from ..defects import KEY_WINDOW_MOVES_ON_RESTART
 from ..exchanges import EXCHANGE_D_DOMAIN, exchange_url
 from ..fresh_agent import FreshAgent
@@ -110,8 +109,7 @@ def test_a_keys_window_is_the_same_after_its_service_restarts(
     each service here loads its signing key from its configuration, so a restart
     publishes the same key again.
     """
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1":
-        pytest.skip("restarting a service needs the runner's Docker socket (FORA_E2E_IN_NETWORK=1)")
+    require_docker_socket()
     participant = _PARTICIPANTS[name]
     origin = participant.origin(compose_stack)
     before = _windows(wba_directory_at(origin).message)

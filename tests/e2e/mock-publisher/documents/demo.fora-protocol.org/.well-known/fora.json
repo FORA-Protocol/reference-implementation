@@ -5,7 +5,7 @@
   "exchanges": [
     {
       "domain": "exchange:8081",
-      "endpoint": "http://exchange:8081",
+      "endpoint": "https://exchange:8081",
       "relationship": "PROVIDER_RELATIONSHIP_DIRECT",
       "ext": { "resource_owner_id": "demo-resource-owner" }
     }

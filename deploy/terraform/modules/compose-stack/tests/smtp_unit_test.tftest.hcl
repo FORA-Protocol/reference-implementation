@@ -1,6 +1,6 @@
 # Rendering tests for Zitadel's first-instance SMTP settings. Separate from
-# render_unit_test.tftest.hcl only because that file is already at the
-# repository's test-file length cap.
+# render_unit_test.tftest.hcl only because that file is
+# long.
 #
 # Same properties as its sibling: `command = apply` is needed because the
 # templates interpolate random_password, and the module's only resources ARE

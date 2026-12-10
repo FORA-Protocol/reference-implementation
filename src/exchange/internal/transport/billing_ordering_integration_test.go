@@ -59,6 +59,7 @@ type recordingAdapter struct {
 // directly. Amount and Key are set for Credit only.
 type accountEvent struct {
 	Method     string
+	TenantID   string
 	BillingRef string
 	Amount     *big.Rat
 	Key        string
@@ -86,23 +87,34 @@ func newRecordingAdapter(inner billing.Adapter) *recordingAdapter {
 	return &recordingAdapter{inner: inner}
 }
 
-func (r *recordingAdapter) EnsureAgentAccount(ctx context.Context, billingRef string) error {
-	r.mu.Lock()
-	r.accountEvents = append(r.accountEvents, accountEvent{Method: "EnsureAgentAccount", BillingRef: billingRef})
-	r.mu.Unlock()
-	return r.inner.EnsureAgentAccount(ctx, billingRef)
-}
-
-func (r *recordingAdapter) Credit(ctx context.Context, billingRef string, amount billing.Amount, key string) error {
+func (r *recordingAdapter) EnsureAgentAccount(ctx context.Context, acct billing.AgentAccount) error {
 	r.mu.Lock()
 	r.accountEvents = append(r.accountEvents, accountEvent{
-		Method: "Credit", BillingRef: billingRef, Amount: new(big.Rat).Set(amount.Value), Key: key,
+		Method: "EnsureAgentAccount", TenantID: acct.TenantID, BillingRef: acct.BillingRef,
 	})
 	r.mu.Unlock()
-	return r.inner.Credit(ctx, billingRef, amount, key)
+	return r.inner.EnsureAgentAccount(ctx, acct)
 }
 
-func (r *recordingAdapter) Authorize(ctx context.Context, req billing.AuthorizeRequest) (billing.AuthorizeResult, error) {
+func (r *recordingAdapter) Credit(
+	ctx context.Context,
+	acct billing.AgentAccount,
+	amount billing.Amount,
+	key string,
+) error {
+	r.mu.Lock()
+	r.accountEvents = append(r.accountEvents, accountEvent{
+		Method: "Credit", TenantID: acct.TenantID, BillingRef: acct.BillingRef,
+		Amount: new(big.Rat).Set(amount.Value), Key: key,
+	})
+	r.mu.Unlock()
+	return r.inner.Credit(ctx, acct, amount, key)
+}
+
+func (r *recordingAdapter) Authorize(
+	ctx context.Context,
+	req billing.AuthorizeRequest,
+) (billing.AuthorizeResult, error) {
 	r.mu.Lock()
 	r.authorizeKeys = append(r.authorizeKeys, req.IdempotencyKey)
 	before, after := r.beforeAuthorize, r.afterAuthorize
@@ -117,7 +129,9 @@ func (r *recordingAdapter) Authorize(ctx context.Context, req billing.AuthorizeR
 	return res, err
 }
 
-func (r *recordingAdapter) Record(ctx context.Context, billingID string, qty int64, key string) error {
+func (r *recordingAdapter) Record(
+	ctx context.Context, seat billing.Seat, billingID string, qty int64, key string,
+) error {
 	r.mu.Lock()
 	r.recordCalls = append(r.recordCalls, recordCall{BillingID: billingID, Qty: qty, Key: key})
 	fail := r.failRecord
@@ -129,33 +143,39 @@ func (r *recordingAdapter) Record(ctx context.Context, billingID string, qty int
 	if fail != nil {
 		return fail
 	}
-	err := r.inner.Record(ctx, billingID, qty, key)
+	err := r.inner.Record(ctx, seat, billingID, qty, key)
 	if after != nil {
 		after(ctx)
 	}
 	return err
 }
 
-func (r *recordingAdapter) Release(ctx context.Context, billingID string, key string) error {
+func (r *recordingAdapter) Release(ctx context.Context, seat billing.Seat, billingID, key string) error {
 	r.mu.Lock()
 	r.releaseCalls = append(r.releaseCalls, releaseCall{BillingID: billingID, Key: key})
 	r.mu.Unlock()
-	return r.inner.Release(ctx, billingID, key)
+	return r.inner.Release(ctx, seat, billingID, key)
 }
 
-func (r *recordingAdapter) Refund(ctx context.Context, billingID string, amount billing.Amount, reason, key string) error {
+func (r *recordingAdapter) Refund(
+	ctx context.Context, seat billing.Seat, billingID string, amount billing.Amount, reason, key string,
+) error {
 	r.mu.Lock()
 	r.refundCalls = append(r.refundCalls, refundCall{BillingID: billingID, Amount: amount, Reason: reason, Key: key})
 	r.mu.Unlock()
-	return r.inner.Refund(ctx, billingID, amount, reason, key)
+	return r.inner.Refund(ctx, seat, billingID, amount, reason, key)
 }
 
-func (r *recordingAdapter) GetBalance(ctx context.Context, agentID, currency string) (billing.Amount, error) {
-	return r.inner.GetBalance(ctx, agentID, currency)
+func (r *recordingAdapter) GetBalance(
+	ctx context.Context, seat billing.Seat, agentID, currency string,
+) (billing.Amount, error) {
+	return r.inner.GetBalance(ctx, seat, agentID, currency)
 }
 
-func (r *recordingAdapter) AvailableBalance(ctx context.Context, agentID, currency string) (billing.Amount, error) {
-	return r.inner.AvailableBalance(ctx, agentID, currency)
+func (r *recordingAdapter) AvailableBalance(
+	ctx context.Context, seat billing.Seat, agentID, currency string,
+) (billing.Amount, error) {
+	return r.inner.AvailableBalance(ctx, seat, agentID, currency)
 }
 
 func (r *recordingAdapter) GetQuota(ctx context.Context, agentID string) (int64, error) {
@@ -303,7 +323,7 @@ func TestExecuteTransaction_RecordsOnExecute(t *testing.T) {
 	// account the agent registered under (AC 1). A charge that landed on
 	// the old agent-id-keyed account would leave h.billingRef's balance untouched
 	// and fail the decrease check.
-	before, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	before, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance before: %v", err)
 	}
@@ -326,7 +346,7 @@ func TestExecuteTransaction_RecordsOnExecute(t *testing.T) {
 
 	// The ref-keyed account decreased by 0.05 × 100 = 5.00 (default fixture unit
 	// cost is 0.05/USD): settlement landed on h.billingRef, and 10.00 − 5.00 = 5.00.
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after: %v", err)
 	}
@@ -381,7 +401,10 @@ func TestReportUsage_DoesNotCallBilling(t *testing.T) {
 	releaseCountAfterExecute := len(rec.releaseCalls)
 	rec.mu.Unlock()
 
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-audit", txID, billingID, &forav1.Usage{ConsumedQuantity: 80})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-audit", txID, billingID, &forav1.Usage{ConsumedQuantity: 80})),
+	)
 	if err != nil {
 		t.Fatalf("report: %v", err)
 	}
@@ -421,7 +444,10 @@ func TestReportUsage_ConcurrentSecondGetsFailedPrecondition(t *testing.T) {
 		wg.Add(1)
 		go func(reportID string) {
 			defer wg.Done()
-			_, e := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport(reportID, txID, billingID, &forav1.Usage{ConsumedQuantity: 100})))
+			_, e := h.exchangeClient.ReportUsage(
+				h.ctx,
+				connect.NewRequest(newUsageReport(reportID, txID, billingID, &forav1.Usage{ConsumedQuantity: 100})),
+			)
 			if e == nil {
 				okCount.Add(1)
 				return
@@ -469,7 +495,7 @@ func TestExecuteTransaction_ZeroEstimateChargesOneUnit(t *testing.T) {
 	}
 	// Default fixture unit cost is 0.05/USD; the zero estimate clamps to 1
 	// unit at Authorize, so the settled charge is 0.05: 10.00 - 0.05 = 9.95.
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}
@@ -541,7 +567,7 @@ func assertReleasedOnExecuteFailure(t *testing.T, h *testHarness, rec *recording
 	if !ok || rel.Key == "" || rel.Key != authKey {
 		t.Errorf("Release key = %q, want non-empty and == Authorize key %q", rel.Key, authKey)
 	}
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}
@@ -567,9 +593,11 @@ func TestExecuteTransaction_ReleaseOnPersistFailure(t *testing.T) {
 // TestExecuteTransaction_ReleaseOnURLSignFailure forces mintSignedURL to fail
 // (injected failing keystore) and asserts the reservation is released. A broken
 // keystore is a server fault, so the wire code stays Internal — the control for
-// the deferred-RSA FailedPrecondition classification below.
+// the deferred-RSA FailedPrecondition classification below. The keystore holds
+// only RSA keys, which only a CloudFront-scheme site's URL is signed with, so
+// the seat's site is on that scheme.
 func TestExecuteTransaction_ReleaseOnURLSignFailure(t *testing.T) {
-	h, rec := newRecordingHarnessWith(t, harnessOptions{keystore: failKeyStore{}})
+	h, rec := newRecordingHarnessWith(t, harnessOptions{keystore: failKeyStore{}, deferredRSATenant: true})
 	err := assertReleasedOnExecuteFailure(t, h, rec, "URL signing")
 	if code := connect.CodeOf(err); code != connect.CodeInternal {
 		t.Errorf("broken-keystore code = %v, want %v", code, connect.CodeInternal)

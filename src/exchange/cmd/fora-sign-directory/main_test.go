@@ -8,12 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 )
 
 func writeFixtures(t *testing.T, listed bool) (keyFile, bodyFile string, pub ed25519.PublicKey) {
@@ -22,22 +23,15 @@ func writeFixtures(t *testing.T, listed bool) (keyFile, bodyFile string, pub ed2
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	keyFile = filepath.Join(dir, "key.json")
 	seed := base64.RawURLEncoding.EncodeToString(priv.Seed())
-	if err := os.WriteFile(keyFile, []byte(`{"private_key":"`+seed+`"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	keyFile = testfile.Write(t, "key.json", []byte(`{"private_key":"`+seed+`"}`))
 	x := base64.RawURLEncoding.EncodeToString(pub)
 	if !listed {
 		other, _, _ := ed25519.GenerateKey(rand.Reader)
 		x = base64.RawURLEncoding.EncodeToString(other)
 	}
-	bodyFile = filepath.Join(dir, "directory.json")
 	body := fmt.Sprintf(`{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","x":%q}]}`, x)
-	if err := os.WriteFile(bodyFile, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	bodyFile = testfile.Write(t, "directory.json", []byte(body))
 	return keyFile, bodyFile, pub
 }
 

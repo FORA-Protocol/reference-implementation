@@ -198,7 +198,11 @@ func TestCreateDomainRejectsUnknownPublisher(t *testing.T) {
 	if _, err := createDomain(t, ctx, pool, site, "pub-nobody", "ED25519"); !errors.Is(err, repo.ErrPublisherNotFound) {
 		t.Fatalf("Create domain error = %v, want repo.ErrPublisherNotFound", err)
 	}
-	if _, err := repo.NewPublisherDomainReadRepo(sqlc.New(pool)).ByDomain(ctx, site); !errors.Is(err, repo.ErrPublisherDomainNotFound) {
+	if _, err := repo.NewPublisherDomainReadRepo(sqlc.New(pool)).
+		ByDomain(ctx, site); !errors.Is(
+		err,
+		repo.ErrPublisherDomainNotFound,
+	) {
 		t.Fatalf("ByDomain after the refused Create = %v, want repo.ErrPublisherDomainNotFound", err)
 	}
 }
@@ -221,7 +225,17 @@ func TestCreateDomainRejectsSecondRegistration(t *testing.T) {
 	if _, err := createDomain(t, ctx, pool, site, "pub-first", "ED25519"); err != nil {
 		t.Fatalf("first Create domain: %v", err)
 	}
-	if _, err := createDomain(t, ctx, pool, site, "pub-second", "ED25519"); !errors.Is(err, repo.ErrPublisherDomainExists) {
+	if _, err := createDomain(
+		t,
+		ctx,
+		pool,
+		site,
+		"pub-second",
+		"ED25519",
+	); !errors.Is(
+		err,
+		repo.ErrPublisherDomainExists,
+	) {
 		t.Fatalf("second Create domain error = %v, want repo.ErrPublisherDomainExists", err)
 	}
 	back, err := repo.NewPublisherDomainReadRepo(sqlc.New(pool)).ByDomain(ctx, site)

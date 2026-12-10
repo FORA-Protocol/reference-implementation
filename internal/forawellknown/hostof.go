@@ -7,7 +7,8 @@ import (
 
 // HostOf extracts the host (including any port) from a bare domain, a
 // host:port, or a full-URL reference, using the same normalization as
-// ManifestURL so host comparisons across the codebase are apples-to-apples.
+// ManifestURL so host comparisons across the codebase are apples-to-apples. It
+// fetches nothing, so unlike ManifestURL it accepts a reference under any scheme.
 // An empty or unparseable reference is an error.
 //
 // NEVER anchor with this. Host anchoring — the second half of the SSRF defence,
@@ -33,7 +34,7 @@ import (
 // Until then, treat this as what it is: a local normalizer with one caller and
 // one job — deriving the stored identity of an agent directory.
 func HostOf(ref string) (string, error) {
-	normalized, err := ManifestURL(ref, "", "")
+	normalized, err := originURL(ref, Path)
 	if err != nil {
 		return "", err
 	}

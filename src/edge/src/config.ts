@@ -206,7 +206,8 @@ export function originModeConfigured(
 // pattern (internal/forawellknown/schema/fora-wba-directory.json $defs/jwk). A
 // loose z.string() here would let a non-RFC3339 bound pass the edge gate only to
 // be rejected wholesale by the Exchange's strict ValidateWBA — or, worse, be
-// silently treated as never-active by keyActiveAt.
+// silently treated as never-active by the SDK's key resolver, which reads a key
+// whose bound does not parse as inactive.
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 // Mirrors the canonical WBA directory keys[] item

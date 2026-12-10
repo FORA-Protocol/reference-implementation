@@ -1,13 +1,14 @@
 // Package wellknownbuild composes a service's public discovery surface — the
 // FORA commercial overlay manifest at /.well-known/fora.json plus the pure Web
 // Bot Auth key directory at /.well-known/http-message-signatures-directory —
-// from one shared builder. Both the Exchange and the Broker serve the same
-// handler pair over internal/forawellknown/server; the compose (manifest
-// handler + WBA handler, each schema-validated at construction) is written
-// once here and parameterized on the role/manifest config, the WBA key
-// source, and the optional revocation URL, so the two services cannot drift
-// on the sequence. It is discovery plumbing shared BELOW both services (never
-// importing either), not a service/orchestration layer.
+// from one shared builder over internal/forawellknown/server. The Broker serves
+// this handler pair; the compose (manifest handler + WBA handler, each
+// schema-validated at construction) is written once here and parameterized on
+// the role/manifest config, the WBA key source, and the optional revocation
+// URL. The Exchange does not use it: its key directory is a different one for
+// each seat a request selects, so it builds the manifest alone and serves the
+// directory per request. It is discovery plumbing shared BELOW the services
+// (never importing any), not a service/orchestration layer.
 package wellknownbuild
 
 import (
@@ -21,9 +22,7 @@ import (
 // Config carries the inputs a service's discovery surface needs: the overlay
 // manifest config (role, domain, endpoints, currency, profiles), the WBA key
 // source publishing the service's signing key(s), and the optional
-// revocation_url the WBA directory advertises (Broker-only today: the
-// Exchange retires its offer-signing key by rotation with a dual-key grace
-// period, not by a keyed revocation list, so it leaves the field empty).
+// revocation_url the WBA directory advertises.
 //
 // Signers hold the private halves of the published keys; the directory
 // response is signed once per listed key (server.WBAConfig.Signers). Now dates

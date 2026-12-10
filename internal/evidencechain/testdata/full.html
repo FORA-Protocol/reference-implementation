@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FORA evidence chain — 01JZ8QW2K3M4N5P6Q7R8S9T0V1</title>
+<style>
+ 
+:root {
+  --text: #2b2b2b; --muted: #6b6b6b; --bg: #faf8f4; --bg-code: #eee7da; --rule: #d8cfc0;
+  --navy: #1f3a5f; --white: #ffffff;
+  --green: #5a8f4e; --green-high: #2e5e28; --green-low: #e6efdc;
+  --orange: #c98a1b; --orange-high: #7a4b00; --orange-low: #f6e7c8;
+  --red: #b8473a; --red-high: #8a1c1c; --red-low: #f5dcd6;
+  --font: Georgia, "Times New Roman", serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); line-height: 1.6; }
+header { background: var(--navy); color: var(--white); padding: 2rem 1.5rem; }
+header h1 { margin: 0; font-size: 1.8rem; }
+main { max-width: 84rem; margin: 0 auto; padding: 1.5rem; }
+h2 { border-bottom: 2px solid var(--rule); padding-bottom: 0.3rem; margin-top: 2rem; }
+a { color: var(--navy); }
+code { font-family: var(--font-mono); font-size: 0.85em; background: var(--bg-code);
+  padding: 0.1rem 0.3rem; border-radius: 3px; overflow-wrap: anywhere; }
+form.lookup { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 1.5rem; }
+form.lookup input { flex: 1 1 20rem; font-family: var(--font-mono); font-size: 0.95rem; padding: 0.4rem 0.5rem;
+  border: 1px solid var(--rule); border-radius: 3px; background: var(--white); color: var(--text); }
+form.lookup button { font-family: var(--font); font-size: 1rem; padding: 0.4rem 1rem; border: 0;
+  border-radius: 3px; background: var(--navy); color: var(--white); cursor: pointer; }
+dl.ids { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0 0 1.5rem; }
+dl.ids dt { color: var(--muted); }
+dl.ids dd { margin: 0; }
+.aside { padding: 1rem; border-inline-start: 0.25rem solid var(--aside-border); background: var(--aside-bg); margin: 1.5rem 0; }
+.aside-title { font-size: 1.1rem; font-weight: bold; line-height: 1.2; color: var(--aside-accent); margin: 0 0 0.5rem; }
+.aside p { margin: 0; }
+.aside-note { --aside-accent: var(--green-high); --aside-border: var(--green); --aside-bg: var(--green-low); }
+.aside-danger { --aside-accent: var(--red-high); --aside-border: var(--red); --aside-bg: var(--red-low); }
+p.notice { color: var(--muted); font-style: italic; }
+p.legend { color: var(--muted); font-size: 0.9em; }
+table { border-collapse: collapse; width: 100%; display: block; overflow: auto; font-size: 0.9rem; }
+th, td { border-bottom: 1px solid var(--rule); padding: 0.4rem 0.6rem; vertical-align: top; text-align: left; }
+th { background: var(--bg-code); white-space: nowrap; }
+td.step { white-space: nowrap; }
+td.absence { color: var(--muted); font-style: italic; }
+ol.assertions { list-style: none; padding: 0; margin: 0; }
+ol.assertions li { display: grid; grid-template-columns: 6.5rem 1fr; gap: 0.25rem 1rem;
+  padding: 0.75rem 0; border-bottom: 1px solid var(--rule); }
+.badge { display: inline-block; font-size: 0.8rem; font-weight: bold; line-height: 1.5; text-align: center;
+  padding: 0.1rem 0.5rem; border-radius: 3px; border: 1px solid var(--badge-border);
+  background: var(--badge-bg); color: var(--badge-text); align-self: start; }
+.badge-held { --badge-border: var(--green); --badge-bg: var(--green-low); --badge-text: var(--green-high); }
+.badge-failed { --badge-border: var(--red); --badge-bg: var(--red-low); --badge-text: var(--red-high); }
+.badge-unchecked { --badge-border: var(--orange); --badge-bg: var(--orange-low); --badge-text: var(--orange-high); }
+.assertion-name { font-weight: bold; }
+.assertion-detail { overflow-wrap: anywhere; }
+footer { max-width: 84rem; margin: 0 auto; padding: 1rem 1.5rem 2rem; border-top: 1px solid var(--rule);
+  color: var(--muted); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<header><h1>FORA evidence chain</h1></header>
+<main>
+<dl class="ids">
+  <dt>Transaction</dt><dd><code>01JZ8QW2K3M4N5P6Q7R8S9T0V1</code></dd>
+  <dt>Tenant</dt><dd><code>stoa-press</code></dd>
+</dl>
+
+<div class="aside aside-note" role="status"><p class="aside-title">Verified: every checked assertion holds</p>
+<p>7 of 7 checked assertions hold.</p>
+</div>
+
+<h2>Chain</h2>
+<table>
+<thead><tr><th>Party</th><th>Step</th><th>Event</th><th>Reference id</th><th>Backed by</th></tr></thead>
+<tbody>
+<tr><td>Exchange</td><td class="step">1. offer signed</td><td>signed the offer</td><td>offer id<br><code>urn:fora:res:stoa-press:article-4711</code></td><td>the Exchange&#39;s signature<br><code>EdDSA f5a9e4c01b5959dcacf68504…</code></td></tr>
+<tr><td>Broker</td><td class="step">2. offer presented</td><td>presented this offer to the agent, as one of 2 candidates for the search &#34;ancient greek philosophy&#34;</td><td>request id<br><code>req-8f2a</code></td><td>the Broker&#39;s log entry (the Broker does not sign it)</td></tr>
+<tr><td>Agent</td><td class="step">3. offer accepted</td><td>accepted the offer and signed it, as requester https://agents.example</td><td>idempotency key<br><code>idem-2f6c1a9e</code></td><td>the agent&#39;s signature<br><code>EdDSA f2b88b8a9201cbeb43ebf270…</code></td></tr>
+<tr><td>Exchange</td><td class="step">4. URL issued</td><td>issued a signed retrieval URL bound to the agent&#39;s key, expiring 2026-08-16 12:15:00 UTC</td><td>idempotency key &#43; offer id<br><code>idem-2f6c1a9e:urn:fora:res:stoa-press:article-4711</code></td><td>the URL hash<br><code>sha256 8571570b3232285ff0d8a0a1…</code></td></tr>
+<tr><td>Edge</td><td class="step">5. URL verified</td><td>verified the signature on GET /a/4711 and authorized delivery, served from eu-central-1</td><td>request id<br><code>edge-req-01</code></td><td>the URL hash<br><code>sha256 8571570b3232285ff0d8a0a1…</code></td></tr>
+<tr><td>Edge</td><td class="step">6. origin fetch released</td><td>passed the request to the CDN, which gets the file from the publisher&#39;s server; the edge does not see the server&#39;s answer</td><td>request id<br><code>edge-req-01</code></td><td>the edge&#39;s log entry (the edge does not sign it)</td></tr>
+<tr><td>Exchange</td><td class="step">7. reporting</td><td>PENDING, due 2026-08-17 12:00:00 UTC</td><td>transaction id<br><code>01JZ8QW2K3M4N5P6Q7R8S9T0V1</code></td><td>the Exchange&#39;s record (the Exchange does not sign it)</td></tr>
+</tbody>
+</table>
+<p class="legend">Reference id: the id under which the party recorded this step. The same id in two rows links those steps. The assertions below show every value in full.</p>
+
+<h2>Assertions</h2>
+<ol class="assertions">
+<li><span class="badge badge-held">Holds</span>
+<span class="assertion-name">Exchange offer signature re-verifies offline</span> <span></span><span class="assertion-detail">ed25519.Verify accepted 81 canonical bytes against the stored Exchange key</span></li>
+<li><span class="badge badge-held">Holds</span>
+<span class="assertion-name">Agent acceptance signature re-verifies offline</span> <span></span><span class="assertion-detail">ed25519.Verify accepted 254 canonical bytes against the stored agent key</span></li>
+<li><span class="badge badge-held">Holds</span>
+<span class="assertion-name">Acceptance binds this exact agreement (all 4 signed members)</span> <span></span><span class="assertion-detail">offer_sig, requester_id, requester_domain and idempotency_key inside the signed bytes all match the row</span></li>
+<li><span class="badge badge-held">Holds</span>
+<span class="assertion-name">Transaction-log key derives from the signed request key</span> <span></span><span class="assertion-detail">&#34;idem-2f6c1a9e:urn:fora:res:stoa-press:article-4711&#34; = signed key &#43; &#34;:&#34; &#43; offer id</span></li>
+<li><span class="badge badge-held">Holds</span>
+<span class="assertion-name">Broker independently recorded offering this offer</span> <span></span><span class="assertion-detail">selection sel-01JZ8Q recorded at 2026-08-16 11:59:30 UTC lists offer urn:fora:res:stoa-press:article-4711 among its candidates</span></li>
+<li><span class="badge badge-held">Holds</span>
+<span class="assertion-name">Broker&#39;s agent and the signing agent are the same identity</span> <span></span><span class="assertion-detail">Exchange and Broker both name &#34;agents.example&#34;</span></li>
+<li><span class="badge badge-held">Holds</span>
+<span class="assertion-name">Delivered URL is the URL the Exchange issued</span> <span></span><span class="assertion-detail">sha256 8571570b3232285ff0d8a0a1db3fc1a82e6356a0ca2339ca482245ccf2ac5603 on both sides</span></li>
+</ol>
+</main>
+<footer>Generated 2026-09-17 08:30:15 UTC by fora-ledger. Both Ed25519 signatures were re-verified offline from the stored bytes and keys;
+"Unchecked" means a source was not read, which is not a failed check.</footer>
+</body>
+</html>

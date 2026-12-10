@@ -16,6 +16,7 @@ package evidenceclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +31,30 @@ import (
 // operator. An admin plane behind a misconfigured tunnel can answer with a whole
 // HTML error page, and printing all of it buries the status line.
 const errorBodyLimit = 512
+
+// StatusError is the Exchange's answer when it is not 200: the status code and
+// the response body, trimmed and capped at errorBodyLimit. Fetch wraps it with
+// the transaction id and the admin URL, so the operator's message names both,
+// while a caller that must not show the admin URL (a public page) can read the
+// status and the Exchange's reason on their own with errors.As.
+//
+// A caller that finds no StatusError in the chain knows the Exchange was not
+// reached, or answered 200 with a body that did not decode or validate.
+type StatusError struct {
+	Status int
+	Body   string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("%d %s: %s", e.Status, http.StatusText(e.Status), e.Body)
+}
+
+// AsStatusError returns the Exchange's non-200 answer carried by err, if any.
+func AsStatusError(err error) (*StatusError, bool) {
+	var se *StatusError
+	ok := errors.As(err, &se)
+	return se, ok
+}
 
 // Fetch reads the append-once row over the Exchange's admin plane. That plane is
 // gated at the network layer only, so it is reached through a tunnel to the
@@ -60,8 +85,8 @@ func Fetch(
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit))
-		return nil, fmt.Errorf("read evidence for %s from %s: %s: %s",
-			txID, adminURL, resp.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("read evidence for %s from %s: %w", txID, adminURL,
+			&StatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(body))})
 	}
 
 	var out evidenceview.Response

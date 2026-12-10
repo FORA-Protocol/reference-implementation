@@ -3,6 +3,7 @@ package catalogsearch
 import (
 	"context"
 	"errors"
+	"fmt"
 )
 
 // Filters is a provider's parsed view of a request's search_filters. The zero
@@ -54,3 +55,16 @@ type Searcher interface {
 // another vocabulary parsed. resolve.NewService makes the configured search its
 // own vocabulary, so the error is unreachable through it.
 var ErrForeignFilters = errors.New("catalogsearch: filters parsed by another vocabulary")
+
+// MaxResultLimit is the most URIs one search may return, because the URIs
+// travel on in ResourceQuery.uris, which the protocol caps at 256.
+const MaxResultLimit = 256
+
+// LimitProblem says what is wrong with a provider's result limit, or "" when
+// it is from 1 to MaxResultLimit.
+func LimitProblem(limit int) string {
+	if limit < 1 || limit > MaxResultLimit {
+		return fmt.Sprintf("%d: want 1 to %d", limit, MaxResultLimit)
+	}
+	return ""
+}

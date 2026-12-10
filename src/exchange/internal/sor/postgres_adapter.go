@@ -12,7 +12,8 @@ import (
 
 // PostgresAdapter is the production Adapter backed by the SoR's own Postgres
 // database. It mints no ids: the candidate billing_ref arrives in the request
-// (ADR-021 D2) and the stored one wins on a subdomain conflict (ADR-021 D4).
+// (ADR-021 D2) and the stored one wins on a (tenant, subdomain) conflict
+// (ADR-021 D4).
 type PostgresAdapter struct {
 	runner db.TxRunner
 }
@@ -27,7 +28,7 @@ func NewPostgresAdapter(runner db.TxRunner) *PostgresAdapter {
 	return &PostgresAdapter{runner: runner}
 }
 
-// OnRegister inserts the account if its subdomain is new, or returns the
+// OnRegister inserts the account if its (tenant, subdomain) is new, or returns the
 // already-stored account unchanged. Insert and conflict read-back share one
 // transaction, so the read-back always observes the row the conflict fired on
 // — including a row committed by a concurrent duplicate register, whose
@@ -39,6 +40,7 @@ func (a *PostgresAdapter) OnRegister(ctx context.Context, req OnRegisterRequest)
 
 	profile, email, extra := mapRegistration(req.RegistrationData)
 	candidate := Account{
+		TenantID:   req.TenantID,
 		BillingRef: req.BillingRef,
 		Subdomain:  req.Subdomain,
 		Active:     req.Active,
@@ -55,10 +57,10 @@ func (a *PostgresAdapter) OnRegister(ctx context.Context, req OnRegisterRequest)
 			return err
 		}
 		if !inserted {
-			// An account for this subdomain already exists: return it
+			// An account for this (tenant, subdomain) already exists: return it
 			// unchanged — its stored billing_ref wins over the fresh
 			// candidate (ADR-021 D4).
-			stored, err = repo.BySubdomain(ctx, req.Subdomain)
+			stored, err = repo.BySubdomain(ctx, req.TenantID, req.Subdomain)
 			if err != nil {
 				return err
 			}
@@ -111,4 +113,29 @@ func (a *PostgresAdapter) SetActive(ctx context.Context, billingRef string, acti
 	return a.runner.WithTx(ctx, func(tx pgx.Tx) error {
 		return NewAccountRepo(sqlc.New(tx)).SetActive(ctx, billingRef, active)
 	})
+}
+
+// AssignUnownedAccounts gives every account written before accounts carried a
+// seat to tenantID, and returns how many it changed. Accounts that already
+// have a seat are not touched, so a repeat is a no-op that returns 0.
+//
+// It is off the Adapter port, like SetActive: only the Exchange's one-time
+// step that moves an older deployment's accounts to its current seat calls it.
+//
+// admin:cross_tenant — it changes rows that have no tenant, so it cannot filter
+// by one.
+func (a *PostgresAdapter) AssignUnownedAccounts(ctx context.Context, tenantID string) (int64, error) {
+	if tenantID == "" {
+		return 0, ErrTenantRequired
+	}
+	var n int64
+	err := a.runner.WithTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		n, err = NewAccountRepo(sqlc.New(tx)).AssignUnowned(ctx, tenantID) // admin:cross_tenant
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }

@@ -61,6 +61,7 @@ never answers for a name the wildcard does not point here.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -70,6 +71,55 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 SITE_ZONE = os.environ["SITE_ZONE"]
+
+
+# The address of the proxy that forwards to this server: the one peer whose
+# X-Forwarded-Proto is believed. The edges' scheme front applies the same rule
+# (clientScheme in src/edge/scripts/scheme-front.mjs); this server is Python, so
+# it states the rule again rather than importing it.
+def trusted_peer_address(raw: str) -> str:
+    """The trusted peer's address as configured: trimmed, and refused unless canonical.
+
+    ``peer_address`` reads a caller's address, which is compared with this one as
+    text, so a peer written in any other form than its canonical one, starting
+    with ::ffff: (a mapped or an IPv4-translated address) or with a zone could
+    match no caller, and every request would be read as http.
+    The refused forms are testdata/trusted-peer-vectors.json's ``refused_at_start``.
+    """
+    peer = raw.strip()
+    try:
+        canonical = "" if "%" in peer else str(ipaddress.ip_address(peer))
+    except ValueError:
+        canonical = ""
+    if not canonical or canonical != peer or peer.startswith("::ffff:"):
+        raise SystemExit(
+            f"sites: trusted peer {raw!r} would match no caller; write its canonical, unmapped address"
+        )
+    return peer
+
+
+TRUSTED_PEER = trusted_peer_address(os.environ["SCHEME_FRONT_TRUSTED_PEER"])
+
+
+def peer_address(address: str) -> str:
+    """The address a connection came from, without the IPv4-mapped IPv6 prefix.
+
+    Every trusted-peer check in the stack reads it so; the cases are
+    testdata/trusted-peer-vectors.json.
+    """
+    return address.removeprefix("::ffff:")
+
+
+def forwarded_https(lines: list[str]) -> bool:
+    """Whether X-Forwarded-Proto's ``lines`` report https, read as the platform reads them.
+
+    The first comma-separated entry of the first line, trimmed and lowercased.
+    The cases are testdata/forwarded-proto-vectors.json.
+    """
+    first = lines[0].split(",")[0] if lines else ""
+    return first.strip().lower() == "https"
+
+
 SITES_PREFIX = "/sites/"
 # The header and value every registered site answers with; see the module text.
 CDN_HEADER = ("cf-ray", "e2e0000000000000-FRA")
@@ -219,8 +269,21 @@ class Handler(BaseHTTPRequestHandler):
             _SITES[host] = Site(files=files, package=package)
         self._send(204, b"", "text/plain")
 
+    def _client_used_https(self) -> bool:
+        """Whether the trusted proxy forwarded this request and reports https."""
+        peer = peer_address(self.client_address[0])
+        lines = self.headers.get_all("X-Forwarded-Proto") or []
+        return peer == TRUSTED_PEER and forwarded_https(lines)
+
     def _deny_agent(self, host: str, package: Package) -> None:
-        """Refuse an AI agent the way the edge package does."""
+        """Refuse an AI agent the way the edge package does.
+
+        The package names the discovery document under the scheme the client
+        used. This server is reached behind the stack's TLS-terminating proxy,
+        which reports that scheme in ``X-Forwarded-Proto``; the header is believed
+        only from that proxy (``TRUSTED_PEER``).
+        """
+        scheme = "https" if self._client_used_https() else "http"
         payload = json.dumps(
             {"error": "Access denied. Negotiate access via the exchange.", "reason": "ai_bot"}
         ).encode()
@@ -230,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
             "application/json",
             cdn=True,
             extra=(
-                ("X-Content-Rules", f"http://{host}{_WELL_KNOWN_PATH}"),
+                ("X-Content-Rules", f"{scheme}://{host}{_WELL_KNOWN_PATH}"),
                 ("X-FORA-Exchange", package.exchange),
             ),
         )

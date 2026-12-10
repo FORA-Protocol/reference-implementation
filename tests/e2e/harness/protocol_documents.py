@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -37,6 +37,10 @@ from fora_sdk import check_strict
 from fora_sdk.resolvers import Document, guarded_client, read_manifest, read_wba_directory
 from pydantic import BaseModel
 from wire.models import WBAFile, WellKnownManifest
+
+from .exchanges import exchange_url
+from .sdk_client import own_http_client
+from .stack_urls import StackURLs
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -47,10 +51,35 @@ def manifest_at(origin: str) -> Document[WellKnownManifest]:
     return read_manifest(host, scheme=scheme)
 
 
+def published_registration(stack: StackURLs, domain: str) -> tuple[dict[str, Any], str]:
+    """The registration schema and the terms digest the Exchange ``domain`` publishes.
+
+    Both are read from the Exchange's own manifest. Either is empty when the
+    Exchange publishes none.
+    """
+    manifest = manifest_at(exchange_url(stack, domain)).message
+    block = manifest.account_registration
+    schema: dict[str, Any] = (block.data_schema if block is not None else None) or {}
+    return schema, manifest.terms_digest or ""
+
+
 def wba_directory_at(origin: str) -> Document[WBAFile]:
     """The Web Bot Auth directory ``origin`` serves, read by the SDK's ``read_wba_directory``."""
     host, scheme = _host_and_scheme(origin)
     return read_wba_directory(host, scheme=scheme)
+
+
+def plain_wba_directory_at(origin: str) -> Document[WBAFile]:
+    """:func:`wba_directory_at` for a service the stack serves over plain http only.
+
+    The SDK reads through its guarded client, which refuses plain http, so this read
+    hands the SDK a client of its own that admits it. Every FORA party is read over
+    https; only a service reached by a name no hosts file sends to the stack's TLS
+    endpoint answers plain http.
+    """
+    host, scheme = _host_and_scheme(origin)
+    with own_http_client() as plain:
+        return read_wba_directory(host, scheme=scheme, http=plain)
 
 
 def parse_document(model: type[M], body: str | bytes) -> M:

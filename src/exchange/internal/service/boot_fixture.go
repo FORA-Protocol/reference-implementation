@@ -34,6 +34,7 @@ type bootSeatAudit struct {
 	RSAKeyRef                  string `json:"rsa_key_ref"`
 	AllowBrokerRelay           bool   `json:"allow_broker_relay"`
 	ActivateNewAgentsByDefault bool   `json:"activate_new_agents_by_default"`
+	ConsoleHostname            string `json:"console_hostname"`
 }
 
 // bootListingAudit is the detail of the audit row a listing the fixture creates
@@ -93,7 +94,7 @@ func NewBootFixtureService(d BootFixtureDeps) *BootFixtureService {
 // the composition-root convenience cmd/server and the integration tests share.
 func NewBootFixtureServiceFromPool(pool *pgxpool.Pool, queries *sqlc.Queries, keys BootKeys) *BootFixtureService {
 	return NewBootFixtureService(BootFixtureDeps{
-		Seats:    repo.NewSeatProvisionRepo(queries),
+		Seats:    repo.NewSeatProvisionRepo(),
 		Sites:    repo.NewSiteProvisionRepo(),
 		Audit:    repo.NewAuditRepo(queries),
 		TxRunner: db.PoolRunner{Pool: pool},
@@ -164,7 +165,8 @@ func (a bootApply) applySeats(ctx context.Context) error {
 		switch {
 		case errors.Is(err, repo.ErrSeatDomainTaken):
 			return exchange.Newf(exchange.KindFailedPrecondition,
-				"%s: another seat already holds the domain %q", row, seat.Domain)
+				"%s: another seat already holds the domain %q or the console hostname %q",
+				row, seat.Domain, seat.ConsoleHostname)
 		case err != nil:
 			return exchange.Wrap(exchange.KindInternal, err, "create "+row)
 		case created:
@@ -271,6 +273,7 @@ func (a bootApply) auditSeat(ctx context.Context, seat repo.NewSeat) error {
 		RSAKeyRef:                  seat.RSAKeyRef,
 		AllowBrokerRelay:           seat.AllowBrokerRelay,
 		ActivateNewAgentsByDefault: seat.ActivateNewAgentsByDefault,
+		ConsoleHostname:            seat.ConsoleHostname,
 	})
 	if err != nil {
 		return err

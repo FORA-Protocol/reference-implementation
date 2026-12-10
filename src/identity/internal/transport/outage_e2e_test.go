@@ -80,6 +80,14 @@ func TestPostgresOutageAnswers503NotAbsence(t *testing.T) {
 		}
 	})
 
+	// The certificate ask cannot read the account row, so it refuses with 503:
+	// a front orders only on a 2xx, and a 404 would claim the agent is unknown.
+	t.Run("the certificate ask refuses", func(t *testing.T) {
+		if status := f.ask(t, sub); status != http.StatusServiceUnavailable {
+			t.Errorf("ask during a Postgres outage: status = %d, want 503", status)
+		}
+	})
+
 	// A 503 must not be remembered. The publisher declines to cache a build that
 	// carried any unavailability, so a second request re-reads rather than serving a
 	// pinned outage; if that rule broke, recovery would wait out the TTL.

@@ -1,0 +1,8 @@
+{ "diagnostics": [{"message": "function `first` has a complexity of 19. Maximum allowed is 10.","code": "eslint(complexity)","severity": "warning","causes": [],"url": "https://oxc.rs/docs/guide/usage/linter/rules/eslint/complexity.html","filename": "rec.ts","labels": [{"span": {"offset": 239,"length": 440,"line": 4,"column": 8}}],"related": []},
+{"message": "function `second` has a complexity of 19. Maximum allowed is 10.","code": "eslint(complexity)","severity": "warning","causes": [],"url": "https://oxc.rs/docs/guide/usage/linter/rules/eslint/complexity.html","filename": "rec.ts","labels": [{"span": {"offset": 688,"length": 441,"line": 36,"column": 8}}],"related": []}],
+              "number_of_files": 1,
+              "number_of_rules": 5,
+              "threads_count": 14,
+              "start_time": 0.017726833
+            }
+            

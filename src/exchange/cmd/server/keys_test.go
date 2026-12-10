@@ -7,57 +7,26 @@ import (
 	"encoding/pem"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"testing"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 )
 
-// TestPEMFromEnvOrFile covers the four branches of pemFromEnvOrFile, including the
-// fail-closed error path for an explicitly-configured-but-unreadable key file (a
-// minted-but-unverifiable key would break verification at the edge, so a
-// mis-provisioned stack must fail fast rather than silently degrade).
-func TestPEMFromEnvOrFile(t *testing.T) {
-	const inlineVar, fileVar = "FORA_RSA_PRIVATE_PEM", "FORA_RSA_PRIVATE_PEM_FILE"
-
-	// Subtests use t.Setenv and therefore cannot run with t.Parallel.
-	t.Run("env set wins over file", func(t *testing.T) {
-		t.Setenv(inlineVar, "PEM-FROM-ENV")
-		t.Setenv(fileVar, "/ignored")
-		got, err := pemFromEnvOrFile(inlineVar, fileVar)
-		if err != nil || got != "PEM-FROM-ENV" {
-			t.Fatalf("got %q, err %v; want %q, nil", got, err, "PEM-FROM-ENV")
-		}
-	})
-
-	t.Run("neither set returns empty", func(t *testing.T) {
-		t.Setenv(inlineVar, "")
-		t.Setenv(fileVar, "")
-		got, err := pemFromEnvOrFile(inlineVar, fileVar)
-		if err != nil || got != "" {
-			t.Fatalf("got %q, err %v; want empty, nil", got, err)
-		}
-	})
-
-	t.Run("readable file returns contents", func(t *testing.T) {
-		t.Setenv(inlineVar, "")
-		path := filepath.Join(t.TempDir(), "key.pem")
-		if err := os.WriteFile(path, []byte("PEM-FROM-FILE"), 0o600); err != nil {
-			t.Fatalf("write fixture: %v", err)
-		}
-		t.Setenv(fileVar, path)
-		got, err := pemFromEnvOrFile(inlineVar, fileVar)
-		if err != nil || got != "PEM-FROM-FILE" {
-			t.Fatalf("got %q, err %v; want %q, nil", got, err, "PEM-FROM-FILE")
-		}
-	})
-
-	t.Run("unreadable file is hard error", func(t *testing.T) {
-		t.Setenv(inlineVar, "")
-		t.Setenv(fileVar, filepath.Join(t.TempDir(), "missing.pem"))
-		if _, err := pemFromEnvOrFile(inlineVar, fileVar); err == nil {
-			t.Fatal("want error for unreadable file, got nil")
-		}
-	})
+// TestResolveEd25519Key_RefusesAFileItCannotRead pins the fail-closed path for
+// an explicitly configured key file that cannot be read: a mis-provisioned
+// stack stops at boot rather than coming up without its key. The refusal names
+// the setting once, in front of the read's error.
+func TestResolveEd25519Key_RefusesAFileItCannotRead(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	t.Setenv("FORA_ED25519_PRIVATE_PEM", "")
+	t.Setenv("FORA_ED25519_PRIVATE_PEM_FILE", missing)
+	_, _, err := resolveEd25519Key(logger)
+	want := "FORA_ED25519_PRIVATE_PEM_FILE: open " + missing + ": no such file or directory"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
 }
 
 // TestResolveEd25519Key_FailsClosedWhenUnset pins that an unset Ed25519 key is a
@@ -107,10 +76,7 @@ func TestResolveEd25519Key_LoadsFromFile(t *testing.T) {
 		t.Fatalf("marshal pkcs8: %v", err)
 	}
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	path := filepath.Join(t.TempDir(), "ed25519.pem")
-	if err := os.WriteFile(path, pemBytes, 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
+	path := testfile.Write(t, "ed25519.pem", pemBytes)
 	t.Setenv("FORA_ED25519_PRIVATE_PEM", "")
 	t.Setenv("FORA_ED25519_PRIVATE_PEM_FILE", path)
 

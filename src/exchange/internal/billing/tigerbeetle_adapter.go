@@ -40,6 +40,18 @@ var errAuthGenerationsExhausted = errors.New("billing: authorize exhausted hold 
 // tigerbeetle table. Nothing is converted between currencies: each currency's
 // money lives on its own ledger and its own accounts, and a currency the
 // deployment did not configure is refused.
+//
+// Seats. Every id the adapter derives starts with seatPrefix: the process
+// prefix idNS, then (for a non-empty namespace) a NUL byte and the seat's
+// ledger namespace, then the business id. So two seats on one cluster never
+// share an account or a transfer, even for the same billing_ref or resource
+// owner. Every hold also carries the token of its seatPrefix
+// (tigerbeetle.SeatToken) in user_data_64, and Record, Release and Refund read
+// the hold first and answer ErrUnknownBillingID for a hold of another seat or
+// another process prefix, before any transfer. The check reads the ledger, not
+// this process, so a fresh adapter over the same cluster enforces it the same
+// way. A hold created before holds carried a token has token 0 and belongs
+// only to the empty process prefix with the empty namespace.
 type TigerBeetleAdapter struct {
 	tb *tigerbeetle.Client
 	// currencies are the configured ISO 4217 alpha codes in configuration order,
@@ -50,11 +62,11 @@ type TigerBeetleAdapter struct {
 	currencies  []string
 	ledgers     map[string]uint32
 	holdTimeout time.Duration
-	// idNS namespaces every derived account/transfer id. It is empty in production
-	// (hashing stays unsalted). The integration tests set a unique value per
-	// instance, and an e2e build sets the one its Exchange is configured with
-	// (EXCHANGE_BILLING_TB_ID_NAMESPACE), so instances sharing a cluster never
-	// collide.
+	// idNS is the process prefix, put in front of every seat namespace (see
+	// seatPrefix). It is empty in production. The integration tests set a
+	// unique value per instance, and an e2e build sets the one its Exchange is
+	// configured with (EXCHANGE_BILLING_TB_ID_NAMESPACE), so instances sharing
+	// a cluster never collide. No derivation site reads it alone.
 	idNS string
 }
 
@@ -100,6 +112,9 @@ func classifyUnavailable(err error) error {
 //     0.16) that settles nothing, rather than short-circuiting.
 func (a *TigerBeetleAdapter) Authorize(ctx context.Context, req AuthorizeRequest) (res AuthorizeResult, err error) {
 	defer func() { err = classifyUnavailable(err) }()
+	if err := req.Seat.validate(); err != nil {
+		return AuthorizeResult{}, err
+	}
 	if req.IdempotencyKey == "" {
 		// A persisted ledger requires an idempotency anchor. An empty key derives
 		// the same hold id for every empty-key authorize on the same account, so
@@ -144,11 +159,11 @@ func (a *TigerBeetleAdapter) Authorize(ctx context.Context, req AuthorizeRequest
 	if err != nil {
 		return AuthorizeResult{}, err
 	}
-	agentAcct, err := a.accountID(tigerbeetle.PrefixAgent, currency, req.BillingRef)
+	agentAcct, err := a.accountID(req.Seat, tigerbeetle.PrefixAgent, currency, req.BillingRef)
 	if err != nil {
 		return AuthorizeResult{}, err
 	}
-	ownerID, err := a.ownerAccount(currency, req.ResourceOwnerID)
+	ownerID, err := a.ownerAccount(req.Seat, currency, req.ResourceOwnerID)
 	if err != nil {
 		return AuthorizeResult{}, err
 	}
@@ -163,18 +178,20 @@ func (a *TigerBeetleAdapter) Authorize(ctx context.Context, req AuthorizeRequest
 		return denial, nil
 	}
 	return a.reserve(ctx, holdParams{
-		billingRef: req.BillingRef, authKey: req.IdempotencyKey, currency: currency,
+		seat: req.Seat, billingRef: req.BillingRef, authKey: req.IdempotencyKey, currency: currency,
 		ledger: ledger, agentAcct: agentAcct, owner: ownerID, minor: minor, bps: req.FeeRateBps,
 	})
 }
 
-// holdParams bundles the values Authorize freezes on a hold: the paying account's
+// holdParams bundles the values Authorize freezes on a hold: the seat that owns
+// it (its token is stamped on the hold's user_data_64), the paying account's
 // billing_ref (part of the pending id so two accounts sharing one idempotency key
 // get separate holds), the charge's currency and its ledger, the ledger account
 // debited, the resource-owner account credited, the gross in minor units, and the
 // commission rate in basis points (stamped on the pending's user_data so Record
 // recovers it).
 type holdParams struct {
+	seat       Seat
 	billingRef string
 	authKey    string
 	currency   string
@@ -189,11 +206,11 @@ type holdParams struct {
 // that is free (create it) or live (return its id), skipping resolved generations.
 func (a *TigerBeetleAdapter) reserve(ctx context.Context, h holdParams) (AuthorizeResult, error) {
 	for gen := 0; gen < maxAuthGenerations; gen++ {
-		pendingID, err := a.pendingID(h.billingRef, h.currency, h.authKey, gen)
+		pendingID, err := a.pendingID(h.seat, h.billingRef, h.currency, h.authKey, gen)
 		if err != nil {
 			return AuthorizeResult{}, err
 		}
-		state, _, err := a.classifyHold(ctx, pendingID, "authorize")
+		state, _, err := a.classifyHold(ctx, h.seat, pendingID, "authorize")
 		if err != nil {
 			return AuthorizeResult{}, err
 		}
@@ -224,6 +241,7 @@ func (a *TigerBeetleAdapter) createHold(
 		Ledger:      h.ledger,
 		Timeout:     a.timeoutSeconds(),
 		UserData128: tigerbeetle.IDFromUint64(bps),
+		UserData64:  tigerbeetle.SeatToken(a.seatPrefix(h.seat)),
 	})
 	if err != nil {
 		return AuthorizeResult{}, fmt.Errorf("billing: create hold: %w", err)
@@ -242,14 +260,16 @@ func (a *TigerBeetleAdapter) createHold(
 // on the hold. Idempotency is check-then-act: a hold already settled re-derives the same
 // post id, which is looked up (not blindly re-issued — a duplicate inside a linked batch
 // can break the chain). The advisory quantity and key are unused; the settled amount is
-// the reserved gross.
-func (a *TigerBeetleAdapter) Record(ctx context.Context, billingID string, _ int64, _ string) (err error) {
+// the reserved gross. A hold another seat took is ErrUnknownBillingID.
+func (a *TigerBeetleAdapter) Record(
+	ctx context.Context, seat Seat, billingID string, _ int64, _ string,
+) (err error) {
 	defer func() { err = classifyUnavailable(err) }()
-	pendingID, err := tigerbeetle.DecodeID(billingID)
+	pendingID, info, err := a.ownedHold(ctx, seat, billingID)
 	if err != nil {
-		return ErrUnknownBillingID
+		return err
 	}
-	state, postID, err := a.classifyHold(ctx, pendingID, "record")
+	state, postID, err := a.classifyHold(ctx, seat, pendingID, "record")
 	if err != nil {
 		return err
 	}
@@ -266,19 +286,19 @@ func (a *TigerBeetleAdapter) Record(ctx context.Context, billingID string, _ int
 		}
 		return ErrUnknownBillingID // voided (released), not recordable
 	}
-	return a.settleSplit(ctx, pendingID, postID)
+	return a.settleSplit(ctx, seat, settledHold{pendingID: pendingID, postID: postID, info: info})
 }
 
 // Release voids the hold. A replay re-derives the same void-transfer id → no-op
-// success; an already-resolved or unknown hold returns ErrUnknownBillingID (callers
-// treat it as a successful no-op for Release).
-func (a *TigerBeetleAdapter) Release(ctx context.Context, billingID string, _ string) (err error) {
+// success; an already-resolved or unknown hold, or one another seat took, returns
+// ErrUnknownBillingID (callers treat it as a successful no-op for Release).
+func (a *TigerBeetleAdapter) Release(ctx context.Context, seat Seat, billingID string, _ string) (err error) {
 	defer func() { err = classifyUnavailable(err) }()
-	pendingID, err := tigerbeetle.DecodeID(billingID)
+	pendingID, _, err := a.ownedHold(ctx, seat, billingID)
 	if err != nil {
-		return ErrUnknownBillingID
+		return err
 	}
-	_, voidID, err := a.resolveIDs(pendingID)
+	_, voidID, err := a.resolveIDs(seat, pendingID)
 	if err != nil {
 		return err
 	}
@@ -295,33 +315,26 @@ func (a *TigerBeetleAdapter) Release(ctx context.Context, billingID string, _ st
 // ids; a token of the reason (first 8 bytes of its sha256) is stamped on the net
 // leg's user_data_64 as a verifiable, PII-free audit trace (TigerBeetle has no
 // free-text field). The token is frozen at the first refund — an idempotent replay is
-// a no-op and keeps the original.
+// a no-op and keeps the original. A hold another seat took is ErrUnknownBillingID.
 func (a *TigerBeetleAdapter) Refund(
-	ctx context.Context, billingID string, amount Amount, reason, key string,
+	ctx context.Context, seat Seat, billingID string, amount Amount, reason, key string,
 ) (err error) {
 	defer func() { err = classifyUnavailable(err) }()
-	pendingID, err := tigerbeetle.DecodeID(billingID)
-	if err != nil {
-		return ErrUnknownBillingID
-	}
-	if cErr := a.classifyForRefund(ctx, pendingID); cErr != nil {
-		return cErr
-	}
 	// The settled hold is read once here and threaded down, because the reversal
 	// needs three things from it: the gross, the frozen fee rate, and the ledger
 	// that says which currency the charge was in.
-	info, ok, err := a.tb.LookupTransfer(ctx, pendingID)
+	pendingID, info, err := a.ownedHold(ctx, seat, billingID)
 	if err != nil {
-		return fmt.Errorf("billing: refund lookup pending: %w", err)
+		return err
 	}
-	if !ok {
-		return ErrUnknownBillingID
+	if cErr := a.classifyForRefund(ctx, seat, pendingID); cErr != nil {
+		return cErr
 	}
 	rMinor, err := a.refundMinor(amount, info.Ledger)
 	if err != nil {
 		return err
 	}
-	netID, feeID, err := a.refundLegIDs(pendingID, key)
+	netID, feeID, err := a.refundLegIDs(seat, pendingID, key)
 	if err != nil {
 		return err
 	}
@@ -332,10 +345,36 @@ func (a *TigerBeetleAdapter) Refund(
 	if replay {
 		return nil // idempotent replay — no-op against both accounts
 	}
-	return a.reverseRefund(ctx, refundReq{
+	return a.reverseRefund(ctx, seat, refundReq{
 		pendingID: pendingID, info: info, netID: netID, feeID: feeID,
 		rMinor: rMinor, reason: reason,
 	})
+}
+
+// it: the hold exists and its user_data_64 is the token of seatPrefix(seat). Anything else
+// it: the hold exists and its user_data_64 is the seat's token. Anything else
+// (a malformed id, a hold the ledger does not hold, a hold of another seat or
+// another process prefix) is
+// ErrUnknownBillingID, so Record, Release and Refund refuse it before any
+// transfer. A zero seat is refused before the ledger is read.
+func (a *TigerBeetleAdapter) ownedHold(
+	ctx context.Context, seat Seat, billingID string,
+) (tigerbeetle.ID, tigerbeetle.TransferInfo, error) {
+	if err := seat.validate(); err != nil {
+		return tigerbeetle.ID{}, tigerbeetle.TransferInfo{}, err
+	}
+	pendingID, err := tigerbeetle.DecodeID(billingID)
+	if err != nil {
+		return pendingID, tigerbeetle.TransferInfo{}, ErrUnknownBillingID
+	}
+	info, ok, err := a.tb.LookupTransfer(ctx, pendingID)
+	if err != nil {
+		return pendingID, info, fmt.Errorf("billing: lookup hold: %w", err)
+	}
+	if !ok || info.UserData64 != tigerbeetle.SeatToken(a.seatPrefix(seat)) {
+		return pendingID, info, ErrUnknownBillingID
+	}
+	return pendingID, info, nil
 }
 
 // GetQuota returns 0 (no cap): a unit-count quota is not modelled on the ledger. The
@@ -362,13 +401,14 @@ func (a *TigerBeetleAdapter) GetQuota(_ context.Context, _ string) (int64, error
 // charge's hold — settling the wrong currency's money. The RPC boundary supplies a
 // per-transaction key so the collision is not reachable today; the currency in the
 // id is what keeps it unreachable.
-func (a *TigerBeetleAdapter) pendingID(billingRef, currency, authKey string, gen int) (tigerbeetle.ID, error) {
+func (a *TigerBeetleAdapter) pendingID(
+	seat Seat, billingRef, currency, authKey string, gen int,
+) (tigerbeetle.ID, error) {
 	if strings.Contains(billingRef, ":") {
 		return tigerbeetle.ID{}, fmt.Errorf("billing: billing_ref %q must not contain ':'", billingRef)
 	}
-	businessID := a.idNS + tigerbeetle.TransferPendingPrefix + currency + ":" +
-		billingRef + ":" + authKey + ":" + strconv.Itoa(gen)
-	id, err := tigerbeetle.TransferID(businessID)
+	key := tigerbeetle.TransferPendingPrefix + currency + ":" + billingRef + ":" + authKey + ":" + strconv.Itoa(gen)
+	id, err := a.transferID(seat, key)
 	if err != nil {
 		return id, fmt.Errorf("billing: derive pending id: %w", err)
 	}
@@ -378,12 +418,14 @@ func (a *TigerBeetleAdapter) pendingID(billingRef, currency, authKey string, gen
 // resolveIDs derives the post and void transfer ids from the pending id (not the
 // caller's key), so the Authorize probe can compute them without knowing the
 // Record/Release key, and a replay re-derives the same id.
-func (a *TigerBeetleAdapter) resolveIDs(pendingID tigerbeetle.ID) (postID, voidID tigerbeetle.ID, err error) {
+func (a *TigerBeetleAdapter) resolveIDs(
+	seat Seat, pendingID tigerbeetle.ID,
+) (postID, voidID tigerbeetle.ID, err error) {
 	hexID := tigerbeetle.EncodeID(pendingID)
-	if postID, err = tigerbeetle.TransferID(a.idNS + tigerbeetle.TransferPostPrefix + hexID); err != nil {
+	if postID, err = a.transferID(seat, tigerbeetle.TransferPostPrefix+hexID); err != nil {
 		return postID, voidID, fmt.Errorf("billing: derive post id: %w", err)
 	}
-	if voidID, err = tigerbeetle.TransferID(a.idNS + tigerbeetle.TransferVoidPrefix + hexID); err != nil {
+	if voidID, err = a.transferID(seat, tigerbeetle.TransferVoidPrefix+hexID); err != nil {
 		return postID, voidID, fmt.Errorf("billing: derive void id: %w", err)
 	}
 	return postID, voidID, nil
@@ -396,10 +438,10 @@ func (a *TigerBeetleAdapter) resolveIDs(pendingID tigerbeetle.ID) (postID, voidI
 // resolved-state branches look the settled leg up; voidID is only needed for the
 // probe itself.
 func (a *TigerBeetleAdapter) classifyHold(
-	ctx context.Context, pendingID tigerbeetle.ID, op string,
+	ctx context.Context, seat Seat, pendingID tigerbeetle.ID, op string,
 ) (state tigerbeetle.HoldState, postID tigerbeetle.ID, err error) {
 	var voidID tigerbeetle.ID
-	postID, voidID, err = a.resolveIDs(pendingID)
+	postID, voidID, err = a.resolveIDs(seat, pendingID)
 	if err != nil {
 		return 0, postID, err
 	}

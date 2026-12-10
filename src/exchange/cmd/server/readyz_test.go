@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +9,8 @@ import (
 
 	audiencetest "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // healthAdapter is a billing backend that answers a health question, standing in
@@ -36,7 +35,8 @@ type okPing struct{}
 func (okPing) Ping(context.Context) error { return nil }
 
 // completeMuxDeps fills the identity and signing dependencies every route
-// needs, leaving whatever the caller already set. The Connect-Go handlers
+// needs, and the seat address, which it reads from the environment through
+// seatAddressFromEnv as the boot does. The Connect-Go handlers
 // register against nil services and are never invoked from these tests, exactly
 // as TestAdminRoutesReturn404 does it.
 //
@@ -47,29 +47,35 @@ func (okPing) Ping(context.Context) error { return nil }
 // the settings under test.
 func completeMuxDeps(t *testing.T, d muxDeps) muxDeps {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("ed25519: %v", err)
-	}
-	offerSigner, err := signing.NewEd25519Signer(pub, priv)
-	if err != nil {
-		t.Fatalf("offer signer: %v", err)
-	}
 	d.agentRegistry = noopRegistry{}
-	d.offerSigner = offerSigner
+	d.tenantKeys = noKeys(t)
 	d.audience = audiencetest.MustInterceptor(t, "exchange.example")
+	address, err := seatAddressFromEnv()
+	if err != nil {
+		t.Fatalf("seat address: %v", err)
+	}
+	d.seatAddress = address
 	return d
 }
 
 // buildPublicMux assembles the public mux with only the fields the route under
 // test reads, over the dependencies completeMuxDeps fills in.
+//
+// Every request is served as the EXCHANGE_DOMAIN seat with no settings of its
+// own, which is the seat that publishes the environment's settings. In
+// production the Host middleware selects the seat; these tests have no seat
+// map, so they select it here.
 func buildPublicMux(t *testing.T, d muxDeps) http.Handler {
 	t.Helper()
-	mux, _, err := buildMux(completeMuxDeps(t, d))
+	d = completeMuxDeps(t, d)
+	mux, err := buildMux(d)
 	if err != nil {
 		t.Fatalf("build mux: %v", err)
 	}
-	return mux
+	tenant := repo.Tenant{ID: "t_env", Domain: d.seatAddress.domain}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(tenantmap.WithTenant(r.Context(), tenant)))
+	})
 }
 
 // statusOf issues a GET against path and returns the response status.

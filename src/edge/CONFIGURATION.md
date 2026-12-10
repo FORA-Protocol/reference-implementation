@@ -159,10 +159,12 @@ and caches them. Setting `FORA_VERIFY_KEYS` to a JSON list of public keys pins
 them instead: verification then runs with no network call at all.
 
 Pinning does **not** stop you from rotating keys. When a signed URL names a key
-id that is not in the pinned set, the Worker performs one directory fetch and
-retries the lookup against what it finds. That single fetch is what makes a
-rotation fix itself — pinning is a latency and availability optimisation, not a
-fixed set.
+id that is not in the pinned set, the Worker looks the key up in the directory
+instead. It fetches the directory at once only when it holds no copy younger
+than one hour (§4); otherwise it uses that copy, so a key published after the
+copy was fetched is refused until the copy expires. Pinning is a latency and
+availability optimisation, not a fixed set. For the same reason, removing a key
+from the pinned set stops trusting it only once the directory no longer lists it.
 
 The trade-off to be aware of: with keys pinned, an unreachable directory no
 longer affects the keys you pinned, but a rotation you have not yet followed

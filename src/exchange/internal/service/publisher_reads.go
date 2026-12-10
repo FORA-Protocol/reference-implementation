@@ -19,8 +19,9 @@ import (
 // Every method starts at the grant gate the registration plane uses, so a
 // person reads only a publisher they hold a grant for, and a publisher they do
 // not is answered not-found. Every database read below the gate is filtered by
-// the seat and by the publisher. The ledger has no seats: its revenue read is
-// keyed by the publisher alone, the one publisher the gate admitted.
+// the seat and by the publisher. The ledger keeps each seat's revenue apart,
+// so its revenue read names the seat the gate returned, as a billing Seat built
+// from that seat's row, and the one publisher the gate admitted.
 type PublisherReadService struct {
 	gate     *PublisherGate
 	activity repo.PublisherActivityRepo

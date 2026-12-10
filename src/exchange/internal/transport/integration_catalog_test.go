@@ -69,16 +69,32 @@ func pushDiscoverTermOfferForTenant(
 	t *testing.T, h *testHarness, tenantID, domain, path string, term *forav1.LicenseTerm,
 ) *forav1.Offer {
 	t.Helper()
-	_, err := h.catalogClient.PushResources(h.ctx, connect.NewRequest(
-		newPushRequest(tenantID, "agent-test", []*forav1.ResourceEntry{{
-			Domain: domain,
-			Path:   path,
-			Terms:  []*forav1.LicenseTerm{term},
-		}})))
-	if err != nil {
-		t.Fatalf("push %s%s: %v", domain, path, err)
-	}
+	pushEntry(t, h, tenantID, &forav1.ResourceEntry{
+		Domain: domain,
+		Path:   path,
+		Terms:  []*forav1.LicenseTerm{term},
+	})
 	return discoverURI(t, h, "https://"+domain+path)[0]
+}
+
+// pushEntry pushes one catalog entry under tenantID through the signed
+// PushResources RPC and fails the test if the push is refused. It is the push
+// leg of every push-then-discover round-trip above; a test that needs a
+// resource-level field, such as the resource's estimate, passes the whole
+// entry rather than writing a second push.
+func pushEntry(t *testing.T, h *testHarness, tenantID string, entry *forav1.ResourceEntry) {
+	t.Helper()
+	if err := pushEntryRaw(h, tenantID, entry); err != nil {
+		t.Fatalf("push %s%s: %v", entry.GetDomain(), entry.GetPath(), err)
+	}
+}
+
+// pushEntryRaw is pushEntry returning the push's error instead of failing the
+// test, for the tests that assert a push is refused.
+func pushEntryRaw(h *testHarness, tenantID string, entry *forav1.ResourceEntry) error {
+	_, err := h.catalogClient.PushResources(h.ctx, connect.NewRequest(
+		newPushRequest(tenantID, "agent-test", []*forav1.ResourceEntry{entry})))
+	return err
 }
 
 // pushDiscoverTermOffer pushes a single-entry catalog at path carrying term
@@ -92,8 +108,8 @@ func pushDiscoverTermOffer(t *testing.T, h *testHarness, path string, term *fora
 
 // pushDiscoverOffer pushes a catalog entry under the harness tenant with the
 // given EstimatedQuantity, discovers it, and returns the first offer. Pricing —
-// including estimated_quantity, which drives the obligation tolerance window —
-// is term-derived.
+// including estimated_quantity, which the reporting obligation records — is
+// term-derived.
 func pushDiscoverOffer(t *testing.T, h *testHarness, estimatedQty int32) *forav1.Offer {
 	t.Helper()
 	return pushDiscoverTermOffer(t, h, "/articles/hello", seedPricedTermEst(estimatedQty))

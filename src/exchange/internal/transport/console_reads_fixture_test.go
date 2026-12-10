@@ -54,6 +54,10 @@ type publisherConsole struct {
 	*consoleFixture
 	h   *testHarness
 	clk *clock.DeterministicClock
+	// salt and ledger are the seat's ledger salt and the TigerBeetle adapter it
+	// charges through, for a test that serves a second seat on the same ledger.
+	salt   string
+	ledger *billing.TigerBeetleAdapter
 }
 
 // startPublisherConsole brings up the shared seat at a platform fee of feeBps,
@@ -112,7 +116,7 @@ func startPublisherConsoleWith(t *testing.T, o publisherConsoleOptions) *publish
 		admin, _ := h.adminSurface(t)
 		mustSetFee(t, h, admin, o.feeBps, nil)
 	}
-	fundTBAgent(t, salt, h.billingRef, "100.00")
+	fundTBAgent(t, salt, h.ledgerSeat().LedgerNamespace, h.billingRef, "100.00")
 	readBilling := o.readBilling
 	if readBilling == nil {
 		readBilling = adapter
@@ -141,7 +145,7 @@ func startPublisherConsoleWith(t *testing.T, o publisherConsoleOptions) *publish
 	// site document has to authorize.
 	f := base.over(t, ex, h.callerID)
 	f.seatID = h.tenantID
-	return &publisherConsole{consoleFixture: f, h: h, clk: clk}
+	return &publisherConsole{consoleFixture: f, h: h, clk: clk, salt: salt, ledger: adapter}
 }
 
 // seller is one registered publisher with one active site.

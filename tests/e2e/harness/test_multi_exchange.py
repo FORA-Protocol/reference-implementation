@@ -217,7 +217,7 @@ def test_broker_fans_out_batch_across_exchanges(fresh_agent: FreshAgent) -> None
     reason NOT_IN_CATALOG, not as a dropped or silent miss.
     """
     miss_uri = (
-        f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/nonexistent-{uuid.uuid4().hex}.txt"
+        f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/nonexistent-{uuid.uuid4().hex}.txt"
     )
     uris = [*_URI_OWNERS, miss_uri]
     result = fresh_agent.broker.resolve(resolve_request(uris))
@@ -282,8 +282,8 @@ def test_broker_batch_execute_fans_out_across_three_exchanges(
 def _report_for(agent: FreshAgent, issuer: str, item: TransactionResultItem) -> UsageReport:
     """``agent``'s usage report for one bought item, addressed to the exchange that sold it.
 
-    consumed quantity is 0: the demo terms carry no reporting estimate, and the
-    validator strict-rejects a positive quantity against a zero-estimate obligation.
+    consumed quantity is left at 0: the quantity is incidental to what this test
+    proves, and an Exchange accepts a report whatever quantity it states.
     """
     return report_body(
         exchange=issuer,

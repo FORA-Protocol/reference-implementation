@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -76,12 +77,17 @@ func run(logger *slog.Logger) error {
 	defer stop()
 
 	// The Broker's identity is read first, before anything connects: a
-	// Signature-Agent origin every verifier would refuse stops the boot here
-	// rather than after the database and Redis are up.
+	// BROKER_PUBLIC_ORIGIN that is not an https origin, a retired
+	// BROKER_REVOCATION_URL that names another address, or a missing identity key
+	// stops the boot here rather than after the database and Redis are up.
 	brokerDomain := runhttp.EnvOr("BROKER_DOMAIN", "broker.local")
-	brokerOrigin, err := brokerPublicOrigin(brokerDomain)
+	origin, err := brokerOriginFromEnv(logger, brokerDomain)
 	if err != nil {
 		return err
+	}
+	signer, err := signerFromEnv(brokerDomain)
+	if err != nil {
+		return fmt.Errorf("signer setup: %w", err)
 	}
 
 	pool, err := setupPool(ctx, logger)
@@ -99,10 +105,6 @@ func run(logger *slog.Logger) error {
 	}
 
 	brokerID := runhttp.EnvOr("BROKER_ID", "broker-local")
-	signer, err := signing.LoadFromEnv(brokerDomain, clock.System{})
-	if err != nil {
-		return fmt.Errorf("signer setup: %w", err)
-	}
 
 	exchangeRepo, logRepo, err := setupRegistryRepos(ctx, pool, logger)
 	if err != nil {
@@ -114,7 +116,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	fetchWiring := buildFetchWiring(ctx, logger)
-	identity, err := setupRelayAndKeys(logger, brokerDomain, brokerOrigin)
+	identity, err := setupRelayAndKeys(logger, brokerDomain, origin)
 	if err != nil {
 		return err
 	}
@@ -138,20 +140,22 @@ func run(logger *slog.Logger) error {
 			Clk:        clock.System{},
 			Verifier:   fetchWiring.verifier,
 		},
-		signer:        signer,
-		brokerID:      brokerID,
-		ownKeys:       identity.ownKeys,
-		ownSigners:    identity.ownSigners,
-		agentResolver: fetchWiring.agentResolver,
-		redisCli:      redisCli,
-		audience:      identity.audience,
+		signer:         signer,
+		brokerID:       brokerID,
+		ownKeys:        identity.ownKeys,
+		ownSigners:     identity.ownSigners,
+		agentResolver:  fetchWiring.agentResolver,
+		redisCli:       redisCli,
+		audience:       identity.audience,
+		origin:         origin,
+		revocationFile: runhttp.EnvOr("BROKER_REVOCATION_FILE", ""),
 	})
 	if err != nil {
 		return err
 	}
 
 	// Launch refresher goroutine — fire-and-forget; newHealthProbeClient says why the probe dials through the guard.
-	go newRegistryRefresher(exchangeRepo, fetchWiring.endpoints, logger).Run(ctx)
+	go newRegistryRefresher(ctx, exchangeRepo, fetchWiring.endpoints, logger).Run(ctx)
 
 	// Keep the served discovery documents fresh: their validity windows are
 	// stamped from the signer clock at each build, so a long-lived Broker must
@@ -273,6 +277,19 @@ type brokerMuxDeps struct {
 	// redisCli backs the BrokerService seam's replay store (Redis when present,
 	// in-memory otherwise).
 	redisCli *redis.Client
+	// origin is the https origin the Broker serves its key directory from,
+	// BROKER_PUBLIC_ORIGIN as brokerOriginFromEnv validated it. buildBrokerMux
+	// derives the revocation_url that directory advertises from it, next to the
+	// route it mounts the list at, so the URL can only name that route.
+	// REQUIRED: an origin no URL can be built from fails construction, since a
+	// directory that names no list leaves the Broker's keys with no way to be
+	// revoked.
+	origin string
+	// revocationFile is BROKER_REVOCATION_FILE, the operator's file of withdrawn
+	// key thumbprints served at that route. Empty serves the epoch-dated,
+	// nothing-revoked baseline. run() reads it, so buildBrokerMux reads no
+	// setting of its own.
+	revocationFile string
 	// audience refuses a request addressed to a different party. Nothing this
 	// interceptor sees names the Broker today: DiscoveryRequest carries no
 	// recipient field, and the items of a TransactionRequest sent to
@@ -301,9 +318,9 @@ type brokerMuxDeps struct {
 // directory's revocation list, never by another party's. The resolver this
 // returns is the SDK WBAKeyResolver behind internal/agentkeys, which reads each
 // signer's directory under that directory's own list, so a key its agent
-// revoked is refused here. The Broker's own list, which it publishes via
-// BROKER_REVOCATION_URL/_FILE for the Exchange to poll, revokes only the
-// Broker's keys, so this Broker has no reason to consume it. The Exchange
+// revoked is refused here. The Broker's own list, which its key directory
+// advertises for the Exchange to poll and BROKER_REVOCATION_FILE fills, revokes
+// only the Broker's keys, so this Broker has no reason to consume it. The Exchange
 // resolves each signature the same way, in the directory that signature's own
 // member names; on a purchase this Broker relays, it verifies the agent's
 // acceptances against the agent key it holds for that directory.
@@ -319,9 +336,9 @@ func (d brokerMuxDeps) agentSig1Resolver() helpers.KeyResolver {
 // RunRefresher — the published validity windows are stamped at build time, so
 // a never-rebuilt document lapses under uptime.
 //
-// Both failure modes here are wiring bugs at the composition root, so they
-// fail construction loudly as errors — the same contract NewKeyRegistry has —
-// and run() propagates them instead of this function panicking mid-wire.
+// Every failure mode here is a wiring bug at the composition root, so each
+// fails construction loudly as an error — the same contract NewKeyRegistry has —
+// and run() propagates it instead of this function panicking mid-wire.
 func buildBrokerMux(d brokerMuxDeps) (*http.ServeMux, server.Handlers, error) {
 	// The inbound resolver is REQUIRED: production wiring always builds one
 	// (buildProbeWiring has no off switch), and a test that never presents a
@@ -365,25 +382,27 @@ func buildBrokerMux(d brokerMuxDeps) (*http.ServeMux, server.Handlers, error) {
 		transport.NewBrokerConnectHandler(resolveHandler, purchaseSvc), svrOpts...,
 	)
 	mux.Handle(connectPath, connectHandler)
-	// BROKER_REVOCATION_URL is advertised in the WBA directory as revocation_url so
-	// the Exchange learns where to poll revocations; BROKER_REVOCATION_FILE is the
-	// operator's revoked-thumbprint lever served at the route below. Both unset →
-	// no revocation channel (the directory omits revocation_url; the route serves
-	// the empty, nothing-revoked baseline).
-	revURL := runhttp.EnvOr("BROKER_REVOCATION_URL", "")
+	// The key directory advertises the revocation_url derived here from the
+	// Broker's origin and forawellknown.RevocationPath, the route mounted below,
+	// so the Exchange polls the list this mux serves. d.revocationFile is the
+	// operator's revoked-thumbprint lever served at that route; empty, the route
+	// serves the empty, nothing-revoked baseline.
+	revocationURL, err := forawellknown.RevocationURL(d.origin)
+	if err != nil {
+		return nil, server.Handlers{}, fmt.Errorf("broker mux: revocation_url from origin: %w", err)
+	}
 	wk, err := transport.NewWellKnown(transport.WellKnownConfig{
 		Signer:        d.signer,
 		BrokerID:      d.brokerID,
 		Keys:          d.ownKeys,
 		KeySigners:    d.ownSigners,
-		RevocationURL: revURL,
+		RevocationURL: revocationURL,
 	})
 	if err != nil {
 		return nil, server.Handlers{}, fmt.Errorf("broker well-known manifest build failed: %w", err)
 	}
 	wk.RegisterRoutes(mux)
-	mux.Handle("GET "+forawellknown.RevocationPath,
-		transport.NewRevocationHandler(runhttp.EnvOr("BROKER_REVOCATION_FILE", "")))
+	mux.Handle("GET "+forawellknown.RevocationPath, transport.NewRevocationHandler(d.revocationFile))
 	return mux, wk, nil
 }
 
@@ -409,7 +428,7 @@ func buildProbeWiring(
 	ctx context.Context, logger *slog.Logger,
 ) (*probe.Prober, helpers.KeyResolver) {
 	guardedFetch := resolvers.NewGuardedClientFromEnv()
-	prober := probe.New(guardedFetch, logger, probe.Options{Scheme: wellKnownScheme()})
+	prober := probe.New(guardedFetch, logger, probe.Options{})
 	return prober, buildAgentResolver(ctx, guardedFetch, logger)
 }
 
@@ -419,12 +438,15 @@ func buildProbeWiring(
 // data it then has to clean out. The empty case returns BEFORE the decoder: a
 // zero-byte YAML document decodes to io.EOF, which would fail the boot outright.
 func bootstrapRegistry(ctx context.Context, m repo.ExchangeRepo, logger *slog.Logger) error {
-	path := runhttp.EnvOr("BROKER_REGISTRY_FILE", "")
-	if path == "" {
+	raw, err := runhttp.EnvFile("BROKER_REGISTRY_FILE")
+	if err != nil {
+		return err
+	}
+	if raw == nil {
 		logger.WarnContext(ctx, "broker.registry.no_bootstrap")
 		return nil
 	}
-	entries, err := registry.LoadFromFile(path)
+	entries, err := registry.LoadFromReader(bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}

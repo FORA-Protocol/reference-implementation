@@ -19,17 +19,22 @@ labels, which together pin the project context exactly.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
 import socket
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import docker
+import pytest
 import yaml
+
+from .in_network import in_network
+from .poll import poll_until_settled, read_after_settling
 
 if TYPE_CHECKING:
     from docker import DockerClient
@@ -89,6 +94,16 @@ def stack_files() -> list[Path]:
         if overlay.is_file():
             files.append(overlay)
     return files
+
+
+def stack_documents() -> list[tuple[Path, dict[str, Any]]]:
+    """Each file of :func:`stack_files`, parsed, beside its path, in compose order."""
+    return [(path, yaml.safe_load(path.read_text())) for path in stack_files()]
+
+
+def stack_overlays() -> list[tuple[Path, dict[str, Any]]]:
+    """Each overlay the stack is composed from, parsed, beside its path: every file after the base."""
+    return stack_documents()[1:]
 
 
 # Compose's own project-name normalization (cli/utils.go::NormalizeProjectName):
@@ -232,6 +247,113 @@ def running_service_env(service: str) -> dict[str, str]:
     return dict(item.partition("=")[::2] for item in env)
 
 
+def json_records(text: str) -> list[tuple[str, dict[str, Any]]]:
+    """Each line of ``text`` that is a JSON object, beside its decoded record, in order.
+
+    A program's output or a container's log mixes the structured lines with
+    others, which are skipped. The raw line comes along for a reader that needs
+    more than the decoded record holds.
+    """
+    records = []
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append((line, record))
+    return records
+
+
+def _service_log(service: str) -> str:
+    """Everything the running ``service`` container has written, oldest first."""
+    raw: bytes = _running_service(service).logs(stdout=True, stderr=True)
+    return raw.decode(errors="replace")
+
+
+def _service_log_records(service: str, message: str) -> list[tuple[str, dict[str, Any]]]:
+    """The structured records named ``message`` that ``service`` has logged so far, oldest first.
+
+    Each comes as the raw line beside the decoded record. A test that counts a key
+    reads the raw line: slog appends a repeated attribute rather than replacing it,
+    and decoding the line keeps only the last copy.
+
+    Private, because the container's log shows a line some time after the service
+    wrote it, so one read of it can miss a line already written. Suites read the
+    log through the waiting readers below.
+    """
+    return [
+        (line, record)
+        for line, record in json_records(_service_log(service))
+        if record.get("msg") == message
+    ]
+
+
+#: How long a service's container log may take to show a line the service wrote.
+LOG_VISIBILITY_S = 10.0
+
+#: Which of a message's records a reader wants, given the raw line and the decoded record.
+LogMatch = Callable[[str, dict[str, Any]], bool]
+
+
+def await_log_records(
+    service: str,
+    message: str,
+    *,
+    matching: LogMatch,
+    what: str,
+    deadline_s: float = LOG_VISIBILITY_S,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Every ``message`` record ``service`` logged that ``matching`` accepts, once one is visible.
+
+    Waits up to ``deadline_s`` for the first match, then reads the log again one
+    poll interval later and returns every match on that read, so a second line
+    visible within that interval is counted. ``what`` names what the records are
+    for in a failure. Each comes as the raw line beside the decoded record.
+    """
+    return poll_until_settled(
+        lambda: _matching_records(service, message, matching),
+        deadline_s,
+        failure=lambda: f"{service} logged no {message} line for {what}",
+    )
+
+
+def await_one_log_record(
+    service: str, message: str, *, matching: LogMatch, what: str
+) -> tuple[str, dict[str, Any]]:
+    """The one ``message`` record ``service`` logged that ``matching`` accepts.
+
+    As :func:`await_log_records`, and fails unless the later read holds exactly one
+    match.
+    """
+    found = await_log_records(service, message, matching=matching, what=what)
+    assert len(found) == 1, (
+        f"{service} logged {len(found)} {message} lines for {what}: {[line for line, _ in found]}"
+    )
+    return found[0]
+
+
+def settled_log_records(
+    service: str, message: str, *, matching: LogMatch
+) -> list[tuple[str, dict[str, Any]]]:
+    """The ``message`` records of ``service`` that ``matching`` accepts, read one interval on.
+
+    For a check that a line is absent. A line written up to one poll interval ago is
+    visible by then, so call it after awaiting a line the same event writes.
+    """
+    return read_after_settling(lambda: _matching_records(service, message, matching))
+
+
+def _matching_records(
+    service: str, message: str, matching: LogMatch
+) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (line, record)
+        for line, record in _service_log_records(service, message)
+        if matching(line, record)
+    ]
+
+
 def _addresses(container: Container) -> list[str]:
     networks = container.attrs["NetworkSettings"]["Networks"] or {}
     return [net["IPAddress"] for net in networks.values() if net.get("IPAddress")]
@@ -270,6 +392,16 @@ def project_services() -> dict[str, str]:
         for key in (container.name, *_addresses(container)):
             services[key] = service
     return services
+
+
+def require_docker_socket() -> None:
+    """Skip unless this run is the runner, the one place with the Docker socket that
+    ``stopped_service``, ``restart_service``, ``exec_in_service`` and
+    ``running_service_env`` reach a service's container through."""
+    if not in_network():
+        pytest.skip(
+            "reaching a service's container needs the runner's Docker socket (FORA_E2E_IN_NETWORK=1)"
+        )
 
 
 @contextmanager
@@ -347,39 +479,54 @@ def _service_definition(service: str) -> dict[str, Any]:
     return definition
 
 
-def _bind_mounts(volumes: list[str], working_dir: str) -> dict[str, dict[str, str]]:
-    """Compose's short bind syntax (``./source:target[:ro]``) as docker-py's ``volumes``.
+def _job_mounts(volumes: list[str], working_dir: str, project: str) -> dict[str, dict[str, str]]:
+    """Compose's short volume syntax (``source:target[:ro]``) as docker-py's ``volumes``.
 
-    Only relative bind mounts are accepted, resolved against the project's working
-    directory, which is where compose resolves them for the services it starts.
+    A relative bind mount (``./source``) is resolved against the project's working
+    directory, which is where compose resolves it for the services it starts. Any
+    other source names a volume of the file, which compose creates as
+    ``<project>_<name>``.
     """
     mounts: dict[str, dict[str, str]] = {}
     for volume in volumes:
         source, target, *mode = volume.split(":")
-        if not source.startswith("./"):
-            msg = f"a job's volume must be a relative bind mount, got {volume!r}"
+        if source.startswith("./"):
+            source = str(Path(working_dir) / source)
+        elif "/" in source:
+            msg = f"a job's volume must be a relative bind mount or a named volume, got {volume!r}"
             raise RuntimeError(msg)
-        mounts[str(Path(working_dir) / source)] = {
-            "bind": target,
-            "mode": mode[0] if mode else "rw",
-        }
+        else:
+            source = f"{project}_{source}"
+        mounts[source] = {"bind": target, "mode": mode[0] if mode else "rw"}
     return mounts
 
 
-def run_job(service: str, *, image_of: str, timeout_s: float) -> tuple[int, str]:
+def run_job(
+    service: str,
+    *,
+    image_of: str,
+    timeout_s: float,
+    command: list[str] | None = None,
+    environment: dict[str, str] | None = None,
+) -> tuple[int, str]:
     """Run the profiled one-off ``service`` once, to completion; return its exit code and output.
 
-    What ``docker compose --profile <p> run --rm <service>`` does, through the
-    docker socket the runner holds, since the runner carries no compose CLI. The
-    container is built from ``service``'s own definition in COMPOSE_FILE (its
-    entrypoint, environment, DNS and bind mounts) and runs the image the running
-    ``image_of`` service was built from, on that service's network. A job service
-    is never started by ``docker compose up``, so its own image may not exist;
-    ``image_of`` names the service whose build it shares.
+    What ``docker compose --profile <p> run --rm [-e NAME=value] <service> [command]``
+    does, through the docker socket the runner holds, since the runner carries no
+    compose CLI. The container is built from ``service``'s own definition in
+    COMPOSE_FILE (its entrypoint, user, environment, DNS, hosts entries and
+    volumes) and runs on the network of the running ``image_of`` service. Each
+    setting in ``environment`` replaces the definition's setting of that name for
+    this run, as ``-e`` does. It runs
+    the image the definition names, or, for a definition that only builds one,
+    the image ``image_of`` was built from: a job service is never started by
+    ``docker compose up``, so its own build may not exist, and ``image_of`` names
+    the service whose build it shares.
 
     The definition is read as YAML, which leaves compose's variables unfilled, and
-    a DNS server such as the wildcard sidecar is written ``${FORA_E2E_NET}.<n>``.
-    So the environment and the DNS servers get that variable filled in from the
+    a DNS server such as the wildcard sidecar or a hosts entry such as the capture
+    proxy's address is written ``${FORA_E2E_NET}.<n>``. So the environment, the
+    DNS servers and the hosts entries get that variable filled in from the
     network the job joins, the value compose fills in for the services it starts.
 
     The container is removed however the run ends, so no job outlives the call or
@@ -397,19 +544,23 @@ def run_job(service: str, *, image_of: str, timeout_s: float) -> tuple[int, str]
         msg = f"want {image_of!r} on exactly one network, found {networks}"
         raise RuntimeError(msg)
     prefix = _network_prefix(networks[0])
-    environment = {
-        key: str(value).replace(_NET_VARIABLE, prefix)
-        for key, value in (definition.get("environment") or {}).items()
-    }
+
+    def filled(values: dict[str, Any]) -> dict[str, str]:
+        return {key: str(value).replace(_NET_VARIABLE, prefix) for key, value in values.items()}
+
     dns = [str(server).replace(_NET_VARIABLE, prefix) for server in definition.get("dns") or []]
+    project = labels.get(_LABEL_PROJECT, "e2e")
     container = _client().containers.run(
-        anchor.image,
+        definition.get("image") or anchor.image,
+        command=command,
         entrypoint=definition.get("entrypoint"),
-        environment=environment,
+        user=definition.get("user"),
+        environment=filled(definition.get("environment") or {}) | (environment or {}),
         dns=dns or None,
-        volumes=_bind_mounts(definition.get("volumes") or [], working_dir),
+        extra_hosts=filled(definition.get("extra_hosts") or {}) or None,
+        volumes=_job_mounts(definition.get("volumes") or [], working_dir, project),
         network=networks[0],
-        name=f"{labels.get(_LABEL_PROJECT, 'e2e')}-{service}-{secrets.token_hex(4)}",
+        name=f"{project}-{service}-{secrets.token_hex(4)}",
         detach=True,
     )
     try:
@@ -418,3 +569,65 @@ def run_job(service: str, *, image_of: str, timeout_s: float) -> tuple[int, str]
     finally:
         container.remove(force=True)
     return int(status.get("StatusCode", -1)), output
+
+
+def tls_front_address() -> str:
+    """The TLS front's address on this stack's network (``x-tls-front-address``).
+
+    The address every hosts entry of ``x-through-capture-proxy`` names, so the one
+    a seat's hostnames resolve to on this network. In-network only.
+    """
+    template = yaml.safe_load(COMPOSE_FILE.read_text())["x-tls-front-address"]
+    networks = list((_runner().attrs["NetworkSettings"]["Networks"] or {}).keys())
+    return str(template).replace(_NET_VARIABLE, _network_prefix(networks[0]))
+
+
+# ───── The routing tables the compose file writes ─────────────────────────────
+# Read by the guards that check a zone reaches its service; one parser of each
+# table, so a change to the dnsmasq command or to CAPTURE_ZONES has one reader to
+# update.
+
+_DNS_SERVICE = "dns"
+_FRONT_SERVICE = "tls-front"
+_PROXY_SERVICE = "capture-proxy"
+
+
+def proxy_zone_routes(services: dict) -> tuple[str, dict[str, str]]:
+    """The TLS front's static address and the capture proxy's zone table (CAPTURE_ZONES)."""
+    front, proxy = services.get(_FRONT_SERVICE), services.get(_PROXY_SERVICE)
+    assert front is not None, f"no {_FRONT_SERVICE!r} service in docker-compose.e2e.yml"
+    assert proxy is not None, f"no {_PROXY_SERVICE!r} service in docker-compose.e2e.yml"
+    address = (front.get("networks") or {}).get("default", {}).get("ipv4_address")
+    assert address, f"the {_FRONT_SERVICE!r} service holds no static address to resolve to"
+    table = str((proxy.get("environment") or {}).get("CAPTURE_ZONES", ""))
+    routes = dict(item.strip().split("=", 1) for item in table.split(",") if "=" in item)
+    return address, routes
+
+
+def zone_route_problems(services: dict, zone: str, service: str) -> list[str]:
+    """What keeps https for names under ``zone`` from reaching ``service``.
+
+    The DNS sidecar must answer ``zone`` with the TLS front's address, and the
+    capture proxy behind the front must route ``zone`` to ``service``.
+    """
+    address, routes = proxy_zone_routes(services)
+    answer = dnsmasq_addresses(services).get(zone)
+    problems = []
+    if answer != address:
+        problems.append(
+            f"the DNS sidecar answers {zone} with {answer!r}, but the TLS front, which "
+            f"serves the zone's https, holds {address!r}"
+        )
+    if routes.get(zone) != service:
+        problems.append(f"the capture proxy routes {zone} to {routes.get(zone)!r}, not {service!r}")
+    return problems
+
+
+def dnsmasq_addresses(services: dict) -> dict[str, str]:
+    """The ``--address=/zone/ip`` pairs the DNS sidecar's dnsmasq command answers with."""
+    dns = services.get(_DNS_SERVICE)
+    assert dns is not None, f"no {_DNS_SERVICE!r} service in docker-compose.e2e.yml"
+    command = " ".join(dns.get("command") or [])
+    pairs = dict(re.findall(r"--address=/([^/\s]+)/(\S+)", command))
+    assert pairs, f"the {_DNS_SERVICE!r} service's command names no --address zone: {command!r}"
+    return pairs

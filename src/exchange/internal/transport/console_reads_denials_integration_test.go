@@ -177,6 +177,28 @@ func TestConsoleReads_DenialAccountNotRegistered(t *testing.T) {
 	p.wantDenials(t, s, bystander, only(forav1.DenialReason_DENIAL_REASON_ACCOUNT_NOT_REGISTERED))
 }
 
+// TestConsoleReads_DenialRelayNotAccepted: the seat does not accept purchases a
+// Broker relays, so the relayed item is denied in the body. It is refused after
+// its catalog entry resolved, for an agent that proved its key, so it is
+// charged to the publisher. The Broker's retry is decided again, because a
+// refused relay stores nothing, and the journal keeps one denial for the item.
+func TestConsoleReads_DenialRelayNotAccepted(t *testing.T) {
+	p := startPublisherConsole(t, 0)
+	s, bystander := p.newSeller(t, "stoa"), p.newSeller(t, "harmonia")
+	offer := p.offerFor(t, s, pathFor(1), seedPricedTermEst(1))
+	broker, key := p.h.brokerOnlyClient(t), newTxKey()
+
+	for range 2 {
+		resp, err := executeBrokerRelayOffers(t, p.h, broker, key, offer)
+		assertEveryItemRelayRefused(t, resp, err, offer)
+	}
+	p.wantDenials(t, s, bystander, only(forav1.DenialReason_DENIAL_REASON_RELAY_NOT_ACCEPTED))
+	if body := p.totalsIn(t, s, aroundClock(p.clk)); body["absence_reason"] != consoleapi.AbsenceNoTransactions {
+		t.Fatalf("absence_reason = %v, want %s: a denial is not a sale",
+			body["absence_reason"], consoleapi.AbsenceNoTransactions)
+	}
+}
+
 // TestConsoleReads_DenialsAreListedInProtocolOrder: the route promises its
 // denials in the protocol's enum order, and denialsOf checks that order on
 // every read. The three refusals here are recorded in the reverse of it, their

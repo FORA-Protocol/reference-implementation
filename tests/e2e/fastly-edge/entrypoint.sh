@@ -1,13 +1,18 @@
 #!/bin/sh
 # Fastly Compute runtime entry: materializes a config_store in fastly.toml from
-# runtime env vars, then starts `fastly compute serve` under Viceroy.
+# runtime env vars, then starts `fastly compute serve` under Viceroy on loopback,
+# behind the scheme front (src/edge/scripts/scheme-front.mjs) on FASTLY_SERVE_ADDR.
+# The front sends Viceroy each request in absolute form, so the worker sees the
+# https URL the client used behind the TLS-terminating proxy, as on Fastly. The
+# front takes X-Forwarded-Proto only from SCHEME_FRONT_TRUSTED_PEER, the proxy
+# that forwards to it.
 #
 # Fastly's env() is limited to built-in vars; arbitrary demo config arrives via
 # a ConfigStore named `fora_edge` (see src/index.ts).
 
 set -eu
 
-REQUIRED="EXCHANGE_URL EXCHANGE_WBA_URL ORIGIN_URL"
+REQUIRED="EXCHANGE_URL EXCHANGE_WBA_URL ORIGIN_URL SCHEME_FRONT_TRUSTED_PEER"
 for name in $REQUIRED; do
   eval "v=\${$name:-}"
   if [ -z "$v" ]; then
@@ -47,5 +52,12 @@ service_id = ""
 EOF
 
 # The image's pinned Viceroy (see the Dockerfile), not one the CLI downloads.
-exec fastly compute serve --skip-build --viceroy-path=/usr/local/bin/viceroy \
-  --addr="${FASTLY_SERVE_ADDR:-0.0.0.0:7676}"
+# A Viceroy that exits leaves the front answering nothing, which the health
+# check reports.
+RUNTIME_PORT=7677
+fastly compute serve --skip-build --viceroy-path=/usr/local/bin/viceroy \
+  --addr="127.0.0.1:${RUNTIME_PORT}" &
+
+serve_addr="${FASTLY_SERVE_ADDR:-0.0.0.0:7676}"
+exec node /app/scheme-front.mjs "${serve_addr##*:}" "$RUNTIME_PORT" absolute-form \
+  "$SCHEME_FRONT_TRUSTED_PEER"

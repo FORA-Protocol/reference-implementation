@@ -1,0 +1,38 @@
+[
+  {
+    "cell": null,
+    "code": "PLR0913",
+    "end_location": {
+      "column": 14,
+      "row": 4
+    },
+    "filename": "rec.py",
+    "fix": null,
+    "location": {
+      "column": 5,
+      "row": 4
+    },
+    "message": "Too many arguments in function definition (8 > 6)",
+    "noqa_row": 4,
+    "severity": "error",
+    "url": "https://docs.astral.sh/ruff/rules/too-many-arguments"
+  },
+  {
+    "cell": null,
+    "code": "C901",
+    "end_location": {
+      "column": 15,
+      "row": 8
+    },
+    "filename": "rec.py",
+    "fix": null,
+    "location": {
+      "column": 5,
+      "row": 8
+    },
+    "message": "`cyclomatic` is too complex (12 > 10)",
+    "noqa_row": 8,
+    "severity": "error",
+    "url": "https://docs.astral.sh/ruff/rules/complex-structure"
+  }
+]

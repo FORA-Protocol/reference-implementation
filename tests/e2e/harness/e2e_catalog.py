@@ -31,6 +31,10 @@ DEMO_SFX_DOMAIN = "sfx.demo.fora-protocol.org"
 # The archive publisher: no edge, sold only by exchange-d, the seat that refuses
 # purchases the Broker relays.
 DEMO_ARCHIVE_DOMAIN = "archive.demo.fora-protocol.org"
+# The publishers of exchange-a's hosted seats, in the archive publisher's shape:
+# the annex is sold only by the second seat, the gallery only by the third.
+DEMO_ANNEX_DOMAIN = "annex.demo.fora-protocol.org"
+DEMO_GALLERY_DOMAIN = "gallery.demo.fora-protocol.org"
 
 # The payee every demo site attests. One publisher owning every site: the same
 # value each demo publisher's origin serves in its manifest's
@@ -86,13 +90,14 @@ class DemoResource:
     currency: str
 
 
-def _demo_uri(domain: str, path: str) -> str:
-    return f"http://{domain}{path}"
+def catalog_uri(domain: str, path: str) -> str:
+    """The catalog URI an entry for ``path`` on ``domain`` is stored under: https, as every one is."""
+    return f"https://{domain}{path}"
 
 
 def _resource(uri_domain: str, path: str, tenant: str, edge: str, currency: str) -> DemoResource:
     return DemoResource(
-        uri=_demo_uri(uri_domain, path),
+        uri=catalog_uri(uri_domain, path),
         tenant_id=tenant,
         domain=uri_domain,
         edge_service=edge,

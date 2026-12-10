@@ -11,6 +11,7 @@ environment a script runs in, and the fora-db relay.
 Every docker call is bounded, so a stuck container fails the test instead of
 holding the suite until CI's job limit.
 """
+
 import os
 from pathlib import Path
 import subprocess
@@ -23,8 +24,9 @@ TIMEOUT = 120
 
 
 def docker(*args, stdin=None, check=True):
-    return subprocess.run(["docker", *args], input=stdin, text=True, capture_output=True,
-                          check=check, timeout=TIMEOUT)
+    return subprocess.run(
+        ["docker", *args], input=stdin, text=True, capture_output=True, check=check, timeout=TIMEOUT
+    )
 
 
 def start(prefix, cleanup):
@@ -38,8 +40,12 @@ def start(prefix, cleanup):
     # the socket only, and pg_isready on the socket passes before the real
     # server is up.
     for _ in range(60):
-        if docker("exec", container, "pg_isready", "-h", "localhost", "-U", "postgres",
-                  check=False).returncode == 0:
+        if (
+            docker(
+                "exec", container, "pg_isready", "-h", "localhost", "-U", "postgres", check=False
+            ).returncode
+            == 0
+        ):
             return container
         time.sleep(1)
     raise RuntimeError("test PostgreSQL did not start")
@@ -48,8 +54,20 @@ def start(prefix, cleanup):
 def psql(container, database, sql):
     """Runs sql as postgres in database, stopping at the first error, and
     returns the unaligned, tuples-only output."""
-    return docker("exec", "-i", container, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
-                  "-d", database, stdin=sql).stdout.strip()
+    return docker(
+        "exec",
+        "-i",
+        container,
+        "psql",
+        "-XAt",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        "postgres",
+        "-d",
+        database,
+        stdin=sql,
+    ).stdout.strip()
 
 
 def migrate_template(container, database, migrations):
@@ -78,18 +96,28 @@ def operator_env(work, container, **extra):
     first on PATH, a production-aws STACK_DIR, the test container for the
     fora-db relay, and the ids staging-env.sh would otherwise read from key
     files."""
-    return dict(os.environ, PATH=str(work) + os.pathsep + os.environ["PATH"],
-                STACK_DIR=str(Path(work) / "production-aws"), TEST_DB=container,
-                AGENT_ID="unused", CONTRIBUTOR_ID="unused", BROKER_RELAY_KID="unused", **extra)
+    return dict(
+        os.environ,
+        PATH=str(work) + os.pathsep + os.environ["PATH"],
+        STACK_DIR=str(Path(work) / "production-aws"),
+        TEST_DB=container,
+        AGENT_ID="unused",
+        CONTRIBUTOR_ID="unused",
+        BROKER_RELAY_KID="unused",
+        **extra,
+    )
 
 
 # The end of an SSH stub, which has `command` set to the remote command: the
 # fora-db call (remote_psql's production branch) goes to psql in the TEST_DB
 # container, in the database the script named, with the arguments it passed.
-FORA_DB_RELAY = '''
+FORA_DB_RELAY = (
+    """
 import os, shlex, subprocess
 line = next(line for line in command.splitlines() if "sudo /usr/local/bin/fora-db" in line)
 _, _, database, *args = shlex.split(line)
 raise SystemExit(subprocess.call(["docker", "exec", "-i", os.environ["TEST_DB"], "psql", "-X", "-U", "postgres",
                                   "-d", database, *args], timeout=%d))
-''' % TIMEOUT
+"""
+    % TIMEOUT
+)

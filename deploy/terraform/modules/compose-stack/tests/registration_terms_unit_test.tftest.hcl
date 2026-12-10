@@ -1,6 +1,6 @@
 # Rendering tests for the Exchange's published registration schema and terms
 # documents. Separate from render_unit_test.tftest.hcl only because that file
-# is already at the repository's test-file length cap — same split, and same
+# is long — same split, and same
 # reason, as smtp_unit_test.tftest.hcl beside it.
 #
 # Same properties as its siblings: `command = apply` is needed because the
@@ -85,13 +85,14 @@ run "registration_schema_and_terms_absent_by_default" {
     error_message = "No terms configured -> cloud-init must write no terms documents"
   }
 
-  # The Exchange site block must stay EXACTLY as it renders without this
-  # feature: a bare reverse_proxy, one tab, no handler wrapper. Wrapping it in
-  # `handle { ... }` unconditionally is behaviour-preserving for Caddy and
-  # still replaces every VM built from this module.
+  # Without terms the Exchange site block ends, after the write pause, in a
+  # bare reverse_proxy, one tab, no handler wrapper: the terms feature adds
+  # nothing to it. Wrapping it in `handle { ... }` unconditionally is
+  # behaviour-preserving for Caddy and still replaces every VM whose user data
+  # holds the Caddyfile.
   assert {
-    condition     = strcontains(output.user_data, "exchange.staging.example {\n      \treverse_proxy exchange:8081\n      }")
-    error_message = "Unset terms must leave the Exchange site block byte-identical: a bare, tab-indented reverse_proxy with no handle wrapper"
+    condition     = strcontains(output.caddyfile, "503\n\t}\n\n\treverse_proxy exchange:8081\n}")
+    error_message = "Unset terms must leave the Exchange site block without terms routes: the write pause, then a bare, tab-indented reverse_proxy with no handle wrapper"
   }
 
   assert {

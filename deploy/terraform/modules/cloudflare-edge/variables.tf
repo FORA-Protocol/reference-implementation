@@ -195,7 +195,7 @@ variable "wba_signed_directory_json" {
 # ── Zone protections ─────────────────────────────────────────────────────────
 
 variable "create_waf_skip_rule" {
-  description = "Create a zone custom-firewall skip rule so zone protections (WAF, Bot Fight Mode heuristics, security level) do not block agent traffic before it reaches the worker. A zone can hold only ONE custom-firewall entrypoint ruleset — leave false if the zone already manages one elsewhere, and add an equivalent skip rule there instead."
+  description = "Create a zone custom-firewall skip rule so the zone products in waf_skip_products do not block agent traffic before it reaches the worker. It does not skip Super Bot Fight Mode, and the free plan's Bot Fight Mode cannot be skipped by any rule (src/edge/DEPLOYMENT.md section 7). A zone can hold only ONE custom-firewall entrypoint ruleset — leave false if the zone already manages one elsewhere, and add an equivalent skip rule there instead."
   type        = bool
   default     = false
   nullable    = false

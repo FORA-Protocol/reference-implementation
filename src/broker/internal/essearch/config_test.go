@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/essearch"
 )
 
@@ -38,7 +39,7 @@ func TestValidate_RefusesEachBadField(t *testing.T) {
 		{"no endpoint", func(c *essearch.Config) { c.Endpoint = "" }, essearch.FieldEndpoint},
 		{"unparsable endpoint", func(c *essearch.Config) { c.Endpoint = "https://exa mple" }, essearch.FieldEndpoint},
 		{"no host", func(c *essearch.Config) { c.Endpoint = "es.example:9243" }, essearch.FieldEndpoint},
-		{"http without the opt-in", func(c *essearch.Config) { c.Endpoint = "http://es.example" }, essearch.FieldEndpoint},
+		{"plain http", func(c *essearch.Config) { c.Endpoint = "http://es.example" }, essearch.FieldEndpoint},
 		{"other scheme", func(c *essearch.Config) { c.Endpoint = "ftp://es.example" }, essearch.FieldEndpoint},
 		{"userinfo", func(c *essearch.Config) { c.Endpoint = "https://u:p@es.example" }, essearch.FieldEndpoint},
 		{"query string", func(c *essearch.Config) { c.Endpoint = "https://es.example?a=b" }, essearch.FieldEndpoint},
@@ -51,7 +52,11 @@ func TestValidate_RefusesEachBadField(t *testing.T) {
 		{"remote index", func(c *essearch.Config) { c.Index = "remote:catalog" }, essearch.FieldIndex},
 		{"dot index", func(c *essearch.Config) { c.Index = ".." }, essearch.FieldIndex},
 		{"no template", func(c *essearch.Config) { c.TemplateID = "" }, essearch.FieldTemplate},
-		{"both templates", func(c *essearch.Config) { c.TemplateSource = `{"query":{"match_all":{}}}` }, essearch.FieldTemplate},
+		{
+			"both templates",
+			func(c *essearch.Config) { c.TemplateSource = `{"query":{"match_all":{}}}` },
+			essearch.FieldTemplate,
+		},
 		{"template id with a slash", func(c *essearch.Config) { c.TemplateID = "a/b" }, essearch.FieldTemplate},
 		{"template id with whitespace", func(c *essearch.Config) { c.TemplateID = "fora catalog" }, essearch.FieldTemplate},
 		{"source with a triple mustache", func(c *essearch.Config) {
@@ -84,8 +89,6 @@ func TestValidate_RefusesEachBadField(t *testing.T) {
 			c.Auth, c.Username, c.Password = essearch.AuthBasic, "reader", "not-a-real-one"
 		}, essearch.FieldAuth},
 		{"none with a key", func(c *essearch.Config) { c.Auth = essearch.AuthNone }, essearch.FieldAuth},
-		{"CA is not PEM", func(c *essearch.Config) { c.CACertPEM = []byte("not a certificate") }, essearch.FieldCACert},
-		{"CA file is empty", func(c *essearch.Config) { c.CACertPEM = []byte{} }, essearch.FieldCACert},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,7 +113,6 @@ func TestValidate_AcceptsEveryAllowedShape(t *testing.T) {
 		mutate func(*essearch.Config)
 	}{
 		{"https", func(*essearch.Config) {}},
-		{"http with the opt-in", func(c *essearch.Config) { c.Endpoint, c.AllowHTTP = "http://es.example", true }},
 		{"endpoint behind a path", func(c *essearch.Config) { c.Endpoint = "https://proxy.example/es" }},
 		{"alias with capitals", func(c *essearch.Config) { c.Index = "Catalog.v2" }},
 		{"template text", func(c *essearch.Config) {
@@ -128,7 +130,7 @@ func TestValidate_AcceptsEveryAllowedShape(t *testing.T) {
 		{"basic auth", func(c *essearch.Config) {
 			c.Auth, c.APIKey, c.Username, c.Password = essearch.AuthBasic, "", "reader", "not-a-real-one"
 		}},
-		{"private CA", func(c *essearch.Config) { c.CACertPEM = selfSignedPEM(t) }},
+		{"private CA", func(c *essearch.Config) { c.CAFile = testfile.Write(t, "ca.pem", selfSignedPEM(t)) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,6 +176,28 @@ func TestValidate_EndpointProblemDoesNotEchoTheValue(t *testing.T) {
 	}
 	if strings.Contains(problems[0].Error(), "s3cret-value") {
 		t.Fatalf("problem repeats the password: %v", problems[0])
+	}
+}
+
+// A CA file that cannot be used is refused on ca_file, and the refusal names
+// the field once: the Problem carries it, and New's error renders it.
+func TestValidate_CAFileProblemNamesTheFieldOnce(t *testing.T) {
+	t.Parallel()
+	absent := testfile.Write(t, "ca.pem", nil) + ".absent"
+	for name, tc := range map[string]struct{ file, reason string }{
+		"not PEM": {testfile.Write(t, "ca.pem", []byte("not a certificate")), "holds no PEM certificate"},
+		"absent":  {absent, "open " + absent + ": no such file or directory"},
+	} {
+		cfg := validConfig()
+		cfg.CAFile = tc.file
+		want := essearch.Problem{Field: essearch.FieldCAFile, Reason: tc.reason}
+		if problems := cfg.Validate(); len(problems) != 1 || problems[0] != want {
+			t.Fatalf("%s: problems = %v, want only %v", name, problems, want)
+		}
+		_, err := essearch.New(cfg)
+		if want := "essearch: ca_file: " + tc.reason; err == nil || err.Error() != want {
+			t.Errorf("%s: New error = %v, want %q", name, err, want)
+		}
 	}
 }
 

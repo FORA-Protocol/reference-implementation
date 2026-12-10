@@ -53,10 +53,19 @@ func TestCardRepo_UpsertUpdatesInPlace(t *testing.T) {
 	ctx := context.Background()
 	r := repo.NewCardRepo(acquireTestDB(t, ctx))
 	sub := "agent-9.foramcp.org"
-	if _, err := r.Upsert(ctx, sub, directory.Card{ClientName: "First", ClientURI: "https://" + sub, Purpose: "ai-index"}); err != nil {
+	if _, err := r.Upsert(
+		ctx,
+		sub,
+		directory.Card{ClientName: "First", ClientURI: "https://" + sub, Purpose: "ai-index"},
+	); err != nil {
 		t.Fatalf("first Upsert: %v", err)
 	}
-	updated := directory.Card{ClientName: "Second", ClientURI: "https://" + sub, Contacts: []string{"mailto:new@acme.example"}, Purpose: "ai-train"}
+	updated := directory.Card{
+		ClientName: "Second",
+		ClientURI:  "https://" + sub,
+		Contacts:   []string{"mailto:new@acme.example"},
+		Purpose:    "ai-train",
+	}
 	if _, err := r.Upsert(ctx, sub, updated); err != nil {
 		t.Fatalf("second Upsert: %v", err)
 	}

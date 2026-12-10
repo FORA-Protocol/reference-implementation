@@ -1,0 +1,16 @@
+{
+  "rule": "A service behind a trusted front takes the client's scheme from X-Forwarded-Proto as the platform does: the first comma-separated entry of the first header line, trimmed and lowercased. The client used https only when that entry is https. The front replaces any header the client sent, so that entry is the front's own; a front that appended would let the client choose it.",
+  "cases": [
+    {"name": "absent", "lines": [], "https": false},
+    {"name": "https", "lines": ["https"], "https": true},
+    {"name": "http", "lines": ["http"], "https": false},
+    {"name": "upper case", "lines": ["HTTPS"], "https": true},
+    {"name": "surrounding spaces", "lines": [" https "], "https": true},
+    {"name": "the first entry is read", "lines": ["https, http"], "https": true},
+    {"name": "an entry appended after http is not read", "lines": ["http, https"], "https": false},
+    {"name": "the first line is read", "lines": ["https", "http"], "https": true},
+    {"name": "a second line is not read", "lines": ["http", "https"], "https": false},
+    {"name": "empty", "lines": [""], "https": false},
+    {"name": "another scheme", "lines": ["wss"], "https": false}
+  ]
+}

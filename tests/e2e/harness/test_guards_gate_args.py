@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 from .conftest import REPO_ROOT
-from .guard_harness import GATE_SEAM, fixture_env, guard_marks
+from .guard_harness import GATE_SEAM, guard_marks, run_command
 
 _SCRIPTS = REPO_ROOT / "scripts"
 _SEAM = _SCRIPTS / GATE_SEAM
@@ -56,13 +56,7 @@ pytestmark = guard_marks(skip_when=not _SEAM.is_file())
 def _run(
     gate: str, *args: str, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["bash", str(_SCRIPTS / gate), *args],
-        capture_output=True,
-        text=True,
-        env=fixture_env(env),
-        check=False,
-    )
+    return run_command(["bash", str(_SCRIPTS / gate), *args], env=env)
 
 
 def _output(result: subprocess.CompletedProcess[str]) -> str:

@@ -54,6 +54,9 @@ func PlanBootFixture(f bootfixture.Fixture, defaults termspreset.Defaults) (Boot
 			RSAKeyRef:                  s.RSAKeyRef,
 			AllowBrokerRelay:           s.AllowBrokerRelay,
 			ActivateNewAgentsByDefault: s.ActivateNewAgentsByDefault,
+			ConsoleHostname:            s.ConsoleHostname,
+			// A declared seat is served from this boot on.
+			Status: repo.TenantStatusActive,
 		})
 	}
 	plan.Publishers = make([]PlannedPublisher, 0, len(f.Publishers))

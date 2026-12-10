@@ -237,7 +237,7 @@ SELECT n.nspname AS schema, count(c.oid) AS tables
 #  schema | tables
 # --------+--------
 #  broker |      2
-#  fora   |      8
+#  fora   |     17
 #
 # Expect: exactly these two rows with these counts. A `broker` row is present only
 # if the Broker shares this database.

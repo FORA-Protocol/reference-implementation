@@ -23,7 +23,6 @@ they need.
 
 from __future__ import annotations
 
-import json
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -32,6 +31,14 @@ import pytest
 
 from .guard_harness import GATE_TIMEOUT, fixture_env
 from .hook_env import assert_untouched, build_stand_in, snapshot
+from .sdk_pin_npm import (
+    EDGE_DIRS,
+    FORGED_INTEGRITY,
+    SDK_ENTRY,
+    SDK_PACKAGE,
+    edit_json,
+    sdk_commit,
+)
 from .sdk_pin_tree import (
     GATE_NAME,
     HISTORICAL_COMMIT,
@@ -49,7 +56,6 @@ from .sdk_pin_tree import (
     read,
     replace_module_version,
     retable,
-    sdk_commit,
     set_uv_sources,
     uv_sources,
     write,
@@ -62,10 +68,8 @@ pytestmark = SDK_PIN_MARKS
 _PROTO = "fora-protocol"
 _SDK = "fora-protocol-sdk"
 
-# The two edge directories, and the key the SDK entry has in each lock.
-_EDGE = "src/edge"
-_FASTLY = "tests/e2e/fastly-edge"
-_SDK_ENTRY = "node_modules/@fora-protocol/sdk"
+# The two edge directories.
+_EDGE, _FASTLY = EDGE_DIRS
 
 # The PASS lines of the properties, by the words the gate prints. A case that
 # breaks one property asserts the others still printed these.
@@ -101,12 +105,6 @@ def _edit_sources(root: Path, key: str, **fields: str | None) -> None:
         else:
             entries[key][field] = value
     write(root, PYPROJECT, set_uv_sources(read(root, PYPROJECT), entries))
-
-
-def _edit_json(root: Path, rel: str, edit: Callable[[dict], None]) -> None:
-    doc = json.loads(read(root, rel))
-    edit(doc)
-    write(root, rel, json.dumps(doc, indent=2) + "\n")
 
 
 def _repin_edge(root: Path, rel: str, commit: str) -> None:
@@ -413,10 +411,10 @@ def test_a_typescript_pin_that_does_not_name_a_full_commit_is_rejected(
     to, and says it did not check one rather than passing.
     """
     spec = _SPEC_VIOLATIONS[violation](_pinned_rev(tree))
-    _edit_json(
+    edit_json(
         tree,
         f"{_EDGE}/package.json",
-        lambda doc: doc["dependencies"].update({"@fora-protocol/sdk": spec}),
+        lambda doc: doc["dependencies"].update({SDK_PACKAGE: spec}),
     )
 
     result = gate(tree)
@@ -438,10 +436,10 @@ def test_a_lock_resolving_another_commit_is_rejected(tree: Path) -> None:
     pinned = _pinned_rev(tree)
 
     def plant(doc: dict) -> None:
-        entry = doc["packages"][_SDK_ENTRY]
+        entry = doc["packages"][SDK_ENTRY]
         entry["resolved"] = entry["resolved"].replace(pinned, HISTORICAL_COMMIT)
 
-    _edit_json(tree, f"{_EDGE}/package-lock.json", plant)
+    edit_json(tree, f"{_EDGE}/package-lock.json", plant)
 
     result = gate(tree)
     assert result.returncode == 1
@@ -464,9 +462,9 @@ def test_a_lock_not_regenerated_after_the_repin_is_rejected(tree: Path) -> None:
 
     def plant(doc: dict) -> None:
         deps = doc["packages"][""]["dependencies"]
-        deps["@fora-protocol/sdk"] = deps["@fora-protocol/sdk"].replace(pinned, HISTORICAL_COMMIT)
+        deps[SDK_PACKAGE] = deps[SDK_PACKAGE].replace(pinned, HISTORICAL_COMMIT)
 
-    _edit_json(tree, f"{_FASTLY}/package-lock.json", plant)
+    edit_json(tree, f"{_FASTLY}/package-lock.json", plant)
 
     result = gate(tree)
     assert result.returncode == 1
@@ -486,10 +484,10 @@ def test_a_lock_resolving_another_repository_is_rejected(tree: Path) -> None:
     """
     pinned = _pinned_rev(tree)
     forged = f"git+ssh://git@github.com/example/protocol.git#{pinned}"
-    _edit_json(
+    edit_json(
         tree,
         f"{_EDGE}/package-lock.json",
-        lambda doc: doc["packages"][_SDK_ENTRY].update({"resolved": forged}),
+        lambda doc: doc["packages"][SDK_ENTRY].update({"resolved": forged}),
     )
 
     result = gate(tree)
@@ -509,10 +507,10 @@ def test_an_installed_copy_from_another_commit_is_not_evidence(tree: Path) -> No
     pinned = _pinned_rev(tree)
 
     def plant(doc: dict) -> None:
-        entry = doc["packages"][_SDK_ENTRY]
+        entry = doc["packages"][SDK_ENTRY]
         entry["resolved"] = entry["resolved"].replace(pinned, HISTORICAL_COMMIT)
 
-    _edit_json(tree, f"{_EDGE}/node_modules/.package-lock.json", plant)
+    edit_json(tree, f"{_EDGE}/node_modules/.package-lock.json", plant)
 
     result = gate(tree)
     assert result.returncode == 1
@@ -529,10 +527,10 @@ def test_a_lock_entry_that_disagrees_with_the_installed_copy_is_rejected(tree: P
 
     The dependency list is the field with teeth: `npm ci` builds the tree from it.
     """
-    _edit_json(
+    edit_json(
         tree,
         f"{_EDGE}/package-lock.json",
-        lambda doc: doc["packages"][_SDK_ENTRY]["dependencies"].pop("ajv"),
+        lambda doc: doc["packages"][SDK_ENTRY]["dependencies"].pop("ajv"),
     )
 
     result = gate(tree)
@@ -548,18 +546,17 @@ def test_locks_recording_two_integrities_are_rejected(tree: Path) -> None:
     The forged value is still a well-formed sha512 SRI, so section 6 passes it and
     the failure is the comparison between the two locks.
     """
-    forged = "sha512-" + "A" * 86 + "=="
-    _edit_json(
+    edit_json(
         tree,
         f"{_FASTLY}/package-lock.json",
-        lambda doc: doc["packages"][_SDK_ENTRY].update({"integrity": forged}),
+        lambda doc: doc["packages"][SDK_ENTRY].update({"integrity": FORGED_INTEGRITY}),
     )
 
     result = gate(tree)
     assert result.returncode == 1
     failures = fail_lines(result)
     assert "package-locks disagree on the SDK tarball: src/edge records" in failures, failures
-    assert f"while fastly-edge records {forged}" in failures, failures
+    assert f"while fastly-edge records {FORGED_INTEGRITY}" in failures, failures
 
 
 @pytest.mark.parametrize("removed", [(_PROTO, _SDK), (_SDK,), (_PROTO,)])
@@ -587,10 +584,10 @@ def test_a_pseudo_version_with_an_edge_on_the_release_is_half_converted(tree: Pa
     The edge would run the last release while Go and the harness run the commit.
     """
     release = pyproject_version(read(tree, PYPROJECT), _SDK)
-    _edit_json(
+    edit_json(
         tree,
         f"{_FASTLY}/package.json",
-        lambda doc: doc["dependencies"].update({"@fora-protocol/sdk": release}),
+        lambda doc: doc["dependencies"].update({SDK_PACKAGE: release}),
     )
 
     result = gate(tree)

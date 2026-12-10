@@ -23,10 +23,9 @@ The blocking face (``fora_sdk.sync``) is used rather than the async core,
 because everything around it here is synchronous. Prefetching the offer keys is
 the one async step, and it runs once during setup rather than inside a call.
 
-Scheme note: the services in this stack serve plain http on a private network;
-only the capture proxy answers https, for the names it fronts. The resolvers are
-told so; the client's own scheme gate reads ``ALLOW_INSECURE``, which the runner
-service sets for the same reason the five Go FORA services that dial out do.
+Scheme note: every FORA party in this stack is reached over https, under the
+names the stack's TLS endpoint answers for, so the SDK's guarded client keeps its
+https-only check on, as in a deployment.
 """
 
 from __future__ import annotations
@@ -36,6 +35,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import Protocol, TypeVar, cast
 from pathlib import Path
 
 import httpx
@@ -55,15 +55,16 @@ from fora_sdk.window import Window
 from wire.models import WBAFile
 
 from .constants import requester
-from .exchanges import SERVICE_IDENTITIES, exchange_url
+from .exchanges import HOSTED_SEAT_HOSTS, SERVICE_IDENTITIES, exchange_url
 from .httpsig_signer import load_keypair, signing_transport
 from .stack_urls import StackURLs
 
-#: The scheme every service in the compose network answers on.
-STACK_SCHEME = "http"
-
-#: The scheme a deployed stack answers on.
-_DEPLOYED_SCHEME = "https"
+#: The scheme every FORA party in the stack is reached on under its public name,
+#: as in a deployment: through the stack's TLS front. The runner also reaches some
+#: services by their bare service names over plain http (the edges' own
+#: listeners, identity, zitadel, mailpit, and the sites and agent-directory
+#: registration APIs); those are not the names any party is reached by.
+FORA_SCHEME = "https"
 
 _FETCH_TIMEOUT_SEC = 10.0
 
@@ -91,27 +92,21 @@ class _Resolvers:
 def _resolvers(scheme: str) -> _Resolvers:
     """One set of resolvers per scheme, built once for the process.
 
-    **The endpoint resolver** turns an offer's exchange domain into that
-    Exchange's own origin, for a usage report or a dispute. It is shared because
-    ``Client.close()`` closes only the transports the client itself built, so a
-    resolver per client would leave a keep-alive pool per client to object
-    finalization. It also caches each Exchange's manifest behind its own locks,
-    which is what makes sharing correct rather than merely cheaper: five clients
-    asking the same Exchange for its endpoint ask it once.
+    The endpoint resolver reads each Exchange's advertised origin and shares
+    its manifest cache and locks across clients. Sharing also avoids a separate
+    keep-alive pool per client: ``Client.close()`` does not close resolvers.
 
-    **The registration-requirements reader** is read by Register for the
-    Exchange's terms digest and registration schema before it signs. A client
-    given no reader builds one with the SDK's default scheme, https; this one is
-    built for the scheme the services themselves serve, as the endpoint resolver
-    is. The reader caches nothing, so one shared instance answers exactly what a
-    reader per client would.
+    Register reads terms and the registration schema through the uncached
+    requirements reader. Both readers use the stack's scheme; the SDK's default
+    requirements reader would use HTTPS.
 
     Both dial through ``guarded_client``. It sets the ``follow_redirects``,
     ``max_redirects`` and ``timeout`` the SDK's ``default_client`` chooses, and
     adds ``trust_env=False``, so a set ``HTTP(S)_PROXY`` cannot tunnel these legs
-    somewhere else. The runner sets ``SKIP_SSRF`` and ``ALLOW_INSECURE``, so the
-    dial-time address guard and the https-only check are both off in this stack;
-    the point is that each leg dials through the factory the SDK marks for a
+    somewhere else. The dial-time address guard is on: the stack's peers have
+    public addresses (``scripts/e2e-stack.sh``), and so is the https-only check:
+    every party is reached over https. Each leg dials through the factory the SDK
+    marks for a
     third-party-influenceable fetch. The resolvers expose no way to close their
     clients, so those pools close at interpreter exit.
     """
@@ -125,10 +120,86 @@ def _resolvers(scheme: str) -> _Resolvers:
     )
 
 
+def own_http_client() -> httpx.Client:
+    """A client of a test's own, for a server the SDK's guarded client refuses.
+
+    The guarded client refuses plain http and every address that is not public, as
+    in a deployment. A test of the harness against a stub on loopback, or a read of
+    a service the stack serves over plain http only, hands the SDK this client
+    instead: it follows no redirect and takes no proxy from the environment.
+    """
+    return httpx.Client(follow_redirects=False, trust_env=False, timeout=_FETCH_TIMEOUT_SEC)
+
+
+class _Closeable(Protocol):
+    def close(self) -> None: ...
+
+
+class _ClosesItsPool:
+    """An SDK face built on a pool the harness made: closing the face closes the pool too.
+
+    An SDK face the caller gives no ``http`` builds its own pool for the home legs,
+    and that pool reads no environment, so it trusts only the public roots and
+    refuses every certificate the stack's CA issued. So the harness builds the
+    guarded client instead: it trusts the stack's CA (its transport reads the
+    runner's ``SSL_CERT_FILE``) and keeps the SSRF address guard on, and an injected
+    client carries every leg the face sends, the offer-derived ones included. The
+    SDK closes only what it built and leaves an injected client to whoever injected
+    it, which here is the harness, so the face it returns closes that pool itself.
+    """
+
+    _harness_pool: httpx.Client
+
+    def close(self) -> None:
+        # The SDK face this mixin is combined with closes what it built; the pool
+        # the harness built comes after it.
+        cast(_Closeable, super()).close()
+        self._harness_pool.close()
+
+
+class _OwnedClient(_ClosesItsPool, Client):
+    pass
+
+
+class _OwnedBrokerClient(_ClosesItsPool, BrokerClient):
+    pass
+
+
+class _OwnedCatalogClient(_ClosesItsPool, CatalogClient):
+    pass
+
+
+class _OwnedAdminClient(_ClosesItsPool, AdminClient):
+    pass
+
+
+_FaceT = TypeVar("_FaceT", Client, BrokerClient, CatalogClient, AdminClient)
+
+_OWNING: dict[type, type] = {
+    Client: _OwnedClient,
+    BrokerClient: _OwnedBrokerClient,
+    CatalogClient: _OwnedCatalogClient,
+    AdminClient: _OwnedAdminClient,
+}
+
+
+def _on_stack(face: type[_FaceT], config: ClientConfig, http: httpx.Client | None) -> _FaceT:
+    """``face`` sending through the caller's ``http``, or through a guarded pool it closes.
+
+    A caller-supplied ``http`` stays the caller's, as the SDK leaves it.
+    """
+    if http is not None:
+        return face(config, http=http)
+    pool = guarded_client(follow_redirects=False)
+    client = cast("_FaceT", _OWNING[face](config, http=pool))
+    cast("_ClosesItsPool", client)._harness_pool = pool
+    return client
+
+
 def offer_verifier(
     exchange_domains: Sequence[str],
     *,
-    scheme: str = STACK_SCHEME,
+    scheme: str = FORA_SCHEME,
     dial: Mapping[str, str] | None = None,
 ) -> Verifier:
     """A fail-closed verifier holding the offer-signing key of each named exchange.
@@ -144,8 +215,8 @@ def offer_verifier(
     directory did not sign for. Every failure is contained as None, so an
     exchange whose directory cannot be read is absent from the map and its offers
     arrive rejected, fail-closed. The read dials through the SDK's guarded client,
-    which is what reads the ``SKIP_SSRF`` and ``ALLOW_INSECURE`` flags the runner
-    sets and keeps the leg off the ambient proxy environment.
+    which applies the address guard and the https-only check, and keeps the leg off
+    the ambient proxy environment.
 
     Each directory is read at ``scheme://<domain>`` unless ``dial`` maps the
     domain to another host to read it from; the key is still filed under the
@@ -171,13 +242,13 @@ def offer_verifier(
 
 @lru_cache(maxsize=1)
 def stack_offer_verifier() -> Verifier:
-    """A verifier holding the offer key of every exchange this stack runs.
+    """A verifier holding the offer key of every exchange and hosted seat this stack runs.
 
     Built once per process, the first time a suite asks for it, which is after
     the stack is up. A Web Bot Auth directory is per-Exchange configuration that
     no test changes, so one verifier is correct for the whole session.
     """
-    return offer_verifier(list(SERVICE_IDENTITIES.values()))
+    return offer_verifier([*SERVICE_IDENTITIES.values(), *HOSTED_SEAT_HOSTS])
 
 
 def agent_signer(key_path: Path, window: Window | None = None) -> SigningTransport:
@@ -200,7 +271,7 @@ def _config(
     verifier: Verifier | None = None,
     before_sign: BeforeSign | None = None,
     request_id: RequestID | None = None,
-    scheme: str = STACK_SCHEME,
+    scheme: str = FORA_SCHEME,
     call_timeout_sec: float = DEFAULT_CALL_TIMEOUT_SEC,
 ) -> ClientConfig:
     """The ONE place this harness builds an SDK ``ClientConfig``.
@@ -249,7 +320,7 @@ def _agent_config(
     *,
     before_sign: BeforeSign | None = None,
     request_id: RequestID | None = None,
-    scheme: str = STACK_SCHEME,
+    scheme: str = FORA_SCHEME,
 ) -> ClientConfig:
     """One agent client's configuration.
 
@@ -314,18 +385,21 @@ def sdk_exchange_client(
         verifier,
         before_sign=before_sign,
     )
-    return Client(config, http=http)
+    return _on_stack(Client, config, http)
 
 
-def sdk_content_client(stack: StackURLs, key_path: Path) -> Client:
-    """The SDK client a test fetches delivered content through, as the agent at ``key_path``.
+def sdk_content_client(
+    stack: StackURLs, *, key_path: Path | None = None, signer: SigningTransport | None = None
+) -> Client:
+    """The SDK client a test fetches delivered content through, as the agent at ``key_path``
+    or the one ``signer`` signs as.
 
     The ``fetch`` verb needs only the agent's signer: it mints the proof of
     possession of that key inside the SDK. A delivery URL names its own edge, so a
     fetch never dials the client's base URL (the stack's primary Exchange); it is
     set because every client is addressed somewhere.
     """
-    return Client(_config(stack.exchange, signer=agent_signer(key_path)))
+    return _on_stack(Client, _config(stack.exchange, signer=_signer(key_path, signer)), None)
 
 
 def no_offer_verifier() -> Verifier:
@@ -357,15 +431,24 @@ def sdk_account_client(base_url: str, *, agent_id: str, key_path: Path) -> Clien
     answers on (a transient-failure scenario) builds it here. Such a client
     receives no offer, which is why the verifier holding no keys is no loss.
     """
-    return Client(_agent_config(base_url, agent_id, agent_signer(key_path), no_offer_verifier()))
+    return _on_stack(
+        Client,
+        _agent_config(base_url, agent_id, agent_signer(key_path), no_offer_verifier()),
+        None,
+    )
 
 
-def deployed_account_client(exchange_url: str, *, agent_id: str, key_path: Path) -> Client:
+def deployed_account_client(
+    exchange_url: str, *, agent_id: str, signer: SigningTransport
+) -> Client:
     """The SDK client for one agent's account calls at a deployed Exchange on https.
 
-    The deployed counterpart of :func:`sdk_account_client`. Its resolvers read the
-    Exchange's manifest over https, which the SDK's https-only guard requires of
-    every leg outside this stack. Register and GetAccountStatus go to the endpoint
+    The deployed counterpart of :func:`sdk_account_client`. It takes the agent's
+    ``signer`` where that one takes a ``key_path``: its caller, the staging
+    driver, reads its key once through ``staging_agent_signer`` and signs every
+    call with the one signer. Its resolvers read the Exchange's manifest over
+    https, which the SDK's https-only guard requires of every leg outside this
+    stack. Register and GetAccountStatus go to the endpoint
     that manifest names, so ``exchange_url`` is where the client is addressed and
     not what decides where the call goes.
     """
@@ -373,16 +456,16 @@ def deployed_account_client(exchange_url: str, *, agent_id: str, key_path: Path)
         _agent_config(
             exchange_url,
             agent_id,
-            agent_signer(key_path),
+            signer,
             no_offer_verifier(),
-            scheme=_DEPLOYED_SCHEME,
+            scheme=FORA_SCHEME,
         )
     )
 
 
 def sdk_broker_client(
     stack: StackURLs,
-    verifier: Verifier | None = None,
+    verifier: Verifier,
     *,
     agent_id: str,
     key_path: Path | None = None,
@@ -395,8 +478,10 @@ def sdk_broker_client(
     """The SDK client for the Broker: Resolve to discover, ExecuteTransaction to buy.
 
     The client signs as the agent the caller names (``agent_id``, ``key_path``), as
-    :func:`sdk_exchange_client` does; there is no default agent. ``verifier``
-    defaults to one holding every stack exchange's offer key.
+    :func:`sdk_exchange_client` does; there is no default agent. ``verifier`` has
+    no default either: :func:`stack_offer_verifier` reads every stack exchange's key
+    directory over the network, so a caller that runs without a stack passes
+    :func:`no_offer_verifier` instead.
     ``signer`` replaces the agent's own signer. ``before_sign`` alters each request
     before the SDK signs it, so the altered bytes still carry a valid signature;
     ``http`` replaces the client the SDK sends through, so a transport can alter a
@@ -409,11 +494,11 @@ def sdk_broker_client(
         broker_url if broker_url is not None else stack.broker,
         agent_id,
         _signer(key_path, signer),
-        verifier if verifier is not None else stack_offer_verifier(),
+        verifier,
         before_sign=before_sign,
         request_id=request_id,
     )
-    return BrokerClient(config, http=http)
+    return _on_stack(BrokerClient, config, http)
 
 
 def sdk_catalog_client(
@@ -433,7 +518,7 @@ def sdk_catalog_client(
     config = _config(
         base_url, signer=signer, before_sign=before_sign, call_timeout_sec=call_timeout_sec
     )
-    return CatalogClient(config, http=http)
+    return _on_stack(CatalogClient, config, http)
 
 
 def sdk_admin_client(
@@ -455,7 +540,7 @@ def sdk_admin_client(
     alters a call through; an admin call is not signed, so ``before_sign`` only
     patches the request.
     """
-    return AdminClient(_config(admin_url, signer=None, before_sign=before_sign), http=http)
+    return _on_stack(AdminClient, _config(admin_url, signer=None, before_sign=before_sign), http)
 
 
 def sdk_domain_verification_client(
@@ -469,4 +554,8 @@ def sdk_domain_verification_client(
     signs as the agent whose keyfile is ``key_path``: the Exchange verifies the
     signature before any handler answers.
     """
-    return AdminClient(_config(exchange_url(stack, exchange_domain), signer=agent_signer(key_path)))
+    return _on_stack(
+        AdminClient,
+        _config(exchange_url(stack, exchange_domain), signer=agent_signer(key_path)),
+        None,
+    )

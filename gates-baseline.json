@@ -1,0 +1,2812 @@
+{
+ "biome": {},
+ "complexipy": {
+  "tests/e2e/harness/chmod_scan_python.py": {
+   "cognitive-complexity: _created is too complex": [
+    30
+   ],
+   "cognitive-complexity: _safe_chmod_names is too complex": [
+    16
+   ]
+  },
+  "tests/e2e/harness/chmod_scan_shell.py": {
+   "cognitive-complexity: _split is too complex": [
+    19
+   ],
+   "cognitive-complexity: _words_and_writes is too complex": [
+    17
+   ]
+  },
+  "tests/e2e/harness/delegation.py": {
+   "cognitive-complexity: mint is too complex": [
+    22
+   ]
+  },
+  "tests/e2e/harness/test_guards_e2e_images.py": {
+   "cognitive-complexity: _e2e_content_problems is too complex": [
+    16
+   ]
+  },
+  "tests/e2e/harness/test_guards_exchange_identity.py": {
+   "cognitive-complexity: _ledger_problems is too complex": [
+    17
+   ]
+  },
+  "tests/e2e/harness/test_guards_self_contained_stack.py": {
+   "cognitive-complexity: _address_spellings is too complex": [
+    18
+   ]
+  },
+  "tests/e2e/harness/test_guards_workflow_scripts.py": {
+   "cognitive-complexity: _build_argument_problems is too complex": [
+    23
+   ],
+   "cognitive-complexity: _dockerfile_problems is too complex": [
+    17
+   ],
+   "cognitive-complexity: _scripts is too complex": [
+    17
+   ]
+  },
+  "tests/e2e/harness/wba_checks.py": {
+   "cognitive-complexity: check_signature_params is too complex": [
+    18
+   ]
+  }
+ },
+ "go-suppressions": {
+  "internal/clock/clock.go": {
+   "nolint: # inline suppressions for forbidigo": [
+    1
+   ]
+  },
+  "internal/configuredfile/configuredfile.go": {
+   "nolint: # inline suppressions for gosec": [
+    1
+   ]
+  },
+  "internal/forawellknown/fetch.go": {
+   "nolint: # inline suppressions for noctx": [
+    1
+   ]
+  },
+  "internal/forawellknown/server/server_test.go": {
+   "nolint: # inline suppressions for noctx": [
+    3
+   ]
+  },
+  "internal/forawellknown/testutil/fixtures.go": {
+   "nolint: # inline suppressions for gosec": [
+    2
+   ]
+  },
+  "internal/guards/elasticsearch_version_guard_test.go": {
+   "nolint: # inline suppressions for gosec": [
+    1
+   ]
+  },
+  "internal/guards/registration_note_columns_guard_test.go": {
+   "nolint: # inline suppressions for gosec": [
+    1
+   ]
+  },
+  "internal/testutil/jsonschema.go": {
+   "nolint: # inline suppressions for gosec": [
+    1
+   ]
+  },
+  "src/exchange/cmd/server/main_test.go": {
+   "nolint: # inline suppressions for errcheck": [
+    1
+   ]
+  },
+  "src/exchange/cmd/server/wellknown_wiring.go": {
+   "nolint: # inline suppressions for gosec": [
+    1
+   ]
+  },
+  "src/exchange/internal/repo/publisher_listing_import.go": {
+   "nolint: # inline suppressions for gosec": [
+    6
+   ]
+  },
+  "src/exchange/internal/seatsetup/files.go": {
+   "nolint: # inline suppressions for gosec": [
+    1
+   ]
+  },
+  "src/exchange/internal/seatsetup/registry.go": {
+   "nolint: # inline suppressions for gosec": [
+    2
+   ]
+  },
+  "src/exchange/internal/service/catalog.go": {
+   "nolint: # inline suppressions for gosec": [
+    1
+   ],
+   "nolint: # inline suppressions for nilerr": [
+    2
+   ]
+  },
+  "src/exchange/internal/service/catalog_publisher_gate.go": {
+   "nolint: # inline suppressions for nilerr": [
+    2
+   ]
+  },
+  "src/exchange/internal/service/catalog_rejections.go": {
+   "nolint: # inline suppressions for nilerr": [
+    2
+   ]
+  },
+  "src/exchange/internal/transport/publisher_onboarding_e2e_test.go": {
+   "nolint: # inline suppressions for gosec": [
+    2
+   ]
+  },
+  "src/exchange/internal/wellknown/handler_e2e_test.go": {
+   "nolint: # inline suppressions for bodyclose": [
+    1
+   ]
+  },
+  "src/identity/internal/publisher/publisher_test.go": {
+   "nolint: # inline suppressions for containedctx": [
+    1
+   ]
+  }
+ },
+ "golangci-lint": {
+  "internal/catalogfeed/check_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    124
+   ]
+  },
+  "internal/catalogfeed/demo_feeds_test.go": {
+   "gocognit: cognitive complexity # of func `TestDemoFeedsMapAndValidateCleanly` is high (> #)": [
+    20
+   ]
+  },
+  "internal/catalogfeed/demo_music_test.go": {
+   "cyclop: calculated cyclomatic complexity for function requireMusicAlternatives is #, max is #": [
+    15
+   ],
+   "gocognit: cognitive complexity # of func `requireMusicAlternatives` is high (> #)": [
+    17
+   ]
+  },
+  "internal/catalogfeed/feed_test.go": {
+   "cyclop: calculated cyclomatic complexity for function assertExtensionScalars is #, max is #": [
+    13
+   ],
+   "cyclop: calculated cyclomatic complexity for function assertFixtureRecord2 is #, max is #": [
+    14
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    123
+   ]
+  },
+  "internal/catalogfeed/feedschema_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    144,
+    147,
+    149,
+    151,
+    152,
+    155,
+    158,
+    163
+   ]
+  },
+  "internal/catalogfeed/mapper.go": {
+   "cyclop: calculated cyclomatic complexity for function applyScalarMetadata is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function mapPricing is #, max is #": [
+    13
+   ],
+   "gocognit: cognitive complexity # of func `mapPricing` is high (> #)": [
+    17
+   ]
+  },
+  "internal/catalogfeed/mapper_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPricingModelInvariants is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestPricingModelInvariants` is high (> #)": [
+    20
+   ]
+  },
+  "internal/consoleapi/consoleapi_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestAllReasons_ListsEveryReasonConstant is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestAllReasons_ListsEveryReasonConstant` is high (> #)": [
+    23
+   ]
+  },
+  "internal/db/migrate.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "internal/db/schemaprobe.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6,
+    6,
+    6
+   ]
+  },
+  "internal/evidencechain/assert_test.go": {
+   "funlen/lines: Function 'TestBuildAssertions_tamperingIsCaught' is too long (# > #)": [
+    120
+   ]
+  },
+  "internal/evidencechain/assertion.go": {
+   "cyclop: calculated cyclomatic complexity for function Detail is #, max is #": [
+    14
+   ]
+  },
+  "internal/evidencechain/chain_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestObligationEvent_carriesTheOptionalFieldsOnlyWhenPresent is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestObligationEvent_carriesTheOptionalFieldsOnlyWhenPresent` is high (> #)": [
+    20
+   ]
+  },
+  "internal/evidencechain/html_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRenderPage_formIsPrefilledAndOnlyOnRequest is #, max is #": [
+    11
+   ]
+  },
+  "internal/evidencechain/row.go": {
+   "cyclop: calculated cyclomatic complexity for function Event is #, max is #": [
+    13
+   ]
+  },
+  "internal/evidenceview/evidenceview_test.go": {
+   "funlen/lines: Function 'TestValidate' is too long (# > #)": [
+    88
+   ]
+  },
+  "internal/foraaudience/audience.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "internal/foraaudience/audience_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestEveryServedRequestIsChecked is #, max is #": [
+    12
+   ],
+   "funlen/lines: Function 'TestWrapUnary_Verdicts' is too long (# > #)": [
+    112
+   ],
+   "gocognit: cognitive complexity # of func `TestEveryServedRequestIsChecked` is high (> #)": [
+    19
+   ],
+   "gocognit: cognitive complexity # of func `TestWrapUnary_Verdicts` is high (> #)": [
+    20
+   ]
+  },
+  "internal/foracost/foracost_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestBatchTotal is #, max is #": [
+    13
+   ],
+   "gocognit: cognitive complexity # of func `TestBatchTotal` is high (> #)": [
+    20
+   ],
+   "gocognit: cognitive complexity # of func `TestPerCurrency` is high (> #)": [
+    19
+   ]
+  },
+  "internal/forahttpsig/nonce_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRoundTrip_IncomingSignatureIsKeptAndEachVerifiesInItsOwnDirectory is #, max is #": [
+    11
+   ]
+  },
+  "internal/foraoffer/pricing_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPricingFromTerm is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestPricingFromTermCarriesTheEstimateTheOfferRuleNames` is high (> #)": [
+    18
+   ]
+  },
+  "internal/foraroute/foraroute_test.go": {
+   "cyclop: calculated cyclomatic complexity for function verdictSentinels is #, max is #": [
+    11
+   ]
+  },
+  "internal/forawellknown/schema_wire_shape_only_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    201
+   ]
+  },
+  "internal/forawellknown/server/server_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRunRefresher_FailedRebuildKeepsServingOldDocument is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestRunRefresher_FailedRebuildKeepsServingOldDocument` is high (> #)": [
+    16
+   ]
+  },
+  "internal/forawellknown/validate_test.go": {
+   "gocognit: cognitive complexity # of func `TestValidateManifest_Refusals` is high (> #)": [
+    17
+   ]
+  },
+  "internal/guardedfetch/redact_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    122,
+    128,
+    131,
+    131
+   ]
+  },
+  "internal/guards/agent_key_snapshot_guard_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    124
+   ]
+  },
+  "internal/guards/brand_assets_guard_test.go": {
+   "gocognit: cognitive complexity # of func `TestBrandFilesMatchTheirRecords` is high (> #)": [
+    20
+   ]
+  },
+  "internal/guards/broker_layering_guard_test.go": {
+   "cyclop: calculated cyclomatic complexity for function goSourceFilesUnder is #, max is #": [
+    12
+   ]
+  },
+  "internal/guards/console_activation_guard_test.go": {
+   "cyclop: calculated cyclomatic complexity for function writes is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `writes` is high (> #)": [
+    16
+   ]
+  },
+  "internal/guards/console_theme_guard_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsoleShowsNoBootstrapBlue is #, max is #": [
+    13
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestConsoleStylesheetFetchesNothingFromAnotherHost is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function markupVocabulary is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestConsoleShowsNoBootstrapBlue` is high (> #)": [
+    26
+   ],
+   "gocognit: cognitive complexity # of func `TestConsoleStylesheetFetchesNothingFromAnotherHost` is high (> #)": [
+    16
+   ]
+  },
+  "internal/guards/httptest_trust_guard_test.go": {
+   "cyclop: calculated cyclomatic complexity for function httptestTrustSites is #, max is #": [
+    11
+   ],
+   "funlen/lines: Function 'TestMeta_HTTPTestTrustDetectorSeesEveryForm' is too long (# > #)": [
+    101
+   ],
+   "gocognit: cognitive complexity # of func `httptestTrustSites` is high (> #)": [
+    18
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    168,
+    251
+   ]
+  },
+  "internal/guards/items_only_descriptor_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    147,
+    215
+   ]
+  },
+  "internal/guards/licenseterm_vectors_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestLicenseTermVectors_Entry is #, max is #": [
+    15
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestLicenseTermVectors_Validate is #, max is #": [
+    14
+   ],
+   "gocognit: cognitive complexity # of func `TestLicenseTermVectors_Entry` is high (> #)": [
+    24
+   ],
+   "gocognit: cognitive complexity # of func `TestLicenseTermVectors_Validate` is high (> #)": [
+    17
+   ]
+  },
+  "internal/guards/manifest_version_vectors_test.go": {
+   "gocognit: cognitive complexity # of func `TestManifestVersionCorpusReplaysThroughValidateManifest` is high (> #)": [
+    17
+   ]
+  },
+  "internal/guards/mountoptions_guard_test.go": {
+   "gocognit: cognitive complexity # of func `TestMountProvidersRegisterEveryRequiredOption` is high (> #)": [
+    18
+   ]
+  },
+  "internal/guards/registration_env_single_read_guard_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    210
+   ]
+  },
+  "internal/guards/registration_note_columns_guard_test.go": {
+   "gocognit: cognitive complexity # of func `applyAlters` is high (> #)": [
+    18
+   ]
+  },
+  "internal/guards/regschema_single_load_guard_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    122,
+    123,
+    155,
+    192,
+    193,
+    221,
+    223,
+    232,
+    239,
+    244,
+    277
+   ]
+  },
+  "internal/guards/request_acceptance_guard_test.go": {
+   "cyclop: calculated cyclomatic complexity for function requestProofPrecedesClaim is #, max is #": [
+    11
+   ]
+  },
+  "internal/guards/sdkplumbing_guard_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    125,
+    133,
+    143
+   ]
+  },
+  "internal/guards/test_switch_guard_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    124
+   ]
+  },
+  "internal/guards/ver_ssot_guard_test.go": {
+   "gocognit: cognitive complexity # of func `verOmissionSites` is high (> #)": [
+    20
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    132,
+    133,
+    142,
+    152
+   ]
+  },
+  "internal/guards/wirecodec_guard_test.go": {
+   "cyclop: calculated cyclomatic complexity for function callRegistersCodec is #, max is #": [
+    11
+   ]
+  },
+  "internal/rsl/mapping_test.go": {
+   "funlen/lines: Function 'TestPaymentTypeMapping' is too long (# > #)": [
+    103
+   ],
+   "gocognit: cognitive complexity # of func `TestPaymentTypeMapping` is high (> #)": [
+    16
+   ]
+  },
+  "internal/rsl/match.go": {
+   "cyclop: calculated cyclomatic complexity for function patternMatches is #, max is #": [
+    13
+   ],
+   "gocognit: cognitive complexity # of func `patternMatches` is high (> #)": [
+    18
+   ]
+  },
+  "internal/rsl/parse_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestParseMinimalDocument is #, max is #": [
+    11
+   ]
+  },
+  "internal/runhttp/origin_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    143
+   ]
+  },
+  "internal/searchfilters/searchfilters.go": {
+   "cyclop: calculated cyclomatic complexity for function declaredKeys is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `keywordIn` is high (> #)": [
+    17
+   ]
+  },
+  "internal/searchfilters/searchfilters_test.go": {
+   "funlen/lines: Function 'TestLoad_RefusesEachRule' is too long (# > #)": [
+    93
+   ]
+  },
+  "internal/setupsteps/steps_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestByHandAndChecksSplitEveryCommandOnce is #, max is #": [
+    14
+   ],
+   "cyclop: calculated cyclomatic complexity for function fileNames is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestCommandsNameFilesTheConsoleHandsOver` is high (> #)": [
+    16
+   ],
+   "gocognit: cognitive complexity # of func `TestEdgeStepNamesTheDetectedNetwork` is high (> #)": [
+    19
+   ],
+   "gocognit: cognitive complexity # of func `TestEveryProviderGetsTheWholePath` is high (> #)": [
+    16
+   ],
+   "gocognit: cognitive complexity # of func `TestRunnableByHandKeepsOnlyTheWorkAPersonDoes` is high (> #)": [
+    21
+   ],
+   "gocognit: cognitive complexity # of func `TestStepTextIsPlainText` is high (> #)": [
+    21
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    555
+   ]
+  },
+  "internal/setupsteps/zone_security_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestEveryZoneSecurityCommandIsWorkAPersonDoes is #, max is #": [
+    11
+   ]
+  },
+  "internal/sitemap/sitemap.go": {
+   "gocognit: cognitive complexity # of func `(*parser).run` is high (> #)": [
+    17
+   ]
+  },
+  "internal/testutil/edgedouble_proof.go": {
+   "cyclop: calculated cyclomatic complexity for function componentValue is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function verifyProof is #, max is #": [
+    13
+   ]
+  },
+  "internal/testutil/edgedouble_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPoPVectors_MatchThePinnedSDKSigner is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestPoPVectors_MatchThePinnedSDKSigner` is high (> #)": [
+    24
+   ]
+  },
+  "internal/testutil/loglevel.go": {
+   "cyclop: calculated cyclomatic complexity for function AssertLogLevelContract is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `AssertLogLevelContract` is high (> #)": [
+    18
+   ]
+  },
+  "src/broker/cmd/fora-ledger/edgelog.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6,
+    7
+   ]
+  },
+  "src/broker/cmd/fora-ledger/edgelog_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestParseDeliveryLine_matchesTheSharedVector is #, max is #": [
+    14
+   ],
+   "gocognit: cognitive complexity # of func `TestParseDeliveryLine_matchesTheSharedVector` is high (> #)": [
+    17
+   ],
+   "gocognit: cognitive complexity # of func `TestParseDeliveryLine_refusesARecordMissingAnyRequiredField` is high (> #)": [
+    17
+   ]
+  },
+  "src/broker/cmd/fora-ledger/edgesweep_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/broker/cmd/fora-ledger/html_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestParseConfig_outputOptions is #, max is #": [
+    13
+   ]
+  },
+  "src/broker/cmd/server/essearchconfig_test.go": {
+   "funlen/lines: Function 'TestElasticsearch_InvalidSettingsRefuseToStart' is too long (# > #)": [
+    134
+   ]
+  },
+  "src/broker/cmd/server/origin_boot_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    123,
+    159
+   ]
+  },
+  "src/broker/cmd/server/querydiscovery.go": {
+   "cyclop: calculated cyclomatic complexity for function queryConfigFromEnv is #, max is #": [
+    12
+   ]
+  },
+  "src/broker/internal/bedrock/bedrock_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExtractSendsQueryAndParsesOutput is #, max is #": [
+    12
+   ]
+  },
+  "src/broker/internal/broker/error.go": {
+   "cyclop: calculated cyclomatic complexity for function String is #, max is #": [
+    13
+   ]
+  },
+  "src/broker/internal/essearch/config.go": {
+   "cyclop: calculated cyclomatic complexity for function authProblem is #, max is #": [
+    15
+   ]
+  },
+  "src/broker/internal/essearch/search_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestSearch_HitPath is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestSearch_HitPath` is high (> #)": [
+    23
+   ]
+  },
+  "src/broker/internal/probe/probe_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    226
+   ]
+  },
+  "src/broker/internal/selection/logging_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    133
+   ]
+  },
+  "src/broker/internal/selection/selection.go": {
+   "cyclop: calculated cyclomatic complexity for function identityKey is #, max is #": [
+    11
+   ]
+  },
+  "src/broker/internal/tagsearch/demo_feed_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestDemoFeedAgreedRequests is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestDemoFeedAgreedRequests` is high (> #)": [
+    17
+   ]
+  },
+  "src/broker/internal/tagsearch/extraction.go": {
+   "cyclop: calculated cyclomatic complexity for function withBounds is #, max is #": [
+    12
+   ]
+  },
+  "src/broker/internal/tagsearch/fields_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    123
+   ]
+  },
+  "src/broker/internal/tagsearch/filters.go": {
+   "cyclop: calculated cyclomatic complexity for function parseDateRange is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function parseRange is #, max is #": [
+    11
+   ]
+  },
+  "src/broker/internal/tagsearch/filters_test.go": {
+   "funlen/lines: Function 'TestMatchFiltered' is too long (# > #)": [
+    105
+   ]
+  },
+  "src/broker/internal/tagsearch/label_schema_test.go": {
+   "gocognit: cognitive complexity # of func `TestIdentifierRulesMatchTheMusicSchema` is high (> #)": [
+    16
+   ]
+  },
+  "src/broker/internal/tagsearch/match_test.go": {
+   "funlen/lines: Function 'TestMatch' is too long (# > #)": [
+    111
+   ]
+  },
+  "src/broker/internal/transport/discover_method_integration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    123
+   ]
+  },
+  "src/broker/internal/transport/provider_fixture_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    240
+   ]
+  },
+  "src/broker/internal/transport/requester_forward_integration_test.go": {
+   "gocognit: cognitive complexity # of func `TestResolve_ForwardsRequesterScopesUnchanged` is high (> #)": [
+    19
+   ]
+  },
+  "src/broker/internal/transport/resolve_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function newFixture is #, max is #": [
+    13
+   ],
+   "funlen/statements: Function 'newFixture' has too many statements (# > #)": [
+    55
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    155
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    637
+   ]
+  },
+  "src/broker/internal/transport/revocation_source_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRevocationSource_CachesAndRefreshesOnMtime is #, max is #": [
+    11
+   ]
+  },
+  "src/broker/internal/transport/selection_audit_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestResolve_RecordsSelectionAudit is #, max is #": [
+    14
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestResolve_SelectionAudit_CrossGroupGlobalWinner is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestSelectionLog_LatestOfferingOffer is #, max is #": [
+    13
+   ],
+   "funlen/lines: Function 'TestSelectionLog_LatestOfferingOffer' is too long (# > #)": [
+    93
+   ],
+   "gocognit: cognitive complexity # of func `TestSelectionLog_LatestOfferingOffer` is high (> #)": [
+    21
+   ]
+  },
+  "src/broker/internal/transport/testutil_test.go": {
+   "funlen/lines: Function 'DiscoverResources' is too long (# > #)": [
+    120
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    551
+   ]
+  },
+  "src/broker/internal/transport/wellknown_test.go": {
+   "gocognit: cognitive complexity # of func `TestRevocationHandler` is high (> #)": [
+    22
+   ]
+  },
+  "src/console/cmd/server/main.go": {
+   "cyclop: calculated cyclomatic complexity for function loadConfig is #, max is #": [
+    13
+   ]
+  },
+  "src/console/internal/app/app.go": {
+   "cyclop: calculated cyclomatic complexity for function Build is #, max is #": [
+    13
+   ]
+  },
+  "src/console/internal/app/auth_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsole_PublishesItsOwnKeyDirectory is #, max is #": [
+    11
+   ]
+  },
+  "src/console/internal/app/brand_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsole_StaticFilesAnswerWithAValidator is #, max is #": [
+    12
+   ]
+  },
+  "src/console/internal/app/cross_origin_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsole_RefusesStateChangesFromAnotherSite is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestConsole_RefusesStateChangesFromAnotherSite` is high (> #)": [
+    18
+   ]
+  },
+  "src/console/internal/app/dashboard_catalog_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestDashboard_CatalogPreviousWalksBackThroughEveryPage is #, max is #": [
+    11
+   ]
+  },
+  "src/console/internal/app/dashboard_overview_integration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    131
+   ]
+  },
+  "src/console/internal/app/dashboard_status_filter_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestDashboard_TheStatusFilterSurvivesEveryPage is #, max is #": [
+    12
+   ]
+  },
+  "src/console/internal/app/dashboard_transactions_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestDashboard_PreviousWalksBackThroughEveryPage is #, max is #": [
+    12
+   ]
+  },
+  "src/console/internal/app/domain_files_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsole_AReturningPublisherDownloadsTheFilesTheDomainWasRegisteredWith is #, max is #": [
+    14
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestConsole_EachPackageCarriesTheLastStepsInstructions is #, max is #": [
+    13
+   ],
+   "gocognit: cognitive complexity # of func `TestConsole_AReturningPublisherDownloadsTheFilesTheDomainWasRegisteredWith` is high (> #)": [
+    17
+   ],
+   "gocognit: cognitive complexity # of func `TestConsole_EachPackageCarriesTheLastStepsInstructions` is high (> #)": [
+    36
+   ]
+  },
+  "src/console/internal/app/harness_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    723
+   ]
+  },
+  "src/console/internal/app/tenant_exchange_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/console/internal/app/tenant_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsole_AConflictLoadsNothingNewUntilItClears is #, max is #": [
+    13
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    128
+   ]
+  },
+  "src/console/internal/app/tenant_signin_integration_test.go": {
+   "gocognit: cognitive complexity # of func `TestSignIn_AForgedReturnStaysOnTheConsole` is high (> #)": [
+    18
+   ],
+   "gocognit: cognitive complexity # of func `TestSignIn_ReturnsToTheHostnameItStartedOn` is high (> #)": [
+    16
+   ]
+  },
+  "src/console/internal/app/tenant_state_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function assertTenantStateRefusesWrites is #, max is #": [
+    12
+   ]
+  },
+  "src/console/internal/app/tenant_status_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestStatus_ReportsEachHostnameAndItsFile is #, max is #": [
+    11
+   ]
+  },
+  "src/console/internal/app/wizard_business_integration_test.go": {
+   "gocognit: cognitive complexity # of func `TestConsole_EveryPageAnswersAnAccountBeforeItsFirstDomain` is high (> #)": [
+    16
+   ],
+   "gocognit: cognitive complexity # of func `TestConsole_FirstSignInOpensTheWizardOnTheBusinessStep` is high (> #)": [
+    21
+   ]
+  },
+  "src/console/internal/app/wizard_connect_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsole_TheLastStepHandsOverTheSavedDomainsFiles is #, max is #": [
+    13
+   ]
+  },
+  "src/console/internal/app/wizard_domain_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsole_TheDomainStepSavesTheDomainNotVerified is #, max is #": [
+    15
+   ]
+  },
+  "src/console/internal/app/wizard_terms_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsole_TheTermsStepSavesSoClosingTheTabLosesNothing is #, max is #": [
+    14
+   ]
+  },
+  "src/console/internal/dashboard/period_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPaging_LinksForwardAndBack is #, max is #": [
+    14
+   ]
+  },
+  "src/console/internal/dashboard/text_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestNewChart_LabelsALongPeriodByTheMonth is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestNewChart_OneColumnPerDayScaledToTheBusiest is #, max is #": [
+    12
+   ]
+  },
+  "src/console/internal/setup/bundle_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestBundleProducesTheFourFilesAPublisherDeploys is #, max is #": [
+    11
+   ]
+  },
+  "src/console/internal/setup/readme_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestEveryCheckSaysWhatToExpect is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestEveryReadmeLinksItsNetworksOwnPages is #, max is #": [
+    13
+   ],
+   "gocognit: cognitive complexity # of func `TestEveryCheckSaysWhatToExpect` is high (> #)": [
+    23
+   ],
+   "gocognit: cognitive complexity # of func `TestEveryCommandIsNumberedInItsSection` is high (> #)": [
+    17
+   ],
+   "gocognit: cognitive complexity # of func `TestEveryReadmeLinksItsNetworksOwnPages` is high (> #)": [
+    20
+   ],
+   "gocognit: cognitive complexity # of func `TestTheReadmeSaysWhatVerifiesTheDomain` is high (> #)": [
+    22
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    516
+   ]
+  },
+  "src/console/internal/tenant/refresh.go": {
+   "cyclop: calculated cyclomatic complexity for function reconcile is #, max is #": [
+    15
+   ],
+   "gocognit: cognitive complexity # of func `(*Map).reconcile` is high (> #)": [
+    20
+   ]
+  },
+  "src/console/internal/tenant/tenant.go": {
+   "cyclop: calculated cyclomatic complexity for function New is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function parseOrigin is #, max is #": [
+    11
+   ]
+  },
+  "src/console/internal/tenant/tenant_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPlan is #, max is #": [
+    15
+   ]
+  },
+  "src/console/internal/web/render.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    7
+   ]
+  },
+  "src/console/internal/wizard/edge_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    128
+   ]
+  },
+  "src/console/internal/wizard/rslprefill_test.go": {
+   "funlen/lines: Function 'TestPrefillRefusesWhatThePageCannotSay' is too long (# > #)": [
+    101
+   ]
+  },
+  "src/exchange/cmd/fora-migrate/main_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestStepsDownAndUpAgain is #, max is #": [
+    13
+   ]
+  },
+  "src/exchange/cmd/server/admin.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    7
+   ]
+  },
+  "src/exchange/cmd/server/admin_removed_test.go": {
+   "gocognit: cognitive complexity # of func `TestAdminRoutesReturn404` is high (> #)": [
+    19
+   ]
+  },
+  "src/exchange/cmd/server/agent_registrations_step_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function requireMoved is #, max is #": [
+    14
+   ],
+   "gocognit: cognitive complexity # of func `TestAgentRegistrationsStep_AnUndeterminedCurrentTenantRefusesTheStart` is high (> #)": [
+    17
+   ]
+  },
+  "src/exchange/cmd/server/billing_adapter_test.go": {
+   "gocognit: cognitive complexity # of func `TestSelectBillingAdapter_Mapping` is high (> #)": [
+    16
+   ]
+  },
+  "src/exchange/cmd/server/current_tenant_step_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestCurrentTenantStep_TheFirstStartFillsTheTenantAndServesIt is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestCurrentTenantStep_ARefusedStartWritesNothing` is high (> #)": [
+    20
+   ]
+  },
+  "src/exchange/cmd/server/directory_url_refusal_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    140,
+    143
+   ]
+  },
+  "src/exchange/cmd/server/main.go": {
+   "cyclop: calculated cyclomatic complexity for function run is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/cmd/server/revocation_integration_test.go": {
+   "gocognit: cognitive complexity # of func `TestWellKnownAwareResolver_FailsClosedOnFetchFailure` is high (> #)": [
+    16
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    7,
+    7
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    711
+   ]
+  },
+  "src/exchange/cmd/server/tenant_settings_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTenantSettings_EachTenantPublishesItsOwnTermsFromOneProcess is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestTenantSettings_EachTenantPublishesItsOwnTermsFromOneProcess` is high (> #)": [
+    25
+   ]
+  },
+  "src/exchange/exchangetest/admin.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/exchangetest/tenants.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6,
+    6
+   ]
+  },
+  "src/exchange/internal/agentreg/registry_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRegistry_UpsertIdempotentAndKeyReplace is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/billing/adapter_conformance_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    549
+   ]
+  },
+  "src/exchange/internal/billing/free_adapter.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/billing/free_adapter_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    122
+   ]
+  },
+  "src/exchange/internal/billing/inmemory_adapter.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/billing/tbtest/tbtest.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/billing/tigerbeetle/query_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPostedCredits_ReadsEveryPostAcrossPages is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/billing/tigerbeetle/split_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    8
+   ]
+  },
+  "src/exchange/internal/billing/tigerbeetle_adapter.go": {
+   "cyclop: calculated cyclomatic complexity for function Authorize is #, max is #": [
+    13
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/billing/tigerbeetle_credit.go": {
+   "cyclop: calculated cyclomatic complexity for function Credit is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/billing/tigerbeetle_multicurrency_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    124
+   ]
+  },
+  "src/exchange/internal/billing/tigerbeetle_seat_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/billing/tigerbeetle_split_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/billing/welcome_test.go": {
+   "gocognit: cognitive complexity # of func `TestWelcomeCreditKey_PinnedTransferVector` is high (> #)": [
+    16
+   ]
+  },
+  "src/exchange/internal/bootfixture/bootfixture_test.go": {
+   "funlen/lines: Function 'TestAFixtureWithOneThingWrongIsRefusedNamingIt' is too long (# > #)": [
+    110
+   ]
+  },
+  "src/exchange/internal/comptest/conformance.go": {
+   "cyclop: calculated cyclomatic complexity for function checkScalarOrObj is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/db/agent_registrations_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestAgentRegistrationsMigration_DownDropsTableAndItsStepRecordOnly is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/db/catalog_import_ownership_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestCatalogImportOwnershipMigration is #, max is #": [
+    13
+   ],
+   "gocognit: cognitive complexity # of func `TestCatalogImportOwnershipMigration` is high (> #)": [
+    16
+   ]
+  },
+  "src/exchange/internal/db/catalog_uri_per_tenant_migration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    135
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    7
+   ]
+  },
+  "src/exchange/internal/db/denial_parity_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestDenialEnumMatchesProtocol is #, max is #": [
+    13
+   ],
+   "gocognit: cognitive complexity # of func `TestDenialEnumMatchesProtocol` is high (> #)": [
+    22
+   ]
+  },
+  "src/exchange/internal/db/legacytest/legacytest.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/db/listing_import_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestListingImportOutcomeMigration is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/db/listing_terms_optional_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestListingTermsOptionalMigration is #, max is #": [
+    13
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    122
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/db/request_claims_tenant_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRequestClaimsTenantMigration_RowsSurviveUpAndDown is #, max is #": [
+    13
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    126
+   ]
+  },
+  "src/exchange/internal/db/tenant_default_credit_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTenantDefaultCreditMigration is #, max is #": [
+    13
+   ]
+  },
+  "src/exchange/internal/db/tenant_ledger_namespace_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestLedgerNamespaceMigration_RowsSurviveUpAndDown is #, max is #": [
+    13
+   ]
+  },
+  "src/exchange/internal/db/tenant_site_signing_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTenantSiteSigningColumnsMigration is #, max is #": [
+    13
+   ]
+  },
+  "src/exchange/internal/e2econtrol/lifetimes_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPutShortensAndDeleteRestoresTheConfiguredLifetimes is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/exchange/error.go": {
+   "cyclop: calculated cyclomatic complexity for function ConnectCode is #, max is #": [
+    15
+   ]
+  },
+  "src/exchange/internal/exchange/subscription_scope_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestSubscriptionScopeOf is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/importer/importer.go": {
+   "cyclop: calculated cyclomatic complexity for function aggregate is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/ingest/push.go": {
+   "cyclop: calculated cyclomatic complexity for function Run is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/ingest/push_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRun_ShortAcceptedCountStopsTheRunWithoutAVerdict is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestPushEntries_UncontactedExchangeIsNotPrintedAsRefused` is high (> #)": [
+    21
+   ],
+   "gocognit: cognitive complexity # of func `TestRun_ShortAcceptedCountStopsTheRunWithoutAVerdict` is high (> #)": [
+    24
+   ]
+  },
+  "src/exchange/internal/ingest/report_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    125
+   ]
+  },
+  "src/exchange/internal/money/money_test.go": {
+   "gocognit: cognitive complexity # of func `TestMinorUnits` is high (> #)": [
+    17
+   ]
+  },
+  "src/exchange/internal/repo/agent_registration_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestAgentRegistration_FirstWriteWinsPerTenant is #, max is #": [
+    13
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestTenantActivateNewAgentsByDefault is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/repo/provision_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestCreateActiveListingIfAbsentCreatesItActiveAndUnverified is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestCreateSeatIfAbsentCreatesASeatOnceAndKeepsItAfter is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestCreateSiteIfAbsentStoresTheKeyPairIDAndKeepsAStoredOwner is #, max is #": [
+    13
+   ]
+  },
+  "src/exchange/internal/repo/publisher_listing_import_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestListingImportEligibility is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/repo/publisher_listing_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestListingRoundTripAndActivation is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestRecordCheckKeepsStateAndVerifiedAt is #, max is #": [
+    13
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    7
+   ]
+  },
+  "src/exchange/internal/repo/publisher_registration_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPublisherRegistrationRoundTrip is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestSetCloudFrontKeyPairIDOnlyOnRSASites is #, max is #": [
+    11
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/repo/subscription_trust_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestSubscriptionTrustRepo_PutReplacesTheSeatsRecordOnly is #, max is #": [
+    11
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    127,
+    131
+   ]
+  },
+  "src/exchange/internal/repo/tenant_status_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestCreateSeatIfAbsentStoresTheTenantStateAndSettingsAndKeepsThemAfter is #, max is #": [
+    11
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/repo/transaction_event_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/repo/transaction_request_claim_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTransactionRequestClaim_ScopedByTenant is #, max is #": [
+    15
+   ],
+   "gocognit: cognitive complexity # of func `TestTransactionRequestClaim_ScopedByTenant` is high (> #)": [
+    17
+   ]
+  },
+  "src/exchange/internal/seatsetup/activate_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestActivateReadsTheStatusRouteOverTLSOnly is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestActivateKeepsAPendingSeatPendingWhenACheckFails` is high (> #)": [
+    18
+   ],
+   "gocognit: cognitive complexity # of func `TestActivateReadsTheStatusRouteOverTLSOnly` is high (> #)": [
+    20
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    122
+   ]
+  },
+  "src/exchange/internal/seatsetup/checks.go": {
+   "cyclop: calculated cyclomatic complexity for function checkConsoleStatus is #, max is #": [
+    13
+   ],
+   "cyclop: calculated cyclomatic complexity for function pollChecks is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/seatsetup/lifecycle_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestResumeActivatesASuspendedSeatOnlyWhenEveryCheckPasses is #, max is #": [
+    13
+   ]
+  },
+  "src/exchange/internal/seatsetup/prepare.go": {
+   "cyclop: calculated cyclomatic complexity for function check is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function seatRow is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/seatsetup/prepare_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPrepareCreatesThePendingSeatItsKeyProxyFileAndBlockedEntry is #, max is #": [
+    13
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestPrepareForTheCurrentSeatRequiresTheBrokerIDAndWritesNoProxyFile is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestPrepareRunsAtTheSameTimeLoseNoRegistryEntry is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestPrepareRefusesInputThatConflictsWithTheStoredSeats` is high (> #)": [
+    23
+   ],
+   "gocognit: cognitive complexity # of func `TestPrepareRunsAtTheSameTimeLoseNoRegistryEntry` is high (> #)": [
+    20
+   ],
+   "gocognit: cognitive complexity # of func `TestPrepareStopsOnASigningKeyFileThatIsMissingOrUnreadable` is high (> #)": [
+    19
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    121,
+    131,
+    131,
+    132
+   ]
+  },
+  "src/exchange/internal/seatsetup/rotate.go": {
+   "cyclop: calculated cyclomatic complexity for function readKeyState is #, max is #": [
+    14
+   ]
+  },
+  "src/exchange/internal/seatsetup/rotate_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRevokeReplacesASuspendedSeatsSigningKeyAndResumeWaitsTheLeadTime is #, max is #": [
+    14
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestRotatePublishesSwitchesAndRetiresInTurn is #, max is #": [
+    14
+   ]
+  },
+  "src/exchange/internal/seatsetup/world_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    563
+   ]
+  },
+  "src/exchange/internal/service/admin.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/service/catalog.go": {
+   "cyclop: calculated cyclomatic complexity for function classifyEntry is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/service/delegation_gate.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/service/exchange_batch.go": {
+   "cyclop: calculated cyclomatic complexity for function executeBatch is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `(*ExchangeService).runBatchItems` is high (> #)": [
+    16
+   ]
+  },
+  "src/exchange/internal/service/exchange_batch_finalizer_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestSelectFinalizedBatchResponse is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestSelectFinalizedBatchResponse` is high (> #)": [
+    27
+   ]
+  },
+  "src/exchange/internal/service/exchange_batch_replay.go": {
+   "cyclop: calculated cyclomatic complexity for function admitBatchRequest is #, max is #": [
+    13
+   ],
+   "cyclop: calculated cyclomatic complexity for function replayBatchResponse is #, max is #": [
+    11
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/service/exchange_batch_validate.go": {
+   "cyclop: calculated cyclomatic complexity for function validateBatchRequest is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/service/exchange_helpers.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    8
+   ]
+  },
+  "src/exchange/internal/service/publisher_period_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestCursor_RoundTripsAndRefusesMalformedInput is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/service/publisher_registration_check.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/service/publisher_registration_domain.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    7
+   ]
+  },
+  "src/exchange/internal/service/publisher_registration_terms.go": {
+   "cyclop: calculated cyclomatic complexity for function SetDomainTerms is #, max is #": [
+    12
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    8
+   ]
+  },
+  "src/exchange/internal/service/publisher_totals.go": {
+   "cyclop: calculated cyclomatic complexity for function Totals is #, max is #": [
+    14
+   ]
+  },
+  "src/exchange/internal/service/register.go": {
+   "cyclop: calculated cyclomatic complexity for function firstRegister is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/service/registration_bounds_test.go": {
+   "gocognit: cognitive complexity # of func `TestRegistrationDataBounds_RefusesAPayloadWithNoJSONForm` is high (> #)": [
+    19
+   ],
+   "gocognit: cognitive complexity # of func `TestRegistrationDataBounds_RefusesEachCrossedBound` is high (> #)": [
+    16
+   ]
+  },
+  "src/exchange/internal/service/report_usage.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6,
+    8
+   ]
+  },
+  "src/exchange/internal/service/report_validator_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestReportValidator_TableDriven is #, max is #": [
+    12
+   ],
+   "funlen/lines: Function 'TestReportValidator_TableDriven' is too long (# > #)": [
+    187
+   ],
+   "gocognit: cognitive complexity # of func `TestReportValidator_TableDriven` is high (> #)": [
+    29
+   ]
+  },
+  "src/exchange/internal/signing/signed_url_equivalence_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    188,
+    241,
+    270
+   ]
+  },
+  "src/exchange/internal/sitemapwalk/walk.go": {
+   "cyclop: calculated cyclomatic complexity for function visit is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `(*walker).visit` is high (> #)": [
+    18
+   ]
+  },
+  "src/exchange/internal/sor/adapter_conformance_postgres_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPostgresOnRegisterIdempotentRowIdentical is #, max is #": [
+    11
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    122
+   ]
+  },
+  "src/exchange/internal/sor/adapter_conformance_test.go": {
+   "cyclop: calculated cyclomatic complexity for function confOnRegisterIdempotent is #, max is #": [
+    11
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/sor/tenant_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestSoRTenantMigration_AssignUnownedAccountsAssignsOnlyUnownedRowsOnce is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/tenantkeys/folder_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    126,
+    149
+   ]
+  },
+  "src/exchange/internal/transport/admin_evidence_client_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestEvidenceClient_FetchesThroughTheRealAdminHandler is #, max is #": [
+    15
+   ]
+  },
+  "src/exchange/internal/transport/admin_evidence_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTransactionEvidence_RoundTripFromExecute is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/transport/admin_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestAdmin_SetReportingPolicy_PersistsAndAudits is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestAdmin_SetTenantFeeRate_PersistsAndAudits is #, max is #": [
+    13
+   ]
+  },
+  "src/exchange/internal/transport/admin_removed_e2e_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPublicSurfacesStillServe is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestPublicSurfacesStillServe` is high (> #)": [
+    23
+   ]
+  },
+  "src/exchange/internal/transport/admin_surface.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/agent_identity_execute_attribution_e2e_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecute_SchemedSignatureAgentAttributesToCanonicalHost is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestExecute_FreeLabelRequesterIDAttributesToSignatureAgentHost` is high (> #)": [
+    20
+   ]
+  },
+  "src/exchange/internal/transport/agent_self_signup_e2e_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestAgentSelfSignup_ExplicitRegister is #, max is #": [
+    11
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    505
+   ]
+  },
+  "src/exchange/internal/transport/billing_ordering_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    659
+   ]
+  },
+  "src/exchange/internal/transport/billing_tigerbeetle_multicurrency_e2e_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/boot_fixture_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestBootFixture_ADeclaredSiteIsSellableAndAnUndeclaredOneIsNot is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/transport/catalog_canonical_feed_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/catalog_corpus_integration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    125,
+    130,
+    184,
+    191,
+    237
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    510
+   ]
+  },
+  "src/exchange/internal/transport/catalog_jsonl_permutations_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestIngest_LicenseShapePermutations is #, max is #": [
+    14
+   ],
+   "funlen/lines: Function 'TestIngest_LicenseShapePermutations' is too long (# > #)": [
+    148
+   ],
+   "gocognit: cognitive complexity # of func `TestIngest_LicenseShapePermutations` is high (> #)": [
+    33
+   ]
+  },
+  "src/exchange/internal/transport/catalog_manifest_version_integration_test.go": {
+   "gocognit: cognitive complexity # of func `TestPushResources_PublisherManifestVersionRejectsOnlyWhatItCannotRead` is high (> #)": [
+    24
+   ]
+  },
+  "src/exchange/internal/transport/catalog_metadata_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    602
+   ]
+  },
+  "src/exchange/internal/transport/catalog_music_integration_test.go": {
+   "gocognit: cognitive complexity # of func `TestDemoMusic_ThreeSignedAlternatives` is high (> #)": [
+    16
+   ]
+  },
+  "src/exchange/internal/transport/catalog_normalize_integration_test.go": {
+   "funlen/lines: Function 'TestPushResources_NormalizeRoundTrip' is too long (# > #)": [
+    83
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/catalog_scope_integration_test.go": {
+   "funlen/lines: Function 'TestDiscover_SelectByScope' is too long (# > #)": [
+    120
+   ]
+  },
+  "src/exchange/internal/transport/catalog_select_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/catalog_source_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestCatalogSource_TheLabelIsNotPageData is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/transport/catalog_tenant_index_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/catalog_tenant_isolation_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPushResources_CollidingContentIdDoesNotOverwriteVictim is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/transport/catalog_terms_cap_integration_test.go": {
+   "gocognit: cognitive complexity # of func `TestPushResources_TermsCardinalityCap` is high (> #)": [
+    18
+   ]
+  },
+  "src/exchange/internal/transport/catalog_uri_ownership_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPushResources_URIMoveRejectedOfferKeepsBinding is #, max is #": [
+    11
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    122
+   ]
+  },
+  "src/exchange/internal/transport/catalog_validate_terms_integration_test.go": {
+   "funlen/lines: Function 'TestPushResources_RuleAudit' is too long (# > #)": [
+    140
+   ],
+   "funlen/lines: Function 'TestPushResources_TermValidation' is too long (# > #)": [
+    122
+   ],
+   "gocognit: cognitive complexity # of func `TestPushResources_TermValidation` is high (> #)": [
+    20
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    643
+   ]
+  },
+  "src/exchange/internal/transport/comp_metadata_projection_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function assertCompResourceMetadataProjection is #, max is #": [
+    13
+   ]
+  },
+  "src/exchange/internal/transport/comp_term_projection_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function assertCompTermProjection is #, max is #": [
+    15
+   ],
+   "cyclop: calculated cyclomatic complexity for function assertCompUnmappableOmitted is #, max is #": [
+    13
+   ],
+   "gocognit: cognitive complexity # of func `assertCompUnmappableOmitted` is high (> #)": [
+    17
+   ]
+  },
+  "src/exchange/internal/transport/comp_unmapped_integration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    133
+   ]
+  },
+  "src/exchange/internal/transport/console_hold_integration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    121
+   ]
+  },
+  "src/exchange/internal/transport/console_hold_limit_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsoleRegistration_ConcurrentSavesShareTheLastPlace is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestConsoleRegistration_ConcurrentSavesShareTheLastPlace` is high (> #)": [
+    17
+   ]
+  },
+  "src/exchange/internal/transport/console_reads_negative_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/console_reads_totals_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/console_reads_transactions_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsoleReads_TransactionListFiltersByResource is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/transport/console_registration_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestConsoleRegistration_CheckDomainActivatesOnAMatchingManifest is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestConsoleRegistration_PublisherAndSiteRoundTrip is #, max is #": [
+    13
+   ],
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/console_site_owner_integration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    122,
+    125
+   ]
+  },
+  "src/exchange/internal/transport/exchange_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestSmoke_PushDiscoverExecuteReport is #, max is #": [
+    15
+   ],
+   "funlen/lines: Function 'TestSmoke_PushDiscoverExecuteReport' is too long (# > #)": [
+    93
+   ]
+  },
+  "src/exchange/internal/transport/exchange_register_e2e_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExchangeRegister_HappyPath is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestExchangeRegister_Negatives is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestExchangeRegister_Negatives` is high (> #)": [
+    21
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    604
+   ]
+  },
+  "src/exchange/internal/transport/exchange_register_gates_e2e_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    621
+   ]
+  },
+  "src/exchange/internal/transport/exchange_register_size_limit_e2e_test.go": {
+   "funlen/lines: Function 'TestExchangeRegister_PayloadWithNoJSONFormIsRefused' is too long (# > #)": [
+    86
+   ]
+  },
+  "src/exchange/internal/transport/execute_batch_durable_replay_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_DurableReplayAfterRestartReturnsOriginalResult is #, max is #": [
+    14
+   ]
+  },
+  "src/exchange/internal/transport/execute_batch_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_BatchIdempotencyReplayReturnsOriginalResult is #, max is #": [
+    14
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_BatchPerItemDenial is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_BatchSucceedsPerItem is #, max is #": [
+    12
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    559
+   ]
+  },
+  "src/exchange/internal/transport/execute_batch_same_url_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_TwoOffersForSameURLInOneBatch is #, max is #": [
+    15
+   ],
+   "gocognit: cognitive complexity # of func `TestExecuteTransaction_TwoOffersForSameURLInOneBatch` is high (> #)": [
+    20
+   ]
+  },
+  "src/exchange/internal/transport/execute_content_unavailable_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_CatalogMissDeniesItemAndFinalizes is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/transport/execute_delegation_integration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    124
+   ]
+  },
+  "src/exchange/internal/transport/execute_distinct_hold_release_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_ConcurrentDuplicateLoserReleasesDistinctHold is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/transport/execute_evidence_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_EvidenceCorrelatesWithTheCallerVisibleRequestID is #, max is #": [
+    14
+   ],
+   "gocognit: cognitive complexity # of func `TestExecuteTransaction_EvidenceCorrelatesWithTheCallerVisibleRequestID` is high (> #)": [
+    24
+   ]
+  },
+  "src/exchange/internal/transport/execute_finalized_replay_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_ConcurrentDuplicateBothReceiveOriginal is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_ConcurrentDuplicateLoserKeepsSharedHold is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/transport/execute_inactive_account_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/execute_lost_claim_probe_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_CommittedRowsAnswerRetryWithoutWaiting is #, max is #": [
+    12
+   ],
+   "funlen/statements: Function 'TestExecuteTransaction_CommittedRowsAnswerRetryWithoutWaiting' has too many statements (# > #)": [
+    53
+   ]
+  },
+  "src/exchange/internal/transport/execute_offer_redemption_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_EachTermOfferChargesItsOwnPrice is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestExecuteTransaction_EachTermOfferChargesItsOwnPrice` is high (> #)": [
+    16
+   ]
+  },
+  "src/exchange/internal/transport/execute_relay_idempotency_scope_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/execute_replay_caller_binding_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_ReplayRejectsForeignCaller is #, max is #": [
+    11
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_ReplayRejectsForeignCallerWithoutRequestProof is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/transport/execute_replay_conformance_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecuteTransaction_ReplayReturnsOriginalResult is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/transport/execute_site_signing_scheme_e2e_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/free_adapter_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestFreeAdapter_DropInForExchangeService is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/transport/importer_ownership_e2e_test.go": {
+   "gocognit: cognitive complexity # of func `TestImporter_PagesAnotherSourcePushed` is high (> #)": [
+    19
+   ]
+  },
+  "src/exchange/internal/transport/integration_assert_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    552
+   ]
+  },
+  "src/exchange/internal/transport/integration_catalog_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/integration_helper_test.go": {
+   "funlen/lines: Function 'newTestHarnessWith' is too long (# > #)": [
+    99
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    593
+   ]
+  },
+  "src/exchange/internal/transport/integration_seed_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/ip_allowlist_test.go": {
+   "gocognit: cognitive complexity # of func `TestParseAllowlist` is high (> #)": [
+    21
+   ]
+  },
+  "src/exchange/internal/transport/multisig_gate_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/proxy_trust_integration_test.go": {
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    170,
+    173
+   ]
+  },
+  "src/exchange/internal/transport/publisher_onboarding_e2e_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPublisherOnboarding_HappyPath is #, max is #": [
+    11
+   ],
+   "funlen/lines: Function 'TestPublisherOnboarding_HappyPath' is too long (# > #)": [
+    86
+   ]
+  },
+  "src/exchange/internal/transport/push_resources_e2e_test.go": {
+   "funlen/lines: Function 'newPushHarnessWith' is too long (# > #)": [
+    90
+   ],
+   "lll: The line is # characters long, which exceeds the maximum of # characters.": [
+    126
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    705
+   ]
+  },
+  "src/exchange/internal/transport/register_default_credit_e2e_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRegisterDefaultCredit_GrantedOnceAndSpendable is #, max is #": [
+    14
+   ]
+  },
+  "src/exchange/internal/transport/relay_r4_helper_test.go": {
+   "cyclop: calculated cyclomatic complexity for function assertEveryItemRelayRefused is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/transport/report_usage_integration_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    569
+   ]
+  },
+  "src/exchange/internal/transport/report_usage_two_tenants_integration_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/exchange/internal/transport/tenant_keys_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTenantKeys_RotationListsTheNextKeyAndKeepsThePreviousWhileItsFileRemains is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestTenantKeys_AMissingOrUnreadableKeyMakesOnlyThatTenantUnavailable` is high (> #)": [
+    18
+   ]
+  },
+  "src/exchange/internal/transport/tenant_registration_gates_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTenantRegistration_AnInactiveAccountOnOneTenantLeavesTheOther is #, max is #": [
+    12
+   ]
+  },
+  "src/exchange/internal/transport/tenant_registration_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTenantRegistration_OneAgentRegistersSeparatelyOnTwoTenants is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestTenantRegistration_RepeatAndConcurrentRegistrations is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/transport/tenant_registration_paid_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTenantRegistration_SwitchingOneTenantsAccountOffLeavesTheOther is #, max is #": [
+    11
+   ]
+  },
+  "src/exchange/internal/transport/transaction_read_surface_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestTransactionReadSurface_ByID is #, max is #": [
+    11
+   ]
+  },
+  "src/identity/internal/app/app.go": {
+   "cyclop: calculated cyclomatic complexity for function Build is #, max is #": [
+    11
+   ]
+  },
+  "src/identity/internal/db/developer_business_data_migration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function assertBusinessDataRestored is #, max is #": [
+    11
+   ]
+  },
+  "src/identity/internal/exchacct/account_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRegisterAndStatus_AgreeOnAConfirmedAccount is #, max is #": [
+    14
+   ],
+   "gocognit: cognitive complexity # of func `TestRegisterAndStatus_AgreeOnAConfirmedAccount` is high (> #)": [
+    18
+   ]
+  },
+  "src/identity/internal/exchacct/errors.go": {
+   "cyclop: calculated cyclomatic complexity for function String is #, max is #": [
+    12
+   ]
+  },
+  "src/identity/internal/exchacct/refusals_test.go": {
+   "gocognit: cognitive complexity # of func `TestBothLegsClassifyEveryFailureTheOutboundLegCanReport` is high (> #)": [
+    20
+   ],
+   "gocognit: cognitive complexity # of func `TestBothLegsRefuseANonBareDomainBeforeAnythingHappens` is high (> #)": [
+    22
+   ]
+  },
+  "src/identity/internal/exchreg/exchreg_test.go": {
+   "gocognit: cognitive complexity # of func `TestRequirements_AnUnusableSchemaIsNotALocalVeto` is high (> #)": [
+    25
+   ]
+  },
+  "src/identity/internal/exchreg/reader_contract_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestResolveRegistrationRequirements_EveryRefusalCarriesBothVocabularies is #, max is #": [
+    12
+   ],
+   "funlen/lines: Function 'TestResolveRegistrationRequirements_EveryRefusalCarriesBothVocabularies' is too long (# > #)": [
+    126
+   ],
+   "gocognit: cognitive complexity # of func `TestResolveRegistrationRequirements_EveryRefusalCarriesBothVocabularies` is high (> #)": [
+    27
+   ]
+  },
+  "src/identity/internal/forasdk/account_refusal_test.go": {
+   "gocognit: cognitive complexity # of func `TestRegister_StatesItsOwnPrecheckRefusalInThePortsVocabulary` is high (> #)": [
+    16
+   ]
+  },
+  "src/identity/internal/keystore/active_key_vectors_integration_test.go": {
+   "gocognit: cognitive complexity # of func `TestSigningKeySelectionMatchesTheCorpus` is high (> #)": [
+    17
+   ]
+  },
+  "src/identity/internal/keystore/vault_integration_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    538
+   ]
+  },
+  "src/identity/internal/keystore/vault_lifecycle_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExpireShortensWindowSoTheKeyStopsBeingActive is #, max is #": [
+    11
+   ]
+  },
+  "src/identity/internal/lifecycle/scheduler_integration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestScheduler_RotatesAnOverlappingKeyWhenDue is #, max is #": [
+    13
+   ]
+  },
+  "src/identity/internal/mcp/caller_internal_test.go": {
+   "funlen/lines: Function 'TestCallerFrom' is too long (# > #)": [
+    85
+   ],
+   "gocognit: cognitive complexity # of func `TestCallerFrom` is high (> #)": [
+    24
+   ]
+  },
+  "src/identity/internal/mcp/discover_schema_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestDiscover_InputSchemaCarriesTheConfiguredFilters is #, max is #": [
+    14
+   ]
+  },
+  "src/identity/internal/mcp/doubles_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    702
+   ]
+  },
+  "src/identity/internal/mcp/execute_embed_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExecute_AdvertisesEmbedContent is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestExecute_EmbedContentRefusesNonBooleans` is high (> #)": [
+    17
+   ]
+  },
+  "src/identity/internal/mcp/execute_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/identity/internal/mcp/negatives_test.go": {
+   "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
+    6
+   ]
+  },
+  "src/identity/internal/mcp/server.go": {
+   "cyclop: calculated cyclomatic complexity for function validate is #, max is #": [
+    13
+   ]
+  },
+  "src/identity/internal/mcp/skew_internal_test.go": {
+   "funlen/lines: Function 'TestCheckNoUnknownFields' is too long (# > #)": [
+    83
+   ],
+   "gocognit: cognitive complexity # of func `TestCheckNoUnknownFields` is high (> #)": [
+    17
+   ]
+  },
+  "src/identity/internal/mcp/tools_account.go": {
+   "cyclop: calculated cyclomatic complexity for function accountFailure is #, max is #": [
+    11
+   ]
+  },
+  "src/identity/internal/mcp/tools_account_negatives_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    637
+   ]
+  },
+  "src/identity/internal/mcp/tools_discover.go": {
+   "cyclop: calculated cyclomatic complexity for function handleDiscover is #, max is #": [
+    11
+   ]
+  },
+  "src/identity/internal/mcp/verification_negatives_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestAccountLegs_CustodyFailureIsClassedAndTheCauseGoesToTheLog is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestDiscover_UnverifiableOfferIsRejectedNotReturned is #, max is #": [
+    11
+   ],
+   "gocognit: cognitive complexity # of func `TestAccountLegs_CustodyFailureIsClassedAndTheCauseGoesToTheLog` is high (> #)": [
+    29
+   ],
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    511
+   ]
+  },
+  "src/identity/internal/publisher/active_key_vectors_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestPublishedDirectoryLeadsTheSDKToTheCorpusKey is #, max is #": [
+    12
+   ],
+   "gocognit: cognitive complexity # of func `TestPublishedDirectoryLeadsTheSDKToTheCorpusKey` is high (> #)": [
+    33
+   ]
+  },
+  "src/identity/internal/publisher/manifest_test.go": {
+   "gocognit: cognitive complexity # of func `TestManifestPresenceFollowsTheAccountRow` is high (> #)": [
+    18
+   ]
+  },
+  "src/identity/internal/publisher/publisher_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    522
+   ]
+  },
+  "src/identity/internal/repo/exchange_registration_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestExchangeRegistrationRepo_RecordListForget is #, max is #": [
+    15
+   ]
+  },
+  "src/identity/internal/transport/revocation_e2e_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestRevocation_BaselineThenRevokedRoundTrip is #, max is #": [
+    13
+   ]
+  },
+  "src/identity/internal/transport/server_e2e_test.go": {
+   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
+    596
+   ]
+  },
+  "src/identity/internal/transport/server_test.go": {
+   "gocognit: cognitive complexity # of func `TestServe_StatusMapping` is high (> #)": [
+    27
+   ]
+  },
+  "tests/e2e/capture-proxy/faults_test.go": {
+   "cyclop: calculated cyclomatic complexity for function TestAHoldFaultHoldsOnlyItsNthMatchUntilItsCallerGivesUpOrItsTimeIsUp is #, max is #": [
+    12
+   ],
+   "cyclop: calculated cyclomatic complexity for function TestAnArmedFaultDropsOnlyTheRequestsItNamesUntilItIsDisarmed is #, max is #": [
+    11
+   ]
+  },
+  "tests/e2e/misbehaving-exchange/exchange.go": {
+   "cyclop: calculated cyclomatic complexity for function ExecuteTransaction is #, max is #": [
+    11
+   ]
+  }
+ },
+ "js-suppressions": {
+  "src/edge/tests/helpers/wellknown-schema.ts": {
+   "biome-ignore: # inline suppressions for lint/suspicious/noExplicitAny": [
+    1
+   ]
+  }
+ },
+ "oxlint": {
+  "src/console/internal/web/static/wizard-calls.js": {
+   "eslint(max-lines-per-function): The function `wizardCalls` has too many lines (#). Maximum allowed is #.": [
+    197
+   ]
+  },
+  "src/console/internal/web/static/wizard-connect.js": {
+   "eslint(max-lines-per-function): The function `wizardConnect` has too many lines (#). Maximum allowed is #.": [
+    91
+   ]
+  },
+  "src/console/internal/web/static/wizard-flow.js": {
+   "eslint(max-lines-per-function): The function `wizardFlow` has too many lines (#). Maximum allowed is #.": [
+    73
+   ]
+  },
+  "src/console/internal/web/static/wizard.js": {
+   "eslint(max-lines-per-function): The function `wizard` has too many lines (#). Maximum allowed is #.": [
+    236
+   ]
+  },
+  "src/console/js/tests/daterange.test.js": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    62
+   ]
+  },
+  "src/console/js/tests/evidence.test.js": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    115
+   ]
+  },
+  "src/console/js/tests/period.test.js": {
+   "eslint(max-lines): File has too many lines (#).": [
+    606
+   ],
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    62,
+    80
+   ]
+  },
+  "src/console/js/tests/wizard-connect.test.js": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    169
+   ]
+  },
+  "src/console/js/tests/wizard-steps.test.js": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    83,
+    103,
+    122
+   ]
+  },
+  "src/edge/src/app.ts": {
+   "eslint(complexity): async function `catchallHandler` has a complexity of #. Maximum allowed is #.": [
+    14
+   ]
+  },
+  "src/edge/src/config.ts": {
+   "eslint(complexity): function `buildDeps` has a complexity of #. Maximum allowed is #.": [
+    12
+   ]
+  },
+  "src/edge/src/keys-cache.ts": {
+   "eslint(max-lines-per-function): The function `createKeyCache` has too many lines (#). Maximum allowed is #.": [
+    85
+   ]
+  },
+  "src/edge/tests/article-path/e2e.article-path.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    65,
+    91
+   ]
+  },
+  "src/edge/tests/helpers/fetch-mock.ts": {
+   "eslint(complexity): function `matches` has a complexity of #. Maximum allowed is #.": [
+    11
+   ]
+  },
+  "src/edge/tests/node/aws-handler.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    70
+   ]
+  },
+  "src/edge/tests/node/aws-pass-through.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    87
+   ]
+  },
+  "src/edge/tests/node/decision-log.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    62,
+    97
+   ]
+  },
+  "src/edge/tests/node/delivery-log.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    87,
+    151
+   ]
+  },
+  "src/edge/tests/node/fastly-entry.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    107
+   ]
+  },
+  "src/edge/tests/node/origin-forwarding.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    72
+   ]
+  },
+  "src/edge/tests/node/release-package.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    99
+   ]
+  },
+  "src/edge/tests/workers/classify-client.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    151
+   ]
+  },
+  "src/edge/tests/workers/e2e.cloudflare.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    80
+   ]
+  },
+  "src/edge/tests/workers/keys.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    81
+   ]
+  },
+  "src/edge/tests/workers/pop-enforce.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    78
+   ]
+  },
+  "src/edge/tests/workers/pop.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    171
+   ]
+  },
+  "src/edge/tests/workers/publisher-documents.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    64
+   ]
+  },
+  "src/edge/tests/workers/relay.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    79
+   ]
+  },
+  "src/edge/tests/workers/verify.test.ts": {
+   "eslint(max-lines-per-function): The function has too many lines (#). Maximum allowed is #.": [
+    137
+   ]
+  },
+  "tests/e2e/wba-oracle-ts/src/server.ts": {
+   "eslint(complexity): async function `route` has a complexity of #. Maximum allowed is #.": [
+    11
+   ]
+  }
+ },
+ "pylint": {
+  "deploy/terraform/scripts/tests/zitadel-instances-test.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    662
+   ]
+  },
+  "deploy/terraform/scripts/tests/zitadel_testbed.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    867
+   ]
+  },
+  "tests/e2e/harness/_compose.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    633
+   ]
+  },
+  "tests/e2e/harness/conftest.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    615
+   ]
+  },
+  "tests/e2e/harness/console_dashboard.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    505
+   ]
+  },
+  "tests/e2e/harness/fresh_agent.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    513
+   ]
+  },
+  "tests/e2e/harness/identity_signup.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    557
+   ]
+  },
+  "tests/e2e/harness/obligations/test_catalog_push.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    504
+   ]
+  },
+  "tests/e2e/harness/obligations/test_importer_seats.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    547
+   ]
+  },
+  "tests/e2e/harness/obligations/test_mcp_identity.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    640
+   ]
+  },
+  "tests/e2e/harness/provider_login.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    517
+   ]
+  },
+  "tests/e2e/harness/sdk_client.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    561
+   ]
+  },
+  "tests/e2e/harness/test_guards_exchange_identity.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    502
+   ]
+  },
+  "tests/e2e/harness/test_guards_key_writers.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    730
+   ]
+  },
+  "tests/e2e/harness/test_guards_no_test_switches.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    511
+   ]
+  },
+  "tests/e2e/harness/test_guards_publish_gates.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    526
+   ]
+  },
+  "tests/e2e/harness/test_guards_published_refs.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    650
+   ]
+  },
+  "tests/e2e/harness/test_guards_release_version.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    691
+   ]
+  },
+  "tests/e2e/harness/test_guards_sdk_pin.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    641
+   ]
+  },
+  "tests/e2e/harness/test_guards_sdk_pin_prerelease.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    645
+   ]
+  },
+  "tests/e2e/harness/test_obligation_report_plugin.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    578
+   ]
+  },
+  "tests/e2e/harness/test_runtime_seat_setup.py": {
+   "too-many-lines: Too many lines in module (#/#)": [
+    750
+   ]
+  }
+ },
+ "python-suppressions": {
+  "deploy/terraform/scripts/music-catalog-bucket.py": {
+   "fmt-off: # inline suppressions": [
+    1
+   ]
+  },
+  "scripts/mint-signed-url.py": {
+   "noqa: # inline suppressions for E402": [
+    1
+   ],
+   "noqa: # inline suppressions for S303": [
+    1
+   ]
+  },
+  "tests/e2e/harness/conftest.py": {
+   "noqa: # inline suppressions for ARG001": [
+    7
+   ],
+   "noqa: # inline suppressions for E402": [
+    1
+   ]
+  },
+  "tests/e2e/harness/obligations/test_broker_wire.py": {
+   "noqa: # inline suppressions for ARG001": [
+    4
+   ]
+  },
+  "tests/e2e/harness/obligations/test_catalog_profiles.py": {
+   "noqa: # inline suppressions for ARG001": [
+    3
+   ]
+  },
+  "tests/e2e/harness/obligations/test_importer_seats.py": {
+   "noqa: # inline suppressions for ARG001": [
+    1
+   ]
+  },
+  "tests/e2e/harness/obligations/test_money_offers.py": {
+   "noqa: # inline suppressions for ARG001": [
+    6
+   ]
+  },
+  "tests/e2e/harness/obligations/test_money_reports.py": {
+   "noqa: # inline suppressions for ARG001": [
+    2
+   ]
+  },
+  "tests/e2e/harness/obligations/test_publisher_journey.py": {
+   "noqa: # inline suppressions for ARG001": [
+    2
+   ]
+  },
+  "tests/e2e/harness/obligations/test_settle.py": {
+   "noqa: # inline suppressions for ARG001": [
+    2
+   ]
+  },
+  "tests/e2e/harness/obligations/test_tenant_publishers.py": {
+   "noqa: # inline suppressions for ARG001": [
+    2
+   ]
+  },
+  "tests/e2e/harness/script_lib.py": {
+   "noqa: # inline suppressions for E402": [
+    1
+   ]
+  },
+  "tests/e2e/harness/seat_setup.py": {
+   "fmt-off: # inline suppressions": [
+    1
+   ]
+  },
+  "tests/e2e/harness/seed.py": {
+   "noqa: # inline suppressions for F401": [
+    7
+   ]
+  },
+  "tests/e2e/harness/test_capture_proxy.py": {
+   "noqa: # inline suppressions for ARG001": [
+    1
+   ]
+  },
+  "tests/e2e/harness/test_guards_publish_worktree.py": {
+   "noqa: # inline suppressions for ANN001": [
+    2
+   ]
+  },
+  "tests/e2e/harness/test_harness_bans.py": {
+   "noqa: # inline suppressions for TID251": [
+    2
+   ]
+  },
+  "tests/e2e/harness/test_harness_seams.py": {
+   "noqa: # inline suppressions for N802": [
+    1
+   ]
+  },
+  "tests/e2e/harness/test_ingest.py": {
+   "noqa: # inline suppressions for ARG001": [
+    1
+   ]
+  },
+  "tests/e2e/harness/test_ledger_balance.py": {
+   "noqa: # inline suppressions for ARG001": [
+    1
+   ]
+  },
+  "tests/e2e/harness/test_multi_exchange.py": {
+   "noqa: # inline suppressions for ARG001": [
+    1
+   ]
+  },
+  "tests/e2e/harness/test_offer_redemption.py": {
+   "noqa: # inline suppressions for ARG001": [
+    2
+   ]
+  },
+  "tests/e2e/harness/test_runtime_seat_setup.py": {
+   "noqa: # inline suppressions for ARG001": [
+    1
+   ]
+  },
+  "tests/e2e/harness/test_sdk_client_roundtrip.py": {
+   "noqa: # inline suppressions for ARG001": [
+    4
+   ]
+  },
+  "tests/e2e/register_staging_agent.py": {
+   "noqa: # inline suppressions for E402": [
+    5
+   ]
+  },
+  "tests/e2e/smoke_staging.py": {
+   "noqa: # inline suppressions for E402": [
+    9
+   ]
+  },
+  "tools/gates/gates/tree.py": {
+   "jscpd-ignore: # inline suppressions": [
+    1
+   ],
+   "no-type-check: # inline suppressions": [
+    1
+   ]
+  }
+ },
+ "ruff": {
+  "deploy/terraform/scripts/tests/zitadel-bootstrap-reconcile-test.py": {
+   "PLR0915: Too many statements (# > #)": [
+    64
+   ]
+  },
+  "deploy/terraform/scripts/tests/zitadel-instances-test.py": {
+   "PLR0915: Too many statements (# > #)": [
+    93
+   ]
+  },
+  "deploy/terraform/scripts/tests/zitadel-tenant-mode-test.py": {
+   "PLR0915: Too many statements (# > #)": [
+    80
+   ]
+  },
+  "tests/e2e/agent-directory/server.py": {
+   "PLR0911: Too many return statements (# > #)": [
+    7
+   ]
+  },
+  "tests/e2e/harness/capture_proxy.py": {
+   "PLR0913: Too many arguments in function definition (# > #)": [
+    7
+   ]
+  },
+  "tests/e2e/harness/catalog_push.py": {
+   "PLR0913: Too many arguments in function definition (# > #)": [
+    9
+   ]
+  },
+  "tests/e2e/harness/conftest.py": {
+   "E402: Module level import not at top of file": [
+    0
+   ]
+  },
+  "tests/e2e/harness/edge_fetch.py": {
+   "PLR0913: Too many arguments in function definition (# > #)": [
+    7
+   ]
+  },
+  "tests/e2e/harness/fresh_agent.py": {
+   "PLR0913: Too many arguments in function definition (# > #)": [
+    7
+   ]
+  },
+  "tests/e2e/harness/script_lib.py": {
+   "E402: Module level import not at top of file": [
+    0
+   ]
+  },
+  "tests/e2e/harness/sdk_client.py": {
+   "PLR0913: Too many arguments in function definition (# > #)": [
+    7,
+    8,
+    9,
+    9
+   ]
+  },
+  "tests/e2e/harness/seed.py": {
+   "F401: `.e2e_catalog.CANARY_MARKER` imported but unused": [
+    0
+   ],
+   "F401: `.e2e_catalog.CATALOG_CONTRIBUTOR_ID` imported but unused": [
+    0
+   ],
+   "F401: `.e2e_catalog.CONTRIBUTOR_KEY_PATH` imported but unused": [
+    0
+   ],
+   "F401: `.e2e_catalog.DemoResource` imported but unused": [
+    0
+   ],
+   "F401: `.e2e_catalog.SEAT_OF_MUSIC` imported but unused": [
+    0
+   ],
+   "F401: `.e2e_catalog.SEAT_OF_PHILOSOPHY` imported but unused": [
+    0
+   ],
+   "F401: `.e2e_catalog.SEAT_OF_SFX` imported but unused": [
+    0
+   ]
+  },
+  "tests/e2e/harness/test_guards_e2e_images.py": {
+   "C901: `_e2e_content_problems` is too complex (# > #)": [
+    11
+   ]
+  },
+  "tests/e2e/harness/wba_checks.py": {
+   "C901: `check_signature_params` is too complex (# > #)": [
+    11
+   ]
+  },
+  "tests/e2e/harness/wba_oracle.py": {
+   "PLR0913: Too many arguments in function definition (# > #)": [
+    8,
+    15
+   ]
+  },
+  "tests/e2e/harness/wba_oracle_ts.py": {
+   "PLR0913: Too many arguments in function definition (# > #)": [
+    8,
+    12
+   ]
+  },
+  "tests/e2e/register_staging_agent.py": {
+   "E402: Module level import not at top of file": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "tests/e2e/smoke_staging.py": {
+   "E402: Module level import not at top of file": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "PLR0915: Too many statements (# > #)": [
+    65
+   ]
+  }
+ }
+}

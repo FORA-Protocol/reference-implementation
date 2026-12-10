@@ -23,7 +23,7 @@ const liveModelEnv = "FORA_BEDROCK_LIVE_MODEL"
 // sends to the model.
 func liveVocabulary(t *testing.T) []string {
 	t.Helper()
-	ix, err := tagsearch.LoadFile("../../../../deploy/fixtures/demo/music.jsonl", "https")
+	ix, err := tagsearch.LoadFile("../../../../deploy/fixtures/demo/music.jsonl")
 	if err != nil {
 		t.Fatalf("LoadFile: %v", err)
 	}

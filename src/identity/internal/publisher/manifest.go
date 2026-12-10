@@ -8,6 +8,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	wkserver "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/server"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/account"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/keystore"
 )
 
 // Registrations is the narrow slice of the developer-account store the publisher
@@ -25,6 +26,27 @@ func (s *Service) Manifest(ctx context.Context, subdomain string) ([]byte, error
 	return s.pick(ctx, subdomain, func(d *docSet) ([]byte, bool) { return d.manifest, d.manifestUnavail })
 }
 
+// Registered reports whether subdomain names a registered agent: whether its
+// account row exists. It answers ErrUnavailable when the account store is down.
+// It reads the row on every call and never the document cache. A name outside
+// the subdomain grammar is not registered, and is answered without a query.
+func (s *Service) Registered(ctx context.Context, subdomain string) (bool, error) {
+	if !keystore.ValidSubdomain(subdomain) {
+		return false, nil
+	}
+	_, err := s.registrations.BySubdomain(ctx, subdomain)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, account.ErrNotFound):
+		return false, nil
+	case errors.Is(err, account.ErrUnavailable):
+		return false, fmt.Errorf("%w: registration of %q: %w", ErrUnavailable, subdomain, err)
+	default:
+		return false, fmt.Errorf("publisher: registration of %q: %w", subdomain, err)
+	}
+}
+
 // buildManifest sets ds.manifest for a registered agent, or reports (unavailable)
 // when the account store is down, or leaves it absent.
 //
@@ -38,9 +60,13 @@ func (s *Service) Manifest(ctx context.Context, subdomain string) ([]byte, error
 // them, and an orphaned key or card has no account behind it. Reading the row costs one
 // query per cache build, not per request.
 func (s *Service) buildManifest(ctx context.Context, subdomain string, ds *docSet) (bool, error) {
-	_, err := s.registrations.BySubdomain(ctx, subdomain)
+	registered, err := s.Registered(ctx, subdomain)
 	switch {
-	case err == nil:
+	case errors.Is(err, ErrUnavailable):
+		return true, nil // account store down — the overlay route 503s, its siblings do not
+	case err != nil:
+		return false, err
+	case registered:
 		// Built through the shared library so the overlay this registry serves is
 		// assembled, protocol-validated and marshalled exactly as every other FORA
 		// participant's is, and stamps the one manifest version constant.
@@ -53,11 +79,7 @@ func (s *Service) buildManifest(ctx context.Context, subdomain string, ds *docSe
 		}
 		ds.manifest = raw
 		return false, nil
-	case errors.Is(err, account.ErrNotFound):
-		return false, nil // not a registered agent — the overlay is absent (404)
-	case errors.Is(err, account.ErrUnavailable):
-		return true, nil // account store down — the overlay route 503s, its siblings do not
 	default:
-		return false, err
+		return false, nil // not a registered agent — the overlay is absent (404)
 	}
 }

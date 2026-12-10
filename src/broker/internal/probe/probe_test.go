@@ -15,7 +15,8 @@ import (
 )
 
 // rewritingClient rewrites an https request targeting domain "X" to hit the
-// given testutil.Origin base URL, so probe can be exercised over loopback.
+// given testutil.Origin base URL, so probe can be exercised over loopback. Its
+// transport trusts the origin's certificate.
 type rewritingClient struct {
 	base string
 }
@@ -27,15 +28,23 @@ func (c *rewritingClient) Do(req *http.Request) (*http.Response, error) {
 	}
 	req.URL = u
 	req.Host = u.Host
-	return http.DefaultTransport.RoundTrip(req)
+	return originTransport.RoundTrip(req)
 }
 
+// originTransport trusts every testutil.Origin's certificate. It is built once
+// and shared, since each client the rewriter could build would be the same.
+var originTransport = testutil.Client().Transport
+
 func TestProbe_PresentManifest(t *testing.T) {
-	origin := testutil.NewOrigin([]byte(`{"ver":"1.0","role":"ROLE_PUBLISHER","domain":"acme.example","exchanges":[{"domain":"mp.example","endpoint":"https://mp.example/fora","relationship":"PROVIDER_RELATIONSHIP_DIRECT"}],"supported_profiles":["fora-news-v1"]}`))
+	origin := testutil.NewOrigin(
+		[]byte(
+			`{"ver":"1.0","role":"ROLE_PUBLISHER","domain":"acme.example","exchanges":[{"domain":"mp.example","endpoint":"https://mp.example/fora","relationship":"PROVIDER_RELATIONSHIP_DIRECT"}],"supported_profiles":["fora-news-v1"]}`,
+		),
+	)
 	defer origin.Close()
 
 	p := probe.New(&rewritingClient{base: origin.URL}, sharedtest.DiscardLogger(),
-		probe.Options{Scheme: "http", TTL: time.Minute})
+		probe.Options{TTL: time.Minute})
 
 	res, err := p.Probe(context.Background(), "acme.example")
 	if err != nil {
@@ -58,7 +67,7 @@ func TestProbe_404ReturnsErrManifestMissing(t *testing.T) {
 	defer origin.Close()
 
 	p := probe.New(&rewritingClient{base: origin.URL}, sharedtest.DiscardLogger(),
-		probe.Options{Scheme: "http", TTL: time.Minute})
+		probe.Options{TTL: time.Minute})
 
 	_, err := p.Probe(context.Background(), "unlicensed.example")
 	if !errors.Is(err, probe.ErrManifestMissing) {
@@ -71,7 +80,7 @@ func TestProbe_MalformedReturnsErrProbeFailed(t *testing.T) {
 	defer origin.Close()
 
 	p := probe.New(&rewritingClient{base: origin.URL}, sharedtest.DiscardLogger(),
-		probe.Options{Scheme: "http", TTL: time.Minute})
+		probe.Options{TTL: time.Minute})
 
 	_, err := p.Probe(context.Background(), "bad.example")
 	if !errors.Is(err, probe.ErrProbeFailed) {
@@ -87,7 +96,7 @@ func TestProbe_UsesMemCache(t *testing.T) {
 	defer origin.Close()
 
 	p := probe.New(&rewritingClient{base: origin.URL}, sharedtest.DiscardLogger(),
-		probe.Options{Scheme: "http", TTL: time.Minute})
+		probe.Options{TTL: time.Minute})
 
 	for range 3 {
 		if _, err := p.Probe(context.Background(), "cache.example"); err != nil {
@@ -127,7 +136,7 @@ func TestProbe_RefusedVersionReturnsErrManifestVersionRefused(t *testing.T) {
 			defer origin.Close()
 
 			p := probe.New(&rewritingClient{base: origin.URL}, sharedtest.DiscardLogger(),
-				probe.Options{Scheme: "http", TTL: time.Minute})
+				probe.Options{TTL: time.Minute})
 
 			_, err := p.Probe(context.Background(), "future.example")
 			if !errors.Is(err, probe.ErrManifestVersionRefused) {
@@ -165,7 +174,7 @@ func TestProbe_BrokenDocumentReturnsErrManifestUnusable(t *testing.T) {
 			defer origin.Close()
 
 			p := probe.New(&rewritingClient{base: origin.URL}, sharedtest.DiscardLogger(),
-				probe.Options{Scheme: "http", TTL: time.Minute})
+				probe.Options{TTL: time.Minute})
 
 			_, err := p.Probe(context.Background(), "acme.example")
 			if !errors.Is(err, probe.ErrManifestUnusable) {
@@ -197,7 +206,7 @@ func TestProbe_UnparsableBodyStaysAnOutage(t *testing.T) {
 	defer origin.Close()
 
 	p := probe.New(&rewritingClient{base: origin.URL}, sharedtest.DiscardLogger(),
-		probe.Options{Scheme: "http", TTL: time.Minute})
+		probe.Options{TTL: time.Minute})
 
 	_, err := p.Probe(context.Background(), "acme.example")
 	if !errors.Is(err, probe.ErrProbeFailed) {

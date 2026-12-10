@@ -30,7 +30,6 @@ Three things come from here:
 from __future__ import annotations
 
 import base64
-import os
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -55,6 +54,7 @@ from wire.models import (
 )
 
 from .exchanges import seat_tenant_id
+from .in_network import in_network
 from .malformed import Request, SeamHTTP
 from .protocol_documents import parse_document
 from .sdk_client import BeforeSign, sdk_admin_client
@@ -77,7 +77,7 @@ def admin_plane_reachable() -> bool:
     The admin listener publishes no host port, and its allowlist admits only the
     runner's address, so from anywhere else every call would be refused.
     """
-    return os.environ.get("FORA_E2E_IN_NETWORK") == "1"
+    return in_network()
 
 
 def require_admin_plane() -> None:
@@ -91,10 +91,10 @@ def admin_url(exchange_domain: str) -> str:
 
     In-network an Exchange's identity is its service host and public port, and
     the admin listener is that service on :data:`ADMIN_PORT`, reached by its
-    ``-admin`` network alias. The service's own name resolves to the capture
-    proxy in the runner (x-through-capture-proxy in docker-compose.e2e.yml), and
-    a request the proxy forwards arrives from the proxy's address, which the
-    listener's allowlist does not admit; the alias is in no hosts file, so the
+    ``-admin`` network alias. The service's own name resolves to the TLS front
+    in the runner (x-through-capture-proxy in docker-compose.e2e.yml), and a
+    request forwarded through it arrives from the capture proxy's address, which
+    the listener's allowlist does not admit; the alias is in no hosts file, so the
     runner's admin calls arrive from the runner's own address.
     """
     host = exchange_domain.rsplit(":", 1)[0]

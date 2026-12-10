@@ -5,13 +5,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
-	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/cdn"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/configuredfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/sitedomain"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/edge/edgerelease"
 )
@@ -296,7 +296,7 @@ func zipOf(files []packageEntry) ([]byte, error) {
 // reaches it -- their CDN chooses between the two names, and a CDN we ship no
 // package for never gets here.
 func (p *EdgePackages) read(name string) ([]byte, error) {
-	body, err := fs.ReadFile(os.DirFS(p.dir), name)
+	body, err := configuredfile.Read(filepath.Join(p.dir, name))
 	if err != nil {
 		return nil, fmt.Errorf("setup: read the %s package: %w", name, err)
 	}

@@ -148,11 +148,11 @@ func (f *consoleFixture) signedIn(t *testing.T) bool {
 	return a.status == http.StatusOK
 }
 
-// noRedirect is this browser's cookies on a client that stops at the first
-// answer.
+// noRedirect is this browser's cookies and connections on a client that stops
+// at the first answer.
 func (f *consoleFixture) noRedirect() *http.Client {
 	return &http.Client{
-		Jar: f.client.Jar,
+		Jar: f.client.Jar, Transport: f.client.Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

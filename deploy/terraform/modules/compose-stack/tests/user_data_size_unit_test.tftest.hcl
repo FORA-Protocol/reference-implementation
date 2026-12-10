@@ -1,20 +1,19 @@
 # The EC2 user-data budget, moved out of render_unit_test.tftest.hcl because
-# that file is over the repository's test-file length cap.
+# that file is long.
 #
 # EC2 caps user data at 16384 bytes. aws-vm submits it gzipped, and Terraform
 # can only measure the base64 of those bytes: base64 of n bytes is
 # 4*ceil(n/3) characters, so 16384 bytes is 21848 characters. Comparing with
 # `<` keeps the check on the safe side of the rounding.
 #
-# The module renders the user data twice. user_data keeps every comment, and a
-# stack with few optional blocks ships it as it is: the staging-shaped run
-# measures that. With every optional block on, the commented document is over
-# the limit, so a stack that turns many of them on ships
-# user_data_without_comments instead: the fully-loaded runs measure that one.
-# The staging stack switches to it while the Elasticsearch catalog search is
-# on, and the staging-shaped run with that search shows why.
-# If the comment-free document ever trips too, the fix is not to trim the
-# templates: it is to stop inlining the bundle and fetch it at boot, which is a
+# The module renders the user data twice. user_data keeps every comment: it is
+# the annotated copy the other test files read. user_data_without_comments
+# drops the full-line comments. The fits-the-limit assertions measure
+# user_data_without_comments, and their failure messages print the measured
+# size.
+#
+# If the comment-free document ever trips, the fix is not to trim the
+# templates: it is to stop inlining the bundle and fetch it at boot. That is a
 # design change worth making deliberately.
 #
 # Same properties as its siblings: `command = apply` is needed because the
@@ -89,6 +88,11 @@ run "fully_loaded_user_data_fits_the_ec2_limit" {
   variables {
     exa_api_key = "00000000-0000-0000-0000-000000000000"
 
+    # A second publisher site's origin, its document at the real size.
+    extra_origin_sites = {
+      "origin.demo-music.staging.example" = "{\"catalog_contributors\":[{\"domain\":\"catalog-contributor.staging.example\",\"relationship\":\"operator\"}],\"domain\":\"demo-music.staging.example\",\"exchanges\":[{\"domain\":\"exchange.staging.example\",\"endpoint\":\"https://exchange.staging.example\",\"ext\":{\"resource_owner_id\":\"pub_7d2e9a41-8b3c-4f6a-b1d5-6c0e3f8a2b94\"},\"relationship\":\"PROVIDER_RELATIONSHIP_DIRECT\"}],\"role\":\"ROLE_PUBLISHER\",\"supported_profiles\":[\"fora-news-v1\",\"fora-comp-v1\",\"fora-music-v1\"],\"ver\":\"1.0\"}"
+    }
+
     smtp_host      = "smtp.staging.example:587"
     smtp_user      = "smtp-user-placeholder"
     smtp_password  = "BEXAMPLEsmtppasswordEXAMPLEsmtppasswordEXAM"
@@ -111,6 +115,7 @@ run "fully_loaded_user_data_fits_the_ec2_limit" {
     query_discovery = {
       catalog_feed          = "{\"domain\":\"music.example\",\"path\":\"/a.mp3\",\"terms\":[]}\n"
       model                 = "example-model-v1"
+      result_limit          = 20
       aws_region            = "us-east-1"
       aws_access_key_id     = "access-key-placeholder"
       aws_secret_access_key = "test-secret-access-key"
@@ -142,13 +147,7 @@ run "fully_loaded_user_data_fits_the_ec2_limit" {
 
   assert {
     condition     = length(base64gzip(output.user_data_without_comments)) < 21848
-    error_message = "The comment-free cloud-init with every optional block on exceeds EC2's 16 KB user-data limit — the instance would fail to launch."
-  }
-
-  # Documents why such a stack ships the comment-free document.
-  assert {
-    condition     = length(base64gzip(output.user_data)) >= 21848
-    error_message = "With every optional block on, the commented cloud-init is expected to exceed the limit, which is why a stack that turns them on ships user_data_without_comments. If it fits again, that reason has changed."
+    error_message = "The comment-free cloud-init with every optional block on measures ${nonsensitive(length(base64gzip(output.user_data_without_comments)))} of the 21848 base64 characters EC2's 16 KB user-data limit allows — the instance would fail to launch."
   }
 
   # Documents why aws-vm gzips rather than submitting the text: uncompressed,
@@ -166,6 +165,11 @@ run "fully_loaded_with_elasticsearch_fits_the_ec2_limit" {
 
   variables {
     exa_api_key = "00000000-0000-0000-0000-000000000000"
+
+    # A second publisher site's origin, its document at the real size.
+    extra_origin_sites = {
+      "origin.demo-music.staging.example" = "{\"catalog_contributors\":[{\"domain\":\"catalog-contributor.staging.example\",\"relationship\":\"operator\"}],\"domain\":\"demo-music.staging.example\",\"exchanges\":[{\"domain\":\"exchange.staging.example\",\"endpoint\":\"https://exchange.staging.example\",\"ext\":{\"resource_owner_id\":\"pub_7d2e9a41-8b3c-4f6a-b1d5-6c0e3f8a2b94\"},\"relationship\":\"PROVIDER_RELATIONSHIP_DIRECT\"}],\"role\":\"ROLE_PUBLISHER\",\"supported_profiles\":[\"fora-news-v1\",\"fora-comp-v1\",\"fora-music-v1\"],\"ver\":\"1.0\"}"
+    }
 
     smtp_host      = "smtp.staging.example:587"
     smtp_user      = "smtp-user-placeholder"
@@ -231,7 +235,7 @@ run "fully_loaded_with_elasticsearch_fits_the_ec2_limit" {
 
   assert {
     condition     = length(base64gzip(output.user_data_without_comments)) < 21848
-    error_message = "The comment-free cloud-init with every optional block on, Elasticsearch included, exceeds EC2's 16 KB user-data limit — the instance would fail to launch."
+    error_message = "The comment-free cloud-init with every optional block on, Elasticsearch included, measures ${nonsensitive(length(base64gzip(output.user_data_without_comments)))} of the 21848 base64 characters EC2's 16 KB user-data limit allows — the instance would fail to launch."
   }
 }
 
@@ -240,19 +244,17 @@ run "staging_shaped_user_data_fits_the_ec2_limit" {
 
   # The optional blocks the staging stack turns on, all set above: the demo
   # publisher origin, the registry login, the RSA key, the two key directories
-  # and the importer. Staging ships user_data with its comments while the
-  # Elasticsearch catalog search is off.
+  # and the importer.
 
   assert {
-    condition     = length(base64gzip(output.user_data)) < 21848
-    error_message = "The staging-shaped cloud-init, comments included, exceeds EC2's 16 KB user-data limit — the instance would fail to launch."
+    condition     = length(base64gzip(output.user_data_without_comments)) < 21848
+    error_message = "The staging-shaped comment-free cloud-init measures ${nonsensitive(length(base64gzip(output.user_data_without_comments)))} of the 21848 base64 characters EC2's 16 KB user-data limit allows — the instance would fail to launch."
   }
 }
 
 # The staging-shaped document with the Elasticsearch catalog search on and the
-# repository's example filter schema. Its comments take it over the limit,
-# which is why staging-aws ships the comment-free copy while the search is on.
-run "staging_shaped_with_elasticsearch_ships_without_comments" {
+# repository's example filter schema.
+run "staging_shaped_with_elasticsearch_fits_the_ec2_limit" {
   command = apply
 
   variables {
@@ -268,12 +270,7 @@ run "staging_shaped_with_elasticsearch_ships_without_comments" {
   }
 
   assert {
-    condition     = length(base64gzip(output.user_data)) >= 21848
-    error_message = "With the Elasticsearch search on and a filter schema, the staging-shaped commented cloud-init is expected to exceed the limit, which is why staging-aws then ships user_data_without_comments. If it fits again, that reason has changed."
-  }
-
-  assert {
     condition     = length(base64gzip(output.user_data_without_comments)) < 21848
-    error_message = "The staging-shaped comment-free cloud-init with the Elasticsearch search on exceeds EC2's 16 KB user-data limit — the instance would fail to launch."
+    error_message = "The staging-shaped comment-free cloud-init with the Elasticsearch search on measures ${nonsensitive(length(base64gzip(output.user_data_without_comments)))} of the 21848 base64 characters EC2's 16 KB user-data limit allows — the instance would fail to launch."
   }
 }

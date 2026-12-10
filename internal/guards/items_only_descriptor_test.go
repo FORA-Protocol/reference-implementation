@@ -70,7 +70,11 @@ func TestTransactionRequestHasNoSingleOfferFields(t *testing.T) {
 	fields := (&forav1.TransactionRequest{}).ProtoReflect().Descriptor().Fields()
 	for _, name := range removedTransactionRequestFields {
 		if fd := fields.ByName(name); fd != nil {
-			t.Errorf("TransactionRequest must NOT declare field %q (single-offer mode was removed by the items-only collapse), but it is still present (number %d)", name, fd.Number())
+			t.Errorf(
+				"TransactionRequest must NOT declare field %q (single-offer mode was removed by the items-only collapse), but it is still present (number %d)",
+				name,
+				fd.Number(),
+			)
 		}
 	}
 }
@@ -81,7 +85,11 @@ func TestTransactionResponseHasNoSingleModeResultFields(t *testing.T) {
 	fields := (&forav1.TransactionResponse{}).ProtoReflect().Descriptor().Fields()
 	for _, name := range removedTransactionResponseFields {
 		if fd := fields.ByName(name); fd != nil {
-			t.Errorf("TransactionResponse must NOT declare top-level field %q (single-mode result fields were removed by the items-only collapse; per-result data lives in TransactionResultItem), but it is still present (number %d)", name, fd.Number())
+			t.Errorf(
+				"TransactionResponse must NOT declare top-level field %q (single-mode result fields were removed by the items-only collapse; per-result data lives in TransactionResultItem), but it is still present (number %d)",
+				name,
+				fd.Number(),
+			)
 		}
 	}
 }

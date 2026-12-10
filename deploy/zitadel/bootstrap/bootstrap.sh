@@ -16,6 +16,9 @@
 # the instance back to what this script describes and changes nothing that
 # already matches (see Idempotency).
 #
+# A third role, tenant, adds one seat's console client to the publishers'
+# instance, after the publishers side is provisioned (see Tenant mode).
+#
 # Provisions, in order:
 #   1. project `fora`
 #   2. an org login policy: MFA off, password reset shown, self-registration on,
@@ -44,15 +47,28 @@
 # https; a laptop and the e2e stack use plain http. A client whose addresses
 # are all https gets it off.
 #
-# internal/testutil/zitadelbootstrap.go is a SECOND implementation of this, for
-# the `zitadel` test tier. A change here does not reach it. That tier provisions
-# a fresh container once, so it only ever creates: it never updates an existing
-# app, knows no roles, has no console app, no Google federation and only the
-# alice user, and its one app registers loopback http addresses with
-# Development mode on. Its app name and login policy differ too.
+# Tenant mode (ZITADEL_INSTANCE_ROLE=tenant): the console client of one
+# further seat, whose console answers at its own hostname. With the publishers'
+# instance token, it checks the token opens the publishers' instance, finds
+# project fora (it does not create it) and creates or updates the client
+# fora-console-<TENANT_ID>, with exactly one redirect address
+# TENANT_CONSOLE_ORIGIN/auth/callback and one post-logout address
+# TENANT_CONSOLE_ORIGIN/signed-out, by the same rules as the other clients.
+# Then it writes CONSOLE_OUT_DIR/<TENANT_ID>.json, the credentials file the
+# console reads: {"console_origin","client_id","client_secret"}, owned by
+# root with the console's group (65532), mode 0640. The file is written beside
+# its final name and renamed over it, so a reader never sees half of it, and it
+# is written only when its content changes. The secret stored in that file is
+# kept while the token endpoint accepts it; a new one is minted only when the
+# file is missing, names another client, its secret is refused, or
+# ROTATE_CLIENT_SECRET=1. The mode runs no other step (no login policy, look,
+# users or Google) and touches no other client. The publishers role never
+# touches a client named fora-console-<id>: it finds its own by exact name.
+# A run stopped after the client was created and before the file was written
+# is completed by the next run, which mints the client a new secret.
 #
 # Inputs (env), besides lib.sh's ZITADEL_BASE_URL and WAIT_SECONDS:
-#   ZITADEL_INSTANCE_ROLE  developers or publishers (required)
+#   ZITADEL_INSTANCE_ROLE  developers, publishers or tenant (required)
 #   ZITADEL_INSTANCE_HOST  Host header — Zitadel routes instances by it: the
 #                          developer instance's ExternalDomain, or the publisher
 #                          instance's address (default localhost)
@@ -86,7 +102,12 @@
 #                          created (required for provisioning)
 #   ZITADEL_ADMIN_PASSWORD_FILE  A file holding it instead; the variable wins
 #                          when both are set, as ZITADEL_PAT does over its file
-#   both:
+#   tenant (with the publishers' ZITADEL_INSTANCE_HOST and token):
+#   TENANT_ID              The seat's tenant id: names the client and the file
+#                          (letters, digits, '.', '_' and '-'; no leading '.')
+#   TENANT_CONSOLE_ORIGIN  The seat's console origin, scheme://host[:port]
+#   CONSOLE_OUT_DIR        The directory of credentials files; it must exist
+#   developers and publishers:
 #   ALICE_PASSWORD         Password of the local users (default Alice12345!)
 #   IMPORT_DEMO_USERS      0 skips the local users; anything else (default 1)
 #                          imports them
@@ -97,10 +118,12 @@
 #                                 touching neither Zitadel nor the token.
 #                                 This is what `make zitadel-creds` runs —
 #                                 the wire format lives here only.
+#                                 Not for the tenant role, which prints none.
 #
 # Outputs:
 #   developers: $OUT_DIR/identity_client_id, $OUT_DIR/identity_client_secret
 #   publishers: $CONSOLE_OUT_DIR/console_client_id, $CONSOLE_OUT_DIR/console_client_secret
+#   tenant:     $CONSOLE_OUT_DIR/$TENANT_ID.json
 #   `export ...` lines on STDOUT (all logging goes to stderr, so `eval` is safe)
 #
 # Idempotency: a re-run against a provisioned instance changes nothing that
@@ -117,13 +140,21 @@
 # It is NOT safe against a partially completed run; wipe the volumes and start
 # over.
 #
+# Every request gives up after 30 seconds (lib.sh), so a Zitadel that accepts
+# the connection and never answers fails the run instead of holding it.
+#
 # Exit codes: 0 ok, 1 provisioning failure, 2 bad input / unreachable Zitadel /
-# the token opens the other side's instance.
+# no answer within the request deadline / the token opens the other side's
+# instance.
 set -eu
 
 # The plumbing every script in this directory shares: logging, the API calls,
 # reading the token and waiting for Zitadel.
 . "$(dirname "$0")/lib.sh"
+# write_service_key: every credentials file this writes is a service key,
+# root:65532 mode 0640, written through the repository's one key writer
+# (scripts/lib/private-key.sh, which every stack mounts at /scripts/lib).
+. "$(dirname "$0")/../../../scripts/lib/private-key.sh"
 
 ROLE="${ZITADEL_INSTANCE_ROLE:-}"
 HOST_HDR="${HOST_HDR:-localhost}"
@@ -163,13 +194,39 @@ esac
 case "$ROLE" in
     developers) CREDS_DIR="$OUT_DIR"; CREDS=identity; EXPORT_PREFIX=IDENTITY ;;
     publishers) CREDS_DIR="$CONSOLE_OUT_DIR"; CREDS=console; EXPORT_PREFIX=CONSOLE ;;
+    tenant) ;;
     *)
-        log "ZITADEL_INSTANCE_ROLE must be developers or publishers, not '${ROLE}'"
+        log "ZITADEL_INSTANCE_ROLE must be developers, publishers or tenant, not '${ROLE}'"
         exit 2
         ;;
 esac
-ID_FILE="$CREDS_DIR/${CREDS}_client_id"
-SECRET_FILE="$CREDS_DIR/${CREDS}_client_secret"
+if [ "$ROLE" = tenant ]; then
+    [ "$MODE" = provision ] || { log "the tenant role prints no exports"; exit 2; }
+    TENANT_ID="${TENANT_ID:-}"
+    TENANT_ORIGIN="${TENANT_CONSOLE_ORIGIN:-}"
+    # The id names a file the console reads and goes into a JSON body
+    # verbatim; the console skips a file whose name starts with a dot.
+    case "$TENANT_ID" in
+        "" | .* | *[!A-Za-z0-9._-]*) log "TENANT_ID must be letters, digits, '.', '_' and '-', not '$TENANT_ID'"; exit 2 ;;
+    esac
+    case "$TENANT_ORIGIN" in
+        http://?* | https://?*) ;;
+        *) log "TENANT_CONSOLE_ORIGIN must be an http or https origin, not '$TENANT_ORIGIN'"; exit 2 ;;
+    esac
+    case "${TENANT_ORIGIN#*://}" in
+        */* | *[\"\\[:space:]]*) log "TENANT_CONSOLE_ORIGIN must be scheme://host[:port] only, not '$TENANT_ORIGIN'"; exit 2 ;;
+    esac
+    TENANT_APP_NAME="fora-console-$TENANT_ID"
+    TENANT_FILE="$CONSOLE_OUT_DIR/$TENANT_ID.json"
+    # secret_for reads the stored id and secret from two files: here, the
+    # fields of the stored credentials file, copied into this run's own
+    # directory.
+    ID_FILE="$WORK_DIR/stored_client_id"
+    SECRET_FILE="$WORK_DIR/stored_client_secret"
+else
+    ID_FILE="$CREDS_DIR/${CREDS}_client_id"
+    SECRET_FILE="$CREDS_DIR/${CREDS}_client_secret"
+fi
 
 # The admin's password, publishers only: checked before any request, so a run
 # missing it stops before it changes anything. It goes into a JSON body
@@ -203,9 +260,9 @@ check_instance() {
     read_instance
     ok || die "reading the instance at $HOST_HDR failed ($STATUS): $(body_head)"
     case "$ROLE" in
-        publishers)
+        publishers | tenant)
             [ "$INSTANCE_SEEN" = "$PUBLISHER_INSTANCE_NAME" ] || {
-                log "the publishers role needs the instance '$PUBLISHER_INSTANCE_NAME', but $HOST_HDR is '${INSTANCE_SEEN}'"
+                log "the $ROLE role needs the instance '$PUBLISHER_INSTANCE_NAME', but $HOST_HDR is '${INSTANCE_SEEN}'"
                 exit 2
             } ;;
         developers)
@@ -464,6 +521,59 @@ provision_console_app() {
     log "app $CONSOLE_APP_NAME client_id=$CLIENT_ID redirect=$CONSOLE_ISSUER_URL/auth/callback"
 }
 
+# ── tenant mode ─────────────────────────────────────────────────────────────
+
+# find_project — project fora, which the publishers role made. The tenant mode
+# does not create it: a missing project means the publishers side was never
+# provisioned here.
+find_project() {
+    api POST /projects/_search \
+        '{"queries":[{"nameQuery":{"name":"fora","method":"TEXT_QUERY_METHOD_EQUALS"}}]}'
+    ok || die "searching for project fora failed ($STATUS): $(body_head)"
+    PROJECT_ID="$(field id)"
+    [ -n "$PROJECT_ID" ] || die "no project fora in the publishers' instance: provision the publishers side first"
+    log "project fora id=$PROJECT_ID"
+}
+
+# tenant_body — the credentials file's content, without a trailing newline.
+tenant_body() {
+    printf '{"console_origin":"%s","client_id":"%s","client_secret":"%s"}' \
+        "$TENANT_ORIGIN" "$CLIENT_ID" "$CLIENT_SECRET"
+}
+
+# provision_tenant_app — the seat's client, with the stored secret taken from
+# the seat's credentials file when there is one.
+provision_tenant_app() {
+    if [ -s "$TENANT_FILE" ]; then
+        string_of client_id <"$TENANT_FILE" >"$ID_FILE"
+        string_of client_secret <"$TENANT_FILE" >"$SECRET_FILE"
+    fi
+    provision_app "$TENANT_APP_NAME" "$TENANT_ORIGIN/auth/callback" "$TENANT_ORIGIN/signed-out"
+    CLIENT_ID="$APP_CLIENT_ID"
+    CLIENT_SECRET="$APP_CLIENT_SECRET"
+    log "app $TENANT_APP_NAME client_id=$CLIENT_ID redirect=$TENANT_ORIGIN/auth/callback"
+}
+
+# service_file_current FILE CONTENT — whether FILE holds CONTENT (a trailing
+# newline aside) and already has the service key's owner and mode
+# (service_key_current, root:65532 0640), which every credentials file here
+# ends with: the service reads it through the group.
+service_file_current() {
+    service_key_current "$1" && [ "$(cat "$1")" = "$2" ]
+}
+
+# write_tenant_creds — the seat's credentials file, whole, through
+# write_service_key.
+write_tenant_creds() {
+    if service_file_current "$TENANT_FILE" "$(tenant_body)"; then
+        log "$TENANT_FILE unchanged"
+        return
+    fi
+    tenant_body | write_service_key "$TENANT_FILE" cat ||
+        die "writing $TENANT_FILE failed; the client $TENANT_APP_NAME exists, and a re-run writes the file"
+    log "wrote $TENANT_FILE"
+}
+
 # remove_console_app — developers only. Before publishers had an instance of
 # their own, the console's client lived in this one; it must not stay, or an
 # account here could still sign in to the console. Its files in OUT_DIR, where
@@ -612,17 +722,20 @@ configure_google() {
 
 # ── 7. hand the client to its service ───────────────────────────────────────
 
-# write_creds — the side's two files, written only when they would change, so
-# a run that kept the secret leaves them as they were.
+# write_creds — the side's two files, root:65532 mode 0640, through
+# write_service_key. A file that already holds its value with that owner and
+# mode is left as it is, so a run that kept the secret writes nothing; one with
+# the right value and another owner or mode (an earlier run's 0644) is rewritten.
 write_creds() {
-    if [ "$(cat "$ID_FILE" 2>/dev/null || true)" = "$CLIENT_ID" ] &&
-        [ "$(cat "$SECRET_FILE" 2>/dev/null || true)" = "$CLIENT_SECRET" ]; then
+    if service_file_current "$ID_FILE" "$CLIENT_ID" &&
+        service_file_current "$SECRET_FILE" "$CLIENT_SECRET"; then
         log "$ID_FILE and $SECRET_FILE unchanged"
         return
     fi
     mkdir -p "$CREDS_DIR"
-    printf '%s\n' "$CLIENT_ID" >"$ID_FILE"
-    printf '%s\n' "$CLIENT_SECRET" >"$SECRET_FILE"
+    printf '%s\n' "$CLIENT_ID" | write_service_key "$ID_FILE" cat || die "writing $ID_FILE failed; a re-run writes it"
+    printf '%s\n' "$CLIENT_SECRET" | write_service_key "$SECRET_FILE" cat ||
+        die "writing $SECRET_FILE failed; a re-run writes it"
     log "wrote $ID_FILE and $SECRET_FILE"
 }
 
@@ -655,6 +768,13 @@ fi
 read_pat
 wait_ready
 check_instance
+if [ "$ROLE" = tenant ]; then
+    find_project
+    provision_tenant_app
+    write_tenant_creds
+    log "done"
+    exit 0
+fi
 create_project
 set_login_policy
 apply_branding

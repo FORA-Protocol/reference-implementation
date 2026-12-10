@@ -2,64 +2,53 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fora-protocol.org/schemas/music/v1/music-v1.schema.json",
   "title": "fora-music-v1 — the music.<field> keys of Offer.ext",
-  "description": "Recording-discovery metadata for one music asset, carried as flat music.<field> keys in Offer.ext (and in the ext object of a catalog feed record). Every field is optional: an absent field means unknown, and an empty array means known to be empty. Other keys, including unknown music.* keys, are allowed, and consumers ignore them.",
   "type": "object",
   "additionalProperties": true,
   "properties": {
-    "music.artist": {
-      "description": "Display credit. Case is preserved. It does not identify the publisher, the rights owner or a structured contributor. Descriptive only: not a matching input.",
-      "type": "string",
-      "minLength": 1
-    },
-    "music.isrc": {
-      "description": "ISRC of the source recording, in the 12-character form without hyphens. For an excerpt or an edit it still names the source recording. Matched only by the music.isrc search filter, as an exact identifier.",
-      "type": "string",
-      "pattern": "^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"
-    },
-    "music.genre": {
-      "description": "One primary genre.",
-      "$ref": "#/$defs/Label"
-    },
-    "music.mood": {
-      "$ref": "#/$defs/Labels"
-    },
-    "music.instruments": {
-      "description": "Instruments heard in the asset. Category labels such as brass or strings are valid.",
-      "$ref": "#/$defs/Labels"
-    },
-    "music.suitable_for": {
-      "description": "Editorial suitability, for example vlog, documentary or trailer. It does not give permission to use the asset; permission comes only from the license terms.",
-      "$ref": "#/$defs/Labels"
-    },
-    "music.energy": {
-      "description": "Editorial energy level, independent of bpm.",
-      "enum": ["low", "medium", "high"]
-    },
-    "music.vocals": {
-      "description": "True when the delivered asset contains any audible human voice: sung lyrics, wordless singing, choir or spoken word. False only when it contains no human voice.",
-      "type": "boolean"
-    },
-    "music.bpm": {
-      "description": "Tempo in beats per minute. A positive integer; fractional BPM is not supported.",
-      "type": "integer",
-      "minimum": 1
-    },
-    "music.duration_seconds": {
-      "description": "Duration of the delivered asset in seconds, which for an excerpt is the excerpt's duration.",
-      "type": "number",
-      "exclusiveMinimum": 0
-    }
+    "music.artist": {"type": "string", "minLength": 1},
+    "music.title": {"type": "string", "minLength": 1},
+    "music.isrc": {"type": "string", "pattern": "^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"},
+    "music.genre": {"$ref": "#/$defs/Label"},
+    "music.subgenres": {"$ref": "#/$defs/Labels"},
+    "music.themes": {"$ref": "#/$defs/Labels"},
+    "music.mood": {"$ref": "#/$defs/Labels"},
+    "music.instruments": {"$ref": "#/$defs/Labels"},
+    "music.suitable_for": {"$ref": "#/$defs/Labels"},
+    "music.energy": {"enum": ["low", "medium", "high"]},
+    "music.vocals": {"type": "boolean"},
+    "music.bpm": {"type": "integer", "minimum": 1},
+    "music.duration_seconds": {"type": "number", "exclusiveMinimum": 0},
+    "music.version": {"$ref": "#/$defs/Label"},
+    "music.language": {"type": "string", "pattern": "^(?:(?:en-GB-oed|i-ami|i-bnn|i-default|i-enochian|i-hak|i-klingon|i-lux|i-mingo|i-navajo|i-pwn|i-tao|i-tay|i-tsu|sgn-BE-FR|sgn-BE-NL|sgn-CH-DE|art-lojban|cel-gaulish|no-bok|no-nyn|zh-guoyu|zh-hakka|zh-min|zh-min-nan|zh-xiang)|(?:(?:[A-Za-z]{2,3}(?:-[A-Za-z]{3}){0,3}|[A-Za-z]{4,8})(?:-[A-Za-z]{4})?(?:-(?:[A-Za-z]{2}|[0-9]{3}))?(?:-(?:[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*(?:-[0-9A-WY-Za-wy-z](?:-[A-Za-z0-9]{2,8})+)*(?:-[Xx](?:-[A-Za-z0-9]{1,8})+)?)|[Xx](?:-[A-Za-z0-9]{1,8})+)$"},
+    "music.parental_warning": {"enum": ["explicit", "explicit_edited", "not_explicit"]},
+    "music.contains_ai": {"type": "boolean"},
+    "music.release_title": {"type": "string", "minLength": 1},
+    "music.release_date": {"type": "string", "pattern": "^(?:[0-9]{4}(?:-(?:0[1-9]|1[0-2]))?|[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)-02-29)$"},
+    "music.label": {"type": "string", "minLength": 1},
+    "music.catalog_number": {"type": "string", "minLength": 1},
+    "music.upc": {"type": "string", "pattern": "^[0-9]{12,14}$"},
+    "music.grid": {"type": "string", "pattern": "^A1[A-Z0-9]{5}[A-Z0-9]{10}[A-Z0-9]$"},
+    "music.iswc": {"type": "string", "pattern": "^T[0-9]{10}$"},
+    "music.proprietary_ids": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9.-]+:.+$"}},
+    "music.p_line": {"type": "string", "minLength": 1},
+    "music.c_line": {"type": "string", "minLength": 1},
+    "music.contributors": {"type": "array", "items": {"$ref": "#/$defs/Contributor"}},
+    "music.artwork_url": {"type": "string", "format": "uri"}
   },
   "$defs": {
     "Label": {
-      "description": "A canonical label: non-empty, with no leading or trailing whitespace (Unicode White_Space) and no upper-case or title-case letter (Unicode Lu, Lt). Consumers do no stemming and no singular/plural matching.",
       "type": "string",
       "pattern": "^[^\t-\r\u0085\\p{Z}\\p{Lu}\\p{Lt}](?:[^\\p{Lu}\\p{Lt}]*[^\t-\r\u0085\\p{Z}\\p{Lu}\\p{Lt}])?$"
     },
-    "Labels": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Label"
+    "Labels": { "type": "array", "items": { "$ref": "#/$defs/Label" } },
+    "Contributor": {
+      "type": "object",
+      "required": ["name", "role"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "role": {"$ref": "#/$defs/Label"},
+        "instrument": {"$ref": "#/$defs/Label"},
+        "isni": {"type": "string", "pattern": "^[0-9]{15}[0-9X]$"}
       }
     }
   }

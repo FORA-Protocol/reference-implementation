@@ -96,7 +96,13 @@ func TestWBAHandler_ResponseSignatureCoversTheRequestAuthority(t *testing.T) {
 		if err != nil || !verified[tp] {
 			t.Fatalf("response for %s did not verify under its own authority: %v %v", host, verified, err)
 		}
-		other, err := helpers.VerifyDirectoryResponse("elsewhere.example", resp.Header, body, []ed25519.PublicKey{pub}, time.Now())
+		other, err := helpers.VerifyDirectoryResponse(
+			"elsewhere.example",
+			resp.Header,
+			body,
+			[]ed25519.PublicKey{pub},
+			time.Now(),
+		)
 		if err == nil && other[tp] {
 			t.Fatalf("response for %s verified under another authority", host)
 		}

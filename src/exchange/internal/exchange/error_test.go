@@ -27,6 +27,8 @@ func TestKindConnectCodeMapping(t *testing.T) {
 		{exchange.KindIdempotent, connect.CodeAlreadyExists},
 		{exchange.KindInternal, connect.CodeInternal},
 		{exchange.KindContentUnavailable, connect.CodeNotFound},
+		{exchange.KindTenantNotActive, connect.CodeFailedPrecondition},
+		{exchange.KindTenantSuspended, connect.CodeFailedPrecondition},
 		{exchange.KindUnspecified, connect.CodeUnknown},
 	}
 	for _, c := range cases {
@@ -49,6 +51,8 @@ func TestKindLogToken(t *testing.T) {
 	}{
 		{exchange.KindContentUnavailable, "content_unavailable"},
 		{exchange.KindNotFound, "not_found"},
+		{exchange.KindTenantNotActive, "tenant_not_active"},
+		{exchange.KindTenantSuspended, "tenant_suspended"},
 		{exchange.KindUnspecified, "unspecified"},
 	}
 	for _, c := range cases {

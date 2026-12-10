@@ -45,8 +45,9 @@ from wire.models import (
 from .fresh_agent import FreshAgent
 from .model_edits import require_declared
 
-#: The intended use every demo term permits. Sent as the FUNCTION axis of
-#: ``acceptable_restrictions``, which is how a DiscoveryRequest states a use.
+#: The use every demo term permits. A DiscoveryRequest states it as the FUNCTION
+#: axis of ``acceptable_restrictions``, and a usage report names it as the
+#: function the content was used for.
 AI_INPUT = "ai-input"
 
 M = TypeVar("M", bound=BaseModel)

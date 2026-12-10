@@ -102,7 +102,7 @@ type Site struct {
 // preview of what a publisher's content looks like, not a crawl of their site.
 func (f *Fetcher) Read(ctx context.Context, domain, articleURL string) (Site, error) {
 	var site Site
-	target := articleURL
+	target := httpsForm(articleURL)
 	site.Page.Source = SourceArticleURL
 	if target == "" {
 		target, site = f.discover(ctx, domain)
@@ -173,7 +173,7 @@ func (f *Fetcher) readPage(ctx context.Context, target, source string) (Result, 
 // own domain.
 func (f *Fetcher) discover(ctx context.Context, domain string) (string, Site) {
 	site := Site{Page: Page{Source: SourceSitemap}}
-	base := f.limits.scheme() + "://" + domain
+	base := f.SiteURL(domain, "")
 
 	if loc, ok := f.firstFromSitemap(ctx, base+"/sitemap.xml", domain, &site); ok {
 		site.SitemapURL = base + "/sitemap.xml"
@@ -343,33 +343,30 @@ func (f *Fetcher) readable(address, domain, what string) (string, string, bool) 
 	if !SameSite(parsed.Host, domain) {
 		return "", offSiteWarning(what, address), false
 	}
-	return f.secureForm(parsed), "", true
+	return httpsForm(address), "", true
 }
 
-// secureForm returns the address to fetch, over the scheme this deployment
-// reaches the site on.
+// httpsForm is the address to fetch, over https: an http address is asked for
+// over https, and only its scheme changes, so the rest of the address is fetched
+// exactly as written. It is the one place this package upgrades a scheme.
 //
-// A robots.txt written before the site moved to https still names its sitemap
-// as http, and plenty never went back to change the line: it is boilerplate the
-// site's own server answers with a redirect to https. The guarded client dials
-// https only, so taking that line at its word means refusing a document that is
-// plainly there. Asking the same host for the same path over https is the same
-// resource.
+// A visitor often types an http address. A robots.txt written before the site
+// moved to https still names its sitemap as http, and plenty never went back to
+// change the line: it is boilerplate the site's own server answers with a
+// redirect to https. The guarded client dials https only, so taking such an
+// address at its word means refusing a document that is plainly there. Asking
+// the same host for the same path over https is the same resource.
 //
-// The upgrade follows the configured scheme rather than being unconditional. A
-// local stack is configured for plain http and its origin really does speak it;
-// rewriting a pointer there would send the request somewhere nothing answers.
-//
-// Only http rises to https, never the reverse, and only for an address already
-// shown to belong to this site: a pointer at another host is refused above and
-// never reaches here.
-func (f *Fetcher) secureForm(parsed *url.URL) string {
-	if parsed.Scheme == "http" && f.limits.scheme() == "https" {
-		upgraded := *parsed
-		upgraded.Scheme = "https"
-		return upgraded.String()
+// Only http rises to https, never the reverse, and callers pass only an address
+// already shown to belong to this site: a pointer at another host is refused
+// before it gets here. Any other address, and one that does not parse, is
+// returned as given, and the fetch refuses what it cannot read.
+func httpsForm(address string) string {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme != "http" {
+		return address
 	}
-	return parsed.String()
+	return siteScheme + address[len("http"):]
 }
 
 // isHTML reports whether a response carries a web page.
@@ -423,7 +420,10 @@ func (f *Fetcher) getWithinSite(ctx context.Context, address string, cap int64, 
 // sameSiteRedirect reports where to retry, when an origin's redirect stays
 // within one site. Same site means the same host, or the two spellings of it
 // that differ only by a leading "www." — and http or https, never another
-// scheme.
+// scheme. The retry is always over https, as httpsForm explains: a redirect to
+// http is followed to the same address over https, unless that is the address
+// that sent it: asking again would get the same redirect back. Any other loop is
+// ended by the bound on hops (maxSiteRedirects).
 func sameSiteRedirect(from, location string) (string, bool) {
 	base, err := url.Parse(from)
 	if err != nil {
@@ -443,5 +443,9 @@ func sameSiteRedirect(from, location string) (string, bool) {
 	if !SameSite(base.Host, next.Host) {
 		return "", false
 	}
-	return next.String(), true
+	retry := httpsForm(next.String())
+	if next.Scheme == "http" && retry == httpsForm(base.String()) {
+		return "", false
+	}
+	return retry, true
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/agentid"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 )
 
@@ -143,9 +144,9 @@ func TestExecute_FreeLabelRequesterIDAttributesToSignatureAgentHost(t *testing.T
 			// Tier-2 fallback (Testing Doctrine §9): no RPC reads a transaction row
 			// back. The ledger must be keyed on the signer's directory host.
 			txRec, err := repo.NewTransactionRepo(h.queries).
-				ByIdempotencyKey(h.ctx, idempotencyKey+":"+offer.GetOfferId())
+				ByTenantAndIdempotencyKey(h.ctx, h.tenantID, idempotencyKey+":"+offer.GetOfferId())
 			if err != nil {
-				t.Fatalf("TransactionRepo.ByIdempotencyKey: %v", err)
+				t.Fatalf("TransactionRepo.ByTenantAndIdempotencyKey: %v", err)
 			}
 			if txRec.AgentID != host {
 				t.Errorf("transaction_log.agent_id = %q, want %q — the ledger is keyed on the "+
@@ -226,7 +227,17 @@ func TestExecute_SchemedSignatureAgentAttributesToCanonicalHost(t *testing.T) {
 	// The load-bearing leg: report usage signing the BARE spelling. Accepted only
 	// if the transaction was attributed to the canonical host.
 	bareClient := h.selfActingExchangeClient(host, agentPriv)
-	repResp, err := bareClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-"+uuid.NewString(), item.GetTransactionId(), item.GetBillingId(), &forav1.Usage{ConsumedQuantity: 1, Function: []string{"ai_input"}})))
+	repResp, err := bareClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(
+			newUsageReport(
+				"r-"+uuid.NewString(),
+				item.GetTransactionId(),
+				item.GetBillingId(),
+				&forav1.Usage{ConsumedQuantity: 1, Function: []string{exchangetest.AIInput}},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("ReportUsage signed as %q against a transaction executed as %q: %v — "+
 			"the transaction was attributed to the raw spelling, so the agent cannot "+
@@ -246,9 +257,9 @@ func TestExecute_SchemedSignatureAgentAttributesToCanonicalHost(t *testing.T) {
 	// change that introduced this file rather than named here, because an id in a
 	// comment outlives whatever it pointed at.
 	txRec, err := repo.NewTransactionRepo(h.queries).
-		ByIdempotencyKey(h.ctx, idempotencyKey+":"+offer.GetOfferId())
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, idempotencyKey+":"+offer.GetOfferId())
 	if err != nil {
-		t.Fatalf("TransactionRepo.ByIdempotencyKey: %v", err)
+		t.Fatalf("TransactionRepo.ByTenantAndIdempotencyKey: %v", err)
 	}
 	if txRec.AgentID != host {
 		t.Errorf("transaction_log.agent_id = %q, want %q — the ledger is keyed on the "+

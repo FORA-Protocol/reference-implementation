@@ -11,9 +11,29 @@
 # RELEASE FORM -- go.mod requires a semantic version. All four manifests then
 # name one release: go.mod requires v<version>, the two PyPI distributions pin
 # ==<version> and resolve from PyPI, and both TypeScript manifests pin
-# @fora-protocol/sdk at that same version from the npm registry. The
-# cross-language check is one string compared four ways, and invariants 1 to 8
-# below are that form.
+# @fora-protocol/sdk at that same version from the npm registry. Invariants 1 to
+# 9 below are that form.
+#
+# A release may be a final or a tagged prerelease the protocol cuts before one
+# -- a beta, or a release candidate. A beta is a release in this sense: it is a
+# tag (refs/tags/v1.3.0-beta.1), npm and PyPI publish it, and every invariant
+# below holds for it unchanged. What differs is the spelling. Go and npm write
+# the version the same way, so those pins are one string; PyPI writes it under
+# PEP 440, so the Python pins are the same release in another string:
+#
+#                 final       beta             release candidate
+#   go.mod        v1.3.0      v1.3.0-beta.1    v1.3.0-rc.1
+#   npm           1.3.0       1.3.0-beta.1     1.3.0-rc.1
+#   PyPI          1.3.0       1.3.0b1          1.3.0rc1
+#
+# The cross-language check compares the Go and npm strings directly and the
+# Python pin after mapping it into that spelling. Invariant 9 holds every pin to
+# a spelling the mapping covers. The mapping is defined once, as LABELS in
+# release_spelling: the table above shows its two labels, and every pattern and
+# message in this gate that names a label is computed from LABELS.
+#
+# A tagged prerelease is a release, and has nothing to do with the pre-release
+# form below, which pins a commit rather than any release.
 #
 # PRE-RELEASE FORM -- go.mod requires a Go pseudo-version. Between protocol
 # releases the Go services, the e2e harness and both edge workers are pinned to
@@ -29,8 +49,10 @@
 # resolves that commit. Invariants P1 to P7 below are that form.
 #
 # Which form applies is read from go.mod and nowhere else: a pseudo-version means
-# pre-release, anything else is checked as a release. A tree that is half in one
-# form and half in the other is refused by name (P7), whichever half go.mod is in.
+# pre-release, anything else is checked as a release -- a beta tag included,
+# because Go's pseudo-version pattern does not match one. A tree that is half in
+# one form and half in the other is refused by name (P7), whichever half go.mod is
+# in.
 # At the next protocol release the [tool.uv.sources] table is deleted, go.mod
 # requires the new tag, both TypeScript manifests go back to that exact npm
 # version, and the tree is back in the release form.
@@ -53,8 +75,8 @@
 # ajv, both package-locks kept a dependency list naming only canonicalize, and
 # every check here passed.
 #
-# Invariants enforced. 1 to 8 are the release form. In the pre-release form
-# P1 to P7 take the place of 3 and 5, sections 4, 6 and 8 read the commit pin
+# Invariants enforced. 1 to 9 are the release form. In the pre-release form
+# P1 to P7 take the place of 3, 5 and 9, sections 4, 6 and 8 read the commit pin
 # instead of the version pin, and 1+2 and 7 run unchanged.
 #
 #   1+2. tests/e2e/pyproject.toml pins TWO published distributions from the
@@ -90,7 +112,11 @@
 #      longer spell the pin the same way. Go and Python name a RELEASE — go.mod
 #      requires v<version>, both Python distributions pin ==<version> — and the
 #      release workflow refuses a tag whose version differs from any shipped
-#      manifest, so those strings are the same string or one of them is wrong.
+#      manifest, so those pins are the same release or one of them is wrong. For
+#      a final they are the same string. For a beta or a release candidate the
+#      Python pin is PEP 440's spelling of it, and is mapped into the Go spelling
+#      before the comparison (invariant 9); 1.3.0 is then the release the beta
+#      precedes, and is refused as a different release.
 #      TypeScript names the same release: both edge manifests pin
 #      @fora-protocol/sdk at an EXACT version, never a range, because `^1.0.4`
 #      would let npm install a different release than the one go.mod and the
@@ -166,9 +192,10 @@
 #      double replays), as JSON. Those files are the oracles the replay suites
 #      read — the module-side guards under internal/guards/, the Exchange's
 #      own corpus replay through PushResources, the edge double's proof
-#      replay, and the e2e harness's
-#      acceptance and thumbprint suites — so a re-pin that changes a
-#      rule, a message or an alias without refreshing a copy makes those suites
+#      replay, the identity service's active-key and revocation-membership
+#      replays, and the e2e harness's acceptance and thumbprint suites — so a
+#      re-pin that changes a rule, a message or an alias without refreshing a
+#      copy makes those suites
 #      assert the previous revision's answers and pass. The copy exists because testdata cannot
 #      cross a module boundary and a module-cache read breaks in vendored or
 #      air-gapped CI; that argument is about the TESTS, which must run
@@ -190,6 +217,35 @@
 #      remaining case: one lock refreshed, the other not. In the pre-release form
 #      the two locks pin one commit, one commit is one tarball, and the same
 #      reasoning holds.
+#   9. Every release pin is spelled as its own ecosystem writes a release this
+#      gate maps. With the two labels LABELS in release_spelling maps, that is
+#      X.Y.Z, X.Y.Z-beta.N or X.Y.Z-rc.N in go.mod (after its v) and in both
+#      TypeScript manifests, and X.Y.Z, X.Y.ZbN or X.Y.ZrcN in both Python pins;
+#      the messages print the list from LABELS. Two refusals, each with its own
+#      remedy.
+#      A Python pin in a spelling PEP 440 accepts but does not write -- the Go
+#      spelling 1.3.0-beta.1, or 1.3.0.beta1, or b01 -- is refused, naming the
+#      normalized spelling to pin instead. uv accepts such a pin and locks the
+#      normalized version, so the lock is right and the pin is not. The lock is
+#      therefore compared with the normalized pin (invariant 3), and a lock that
+#      holds the normalized version passes. Without that the pin never reads
+#      equal to its own lock, and the failure says to re-lock a lock that is
+#      already right. Invariants 1+2 still compare the two pins as written. When
+#      both carry the same misspelling they agree there, and in a tree that is
+#      otherwise consistent the two spelling refusals are the only failures.
+#      When only one is misspelled, invariants 1+2 fail too, naming both pins.
+#      A tagged prerelease label other than beta and rc -- alpha, dev, post -- is
+#      refused by name, even when every pin spells it consistently. Those labels
+#      have PEP 440 spellings too, but no mapping between them has been checked
+#      here, and a label two ecosystems spell differently is exactly where an
+#      unchecked mapping would call two different releases the same one.
+#      Supporting one is a change to release_spelling and to its test cases, not
+#      a reading this gate infers.
+#      The TypeScript pins are not mapped: section 5 compares them with go.mod as
+#      exact strings, so a manifest that passes carries go.mod's spelling.
+#      What this does NOT check: that the PyPI and npm tagged prereleases were
+#      built from the tag. That is the same cross-repository assumption
+#      invariant 5 states for a final.
 #
 # Pre-release form, checked when go.mod requires a pseudo-version:
 #   P1. The pseudo-version's 12-character commit prefix is the prefix of the
@@ -646,6 +702,119 @@ for field in ("dependencies", "devDependencies"):
 ' "$1"
 }
 
+# One release version read the way one ecosystem spells it, as one line:
+#
+#   OK <version>        a release this gate maps across the three ecosystems,
+#                       printed in the spelling Go and npm share
+#   LABEL <label>       a tagged prerelease whose label this gate does not map
+#   SPELLING <pep440>   PyPI only: a release PEP 440 accepts but does not write,
+#                       followed by the normalized spelling PyPI and uv.lock record
+#   INVALID             not in the X.Y.Z form, with or without a label, which is
+#                       the only release form this gate maps. PEP 440 reads more
+#                       forms as releases (1.3 as 1.3.0, 1.3.0-1 as 1.3.0.post1),
+#                       and this gate maps none of them.
+#
+# `semver` is the Go and npm spelling, `pep440` the PyPI one. The two ecosystems
+# write one tagged prerelease differently, and the mapping is the whole of what
+# makes a beta pin comparable:
+#
+#   Go         v1.3.0-beta.1     the tag, refs/tags/v1.3.0-beta.1
+#   npm        1.3.0-beta.1
+#   PyPI       1.3.0b1           what `1.3.0-beta.1` normalizes to under PEP 440
+#
+# and likewise `-rc.N` for `rcN`. Those two labels are the ones the protocol
+# cuts, and LABELS below is the one place they are written. Any other label is
+# refused by name rather than compared: alpha, dev and post releases have PEP 440
+# spellings too, but no mapping here has been checked against one, and a label
+# two ecosystems spell differently is exactly where an unchecked mapping would
+# call two different releases the same one.
+#
+# Numeric fields carry no leading zero. SemVer forbids one, and PEP 440 strips it
+# on normalization, so `b01` is a spelling of `b1` and `-beta.01` is not a
+# version npm accepts.
+#
+# The PyPI pin has to be the NORMALIZED spelling, though uv accepts
+# `==1.3.0-beta.1`. uv.lock and PyPI record `1.3.0b1`, so a pin spelled any other
+# way never reads equal to its own lock, and a reader comparing the pyproject
+# with the Go pin by eye sees agreement where the strings differ.
+release_spelling() {
+    python3 -c '
+import re
+import sys
+
+mode, version = sys.argv[1:3]
+NUM = r"(0|[1-9][0-9]*)"
+CORE = rf"{NUM}\.{NUM}\.{NUM}"
+# The one definition of the tagged prereleases this gate maps: SemVer label ->
+# PEP 440 label. Every pattern, alias and message below that names a label is
+# computed from it, so a label added here is accepted, normalized and listed
+# everywhere at once.
+LABELS = {"beta": "b", "rc": "rc"}
+# PEP 440 normalization of prerelease spellings: each spelling PEP 440 accepts,
+# and the label it normalizes that spelling to. This is PEP 440 itself, not a
+# choice of this gate, and only the entries whose label LABELS maps are read.
+PEP440_SPELLINGS = dict(a="a", alpha="a", b="b", beta="b", rc="rc", c="rc", pre="rc", preview="rc")
+assert set(LABELS.values()) <= set(PEP440_SPELLINGS.values()), "LABELS maps a label PEP 440 does not write"
+ALIASES = {word: pep for word, pep in PEP440_SPELLINGS.items() if pep in LABELS.values()}
+SEMVER_LABEL = {pep: semver for semver, pep in LABELS.items()}
+
+
+def either(words):
+    """A regex alternation, longest word first, so a word never stops at a prefix of another."""
+    return "|".join(re.escape(word) for word in sorted(words, key=len, reverse=True))
+
+
+def listed(items):
+    return ", ".join(items[:-1]) + " or " + items[-1]
+
+
+if mode == "spellings":
+    semver = listed(["X.Y.Z", *(f"X.Y.Z-{label}.N" for label in LABELS)])
+    pep440 = listed(["X.Y.Z", *(f"X.Y.Z{label}N" for label in LABELS.values())])
+    print(f"{semver} for Go and npm, {pep440} for PyPI")
+    sys.exit(0)
+
+if mode == "semver":
+    found = re.fullmatch(rf"{CORE}(?:-([0-9A-Za-z.-]+))?", version)
+    if not found:
+        print("INVALID")
+    elif found.group(4) is None or re.fullmatch(rf"(?:{either(LABELS)})\.{NUM}", found.group(4)):
+        print("OK", version)
+    else:
+        print("LABEL", found.group(4))
+    sys.exit(0)
+
+found = re.fullmatch(rf"{CORE}(?:({either(LABELS.values())}){NUM})?", version)
+if found:
+    core = ".".join(found.group(1, 2, 3))
+    if found.group(4) is None:
+        print("OK", core)
+    else:
+        print("OK", f"{core}-{SEMVER_LABEL[found.group(4)]}.{found.group(5)}")
+    sys.exit(0)
+
+# The spellings PEP 440 normalizes to a mapped label: case, separators, a leading
+# v, any alias in ALIASES, leading zeros and an implicit 0. The normalized form is
+# printed so the message can name the fix.
+loose = re.fullmatch(
+    rf"v?([0-9]+)\.([0-9]+)\.([0-9]+)[-_.]?({either(ALIASES)})[-_.]?([0-9]*)",
+    version,
+    re.IGNORECASE,
+)
+if loose:
+    label = ALIASES[loose.group(4).lower()]
+    core = ".".join(str(int(part)) for part in loose.group(1, 2, 3))
+    print("SPELLING", f"{core}{label}{int(loose.group(5) or 0)}")
+elif re.fullmatch(rf"{CORE}[-_.]?([A-Za-z][0-9A-Za-z.-]*)", version):
+    print("LABEL", re.fullmatch(rf"{CORE}[-_.]?(.*)", version).group(4))
+else:
+    print("INVALID")
+' "$1" "${2:-}"
+}
+
+# The release spellings this gate maps, for its messages, from the same table.
+RELEASE_SPELLINGS="$(release_spelling spellings)"
+
 require_nonempty() {
     local value="$1" what="$2"
     if [ -z "${value}" ]; then
@@ -705,6 +874,67 @@ if [ -n "${e2e_proto_ver}" ] && [ -n "${e2e_sdk_ver}" ]; then
         fail "tests/e2e/pyproject.toml: fora-protocol ${e2e_proto_ver} != fora-protocol-sdk ${e2e_sdk_ver}"
     fi
 fi
+
+# Release form only: each ==version pin read as PyPI spells a release, so section
+# 5 can compare it with go.mod in the spelling Go and npm share. The pre-release
+# form does not compare this pin with anything (P4), so it is not read there.
+#
+# Sets py_release to fora-protocol-sdk's pin in the Go and npm spelling, and
+# py_lock_pins to each distribution's pin as uv.lock records it, as
+# "<dist>=<version>" words. A pin in a spelling PEP 440 normalizes is compared
+# with the lock in its normalized form, because that is the string uv writes: the
+# spelling is refused on its own line here, and section 3 then reports the lock
+# on what the lock actually holds rather than telling a developer to re-lock a
+# lock that is already right. Any other pin is compared with the lock as written.
+# py_release stays empty for a pin this gate does not map, and section 5 then has
+# no Python release to compare go.mod with: the failure printed here stands.
+py_release=""
+py_lock_pins=""
+check_python_spelling() {
+    local dep="$1" pin="$2" reading kind value lock_value
+    [ -n "${pin}" ] || return 0
+    reading="$(release_spelling pep440 "${pin}" || true)"
+    kind="${reading%% *}"
+    value="${reading#* }"
+    lock_value="${pin}"
+    if [ "${kind}" = "SPELLING" ]; then
+        lock_value="${value}"
+    fi
+    py_lock_pins="${py_lock_pins} ${dep}=${lock_value}"
+    case "${kind}" in
+        OK)
+            if [ "${dep}" = "fora-protocol-sdk" ]; then
+                py_release="${value}"
+            fi
+            pass "tests/e2e/pyproject.toml: ${dep}==${pin} is a release in PEP 440's normalized spelling"
+            ;;
+        SPELLING)
+            fail "tests/e2e/pyproject.toml: ${dep}==${pin} is not PEP 440's normalized spelling — PyPI and uv.lock record this release as ${value}, so pin ==${value}. The Go and npm spelling of a tagged prerelease is not the PyPI one."
+            ;;
+        LABEL)
+            fail "tests/e2e/pyproject.toml: ${dep}==${pin} carries the tagged prerelease label '${value}', which this gate does not map between ecosystems — the mapped spellings are ${RELEASE_SPELLINGS}"
+            ;;
+        *)
+            fail "tests/e2e/pyproject.toml: ${dep}==${pin} is not in the X.Y.Z form, the only release form this gate maps — the mapped spellings are ${RELEASE_SPELLINGS}"
+            ;;
+    esac
+}
+
+if [ "${pin_form}" = "release" ]; then
+    check_python_spelling "fora-protocol-sdk" "${e2e_sdk_ver}"
+    check_python_spelling "fora-protocol" "${e2e_proto_ver}"
+fi
+
+# The version uv.lock should record for a distribution: its pin, normalized.
+lock_pin() {
+    local dep="$1" word
+    for word in ${py_lock_pins}; do
+        if [ "${word%%=*}" = "${dep}" ]; then
+            echo "${word#*=}"
+            return 0
+        fi
+    done
+}
 
 # ----- 3. uv.lock agrees with its pyproject -----
 # Release form: invariant 3. Pre-release form: P1 to P4 and P7, in
@@ -993,8 +1223,8 @@ PYPRE
 }
 
 if [ "${pin_form}" = "release" ]; then
-    check_uv_lock "tests/e2e/uv.lock" "fora-protocol-sdk" "${e2e_sdk_ver}" "tests/e2e/pyproject.toml"
-    check_uv_lock "tests/e2e/uv.lock" "fora-protocol" "${e2e_proto_ver}" "tests/e2e/pyproject.toml"
+    check_uv_lock "tests/e2e/uv.lock" "fora-protocol-sdk" "$(lock_pin fora-protocol-sdk)" "tests/e2e/pyproject.toml"
+    check_uv_lock "tests/e2e/uv.lock" "fora-protocol" "$(lock_pin fora-protocol)" "tests/e2e/pyproject.toml"
     check_uv_lock_strays
     check_uv_override "fora-protocol-sdk"
     check_uv_override "fora-protocol"
@@ -1139,11 +1369,37 @@ check_prerelease_typescript() {
 }
 
 if [ "${pin_form}" = "release" ]; then
-    if [ -n "${gomod_ver}" ] && [ -n "${e2e_sdk_ver}" ]; then
-        if [ "${gomod_ver}" = "${e2e_sdk_ver}" ]; then
+    # go.mod's version must be a release this gate maps to the other two
+    # spellings, or comparing it with them compares strings that are not known to
+    # name the same release. Both TypeScript manifests are compared with go.mod
+    # below as exact strings, so this check stands for them too: a manifest that
+    # equals go.mod carries the label go.mod carries.
+    go_release=""
+    if [ -n "${gomod_ver}" ]; then
+        go_reading="$(release_spelling semver "${gomod_ver}" || true)"
+        case "${go_reading%% *}" in
+            OK)
+                go_release="${gomod_ver}"
+                ;;
+            LABEL)
+                fail "go.mod requires v${gomod_ver}, whose tagged prerelease label '${go_reading#* }' this gate does not map between ecosystems — the mapped spellings are ${RELEASE_SPELLINGS}, so the Python pin cannot be compared with it"
+                ;;
+            *)
+                fail "go.mod requires v${gomod_ver}, which is neither a release nor a pseudo-version — the mapped spellings are ${RELEASE_SPELLINGS}"
+                ;;
+        esac
+    fi
+
+    # The Go and Python pins compared as one release, in the spelling Go and npm
+    # share. A Python pin that is not a mapped release has already failed in
+    # section 1+2, and py_release is then empty.
+    if [ -n "${go_release}" ] && [ -n "${py_release}" ]; then
+        if [ "${go_release}" = "${py_release}" ]; then
             pass "release pins agree: go.mod v${gomod_ver} == Python ${e2e_sdk_ver}"
-        else
+        elif [ "${py_release}" = "${e2e_sdk_ver}" ]; then
             fail "release pin split-brain: go.mod v${gomod_ver} != Python ${e2e_sdk_ver} — re-pin uniformly"
+        else
+            fail "release pin split-brain: go.mod v${gomod_ver} != Python ${e2e_sdk_ver}, which is ${py_release} in the Go and npm spelling — re-pin uniformly"
         fi
     fi
 
@@ -1184,10 +1440,12 @@ if [ "${pin_form}" = "release" ]; then
         fi
     fi
 
-    # All four pins name the same release now, so this is one string compared four
-    # ways. It used to resolve the Go tag to the commit it points at, because the two
-    # TypeScript manifests installed from git and named a revision instead of a
-    # version; that resolution went when the last git pin did.
+    # go.mod and both TypeScript manifests spell a release the same way, a beta
+    # included, so this is one string compared three ways; the Python pin was
+    # compared above, mapped into this spelling. It used to resolve the Go tag to
+    # the commit it points at, because the two TypeScript manifests installed
+    # from git and named a revision instead of a version; that resolution went
+    # when the last git pin did.
     if [ -n "${gomod_ver}" ] && [ -n "${edge_ver}" ] && [ -n "${fastly_ver}" ]; then
         if [ "${gomod_ver}" = "${edge_ver}" ] && [ "${gomod_ver}" = "${fastly_ver}" ]; then
             pass "cross-language pins agree: v${gomod_ver} in go.mod, and both TypeScript manifests pin @fora-protocol/sdk ${gomod_ver}"
@@ -1388,8 +1646,14 @@ check_npm_sdk_metadata "tests/e2e/fastly-edge" "${fastly_commit}"
 # The lists are every copy under testdata/. Adding a corpus means adding it to
 # one of them — a copy this section does not name is a copy nothing refreshes,
 # which is the failure mode the check exists to prevent. corpora are verbatim
-# copies; wrapped_corpora pair a local file whose "vectors" member is the
-# module file's whole array with that module file's name.
+# copies of files in the module's sdk/go/helpers/testdata, and resolver_corpora
+# verbatim copies of files in its sdk/go/resolvers/testdata; wrapped_corpora
+# pair a local file whose "vectors" member is the module file's whole array with
+# that module file's name, in sdk/go/helpers/testdata. The harness keeps the same
+# copies in CORPORA (tests/e2e/harness/sdk_pin_tree.py). Its self-test fails for a
+# verbatim copy listed there that these lists leave out, and for a file under
+# testdata/ named like a file in a testdata directory of the module's Go SDK that
+# CORPORA leaves out.
 corpora=(
     "acceptance-vectors.json"
     "delegation-chains.json"
@@ -1398,6 +1662,10 @@ corpora=(
     "request-acceptance-vectors.json"
     "scope-match-vectors.json"
     "thumbprint-vectors.json"
+)
+resolver_corpora=(
+    "active-ed25519-key-vectors.json"
+    "revocation-membership-vectors.json"
 )
 module_dir=""
 if [ -n "${module_json}" ]; then
@@ -1416,19 +1684,20 @@ with open(sys.argv[1]) as local, open(sys.argv[2]) as module:
     sys.exit(0 if json.load(local)["vectors"] == json.load(module) else 1)' "$1" "$2" 2>/dev/null
 }
 
-# check_corpus compares testdata/$1 with the module's sdk/go/helpers/testdata/$2:
-# byte for byte when $3 is "bytes", its "vectors" member as JSON when "vectors".
+# check_corpus compares testdata/$1 with $2 in the module directory $4, a path
+# relative to the module root: byte for byte when $3 is "bytes", its "vectors"
+# member as JSON when "vectors".
 check_corpus() {
-    local corpus_rel="testdata/$1" module_name="$2" mode="$3"
+    local corpus_rel="testdata/$1" module_name="$2" mode="$3" module_testdata="$4"
     local corpus_local="${repo_root}/${corpus_rel}"
-    local corpus_module="${module_dir}/sdk/go/helpers/testdata/${module_name}"
+    local corpus_module="${module_dir}/${module_testdata}/${module_name}"
 
     if [ ! -f "${corpus_local}" ]; then
         fail "${corpus_rel} is missing — it is the oracle the corpus replays read; restore it from the pinned module"
     elif [ -z "${module_dir}" ]; then
         fail "could not resolve the pinned protocol module's directory, so ${corpus_rel} was NOT compared against it: ${go_module_error:-the go.mod pin could not be read} — a check that did not run is not a check that succeeded"
     elif [ ! -f "${corpus_module}" ]; then
-        fail "the pinned module has no sdk/go/helpers/testdata/${module_name}, so ${corpus_rel} was NOT compared — the corpus moved upstream and this check needs its new path"
+        fail "the pinned module has no ${module_testdata}/${module_name}, so ${corpus_rel} was NOT compared — the corpus moved upstream and this check needs its new path"
     elif [ "${mode}" = bytes ] && ! cmp -s "${corpus_local}" "${corpus_module}"; then
         fail "${corpus_rel} differs from the pinned module's copy — refresh it from the module at every re-pin (never edit it by hand): cp \"${corpus_module}\" \"${corpus_local}\""
     elif [ "${mode}" = vectors ] && ! same_vectors "${corpus_local}" "${corpus_module}"; then
@@ -1441,10 +1710,13 @@ check_corpus() {
 }
 
 for corpus_name in "${corpora[@]}"; do
-    check_corpus "${corpus_name}" "${corpus_name}" bytes
+    check_corpus "${corpus_name}" "${corpus_name}" bytes sdk/go/helpers/testdata
+done
+for corpus_name in "${resolver_corpora[@]}"; do
+    check_corpus "${corpus_name}" "${corpus_name}" bytes sdk/go/resolvers/testdata
 done
 for pair in "${wrapped_corpora[@]}"; do
-    check_corpus "${pair%%:*}" "${pair#*:}" vectors
+    check_corpus "${pair%%:*}" "${pair#*:}" vectors sdk/go/helpers/testdata
 done
 
 # ----- 8. The two package-locks agree on the SDK integrity hash -----

@@ -16,6 +16,12 @@ The browser talks only to the console. The console talks to the Exchange
 server-side over a signed connection. Nothing a publisher owns is stored here:
 the Exchange decides what a person may do, and this service asks.
 
+One console process can serve several tenants. Each tenant has a console
+hostname of its own and a login client of its own. The console selects the
+tenant of every request from its `Host` header and asks the Exchange's tenant
+lookup which Exchange hostname that tenant sells on. The configuration document
+beside this one, §6, describes how.
+
 ```
 browser ──► console ──(signed)──► Exchange
                 │
@@ -29,14 +35,17 @@ browser ──► console ──(signed)──► Exchange
 - A PostgreSQL database of its own. One table; a schema inside another
   service's database is not the same thing and will collide on the next
   migration.
-- A login provider with a client registered for this console, separate from
-  any other service's client. Its redirect address is this console's
-  `/auth/callback`, and its post-logout address is this console's
-  `/signed-out`, both registered exactly.
+- A login provider with one client per tenant, separate from any other
+  service's client. Each client's redirect address is that tenant's console
+  origin + `/auth/callback`, and its post-logout address is that origin +
+  `/signed-out`, both registered exactly. The current tenant's client is the
+  one the `CONSOLE_OIDC_*` settings name; every other tenant's client is in
+  its credentials file (§9).
 - An Exchange that is already running, and its two console settings applied:
   the address of this console's key directory and the contributor hostname.
   Without them the Exchange serves no registration routes and every page here
-  reports that it cannot reach it.
+  reports that it cannot reach it. Each tenant on the Exchange must also have
+  its console hostname set, or that hostname answers 404 here.
 - An Ed25519 key pair for this console. The private half stays here; the
   public half is published in this console's own key directory, which is what
   the Exchange fetches.
@@ -50,7 +59,7 @@ this is the only place this document names one, and every command below reuses
 it:
 
 ```bash
-VERSION=1.1.0
+VERSION=1.2.0
 docker pull ghcr.io/fora-protocol/console:$VERSION
 ```
 
@@ -91,16 +100,23 @@ docker run -d --name console \
   -e CONSOLE_OIDC_CLIENT_SECRET_FILE=/run/secrets/console-client-secret \
   -e CONSOLE_OIDC_REDIRECT_URL="https://console.example/auth/callback" \
   -e CONSOLE_EXCHANGE_URL="https://exchange.example" \
-  -e CONSOLE_EXCHANGE_DOMAIN="exchange.example" \
-  -e CONSOLE_EXCHANGE_WBA_URL="https://exchange.example/.well-known/http-message-signatures-directory" \
   -e CONSOLE_CONTRIBUTOR_HOST="catalog-contributor.exchange.example" \
   -e CONSOLE_SUPPORT_EMAIL="help@exchange.example" \
+  -e CONSOLE_STATUS_TLS_CERT_FILE=/run/secrets/status-tls.crt \
+  -e CONSOLE_STATUS_TLS_KEY_FILE=/run/secrets/status-tls.key \
   -v /run/secrets:/run/secrets:ro \
   ghcr.io/fora-protocol/console:$VERSION
 ```
 
 The schema is applied at boot. Every setting is in the configuration document
 beside this one.
+
+Only port 8085 is published. The console also opens its status listener on
+`:8086` (`CONSOLE_STATUS_ADDR`), which lists every tenant's hostname and login
+client: **never publish that port**, and never route the proxy to it. It serves
+TLS only, with the certificate and key in `CONSOLE_STATUS_TLS_CERT_FILE` and
+`CONSOLE_STATUS_TLS_KEY_FILE`; issue that certificate from a private CA for the
+name the console has on its private network.
 
 Keep the session key out of the command line in production — a value typed
 into a `docker run` is in the shell history and in the process list. Use your
@@ -118,12 +134,17 @@ A mismatch fails at the provider, after the person has typed their password,
 with the provider's own error page. Nothing in this service's logs explains it,
 because the request never arrives here.
 
+For every other tenant, the same rule holds for its credentials file: its
+client's registered redirect address must be its `console_origin` +
+`/auth/callback`, character for character.
+
 **The post-logout address follows the same rule.** Signing out sends the
 browser to the provider's logout address, naming `CONSOLE_PUBLIC_ORIGIN` +
 `/signed-out` as the way back, and the provider sends it there only if that
 address is registered for this client. An unregistered one leaves the person
 on the provider's error page: their console session is already gone, but they
-are not returned to the console.
+are not returned to the console. On every other tenant, the way back is its
+`console_origin` + `/signed-out`.
 
 ---
 
@@ -160,9 +181,15 @@ to that file, and what the site answered when asked as an AI agent.
 
 ## 8. Where this runs
 
-Behind TLS, on a hostname a person will type. The console sets secure cookies
-only when `CONSOLE_PUBLIC_ORIGIN` starts with `https`, so an http deployment is
-a local bring-up and not a production one.
+Behind TLS, on a hostname a person will type, and one more for every other
+tenant. The console sets secure cookies, on every hostname, only when
+`CONSOLE_PUBLIC_ORIGIN` starts with `https`, so an http deployment is a local
+bring-up and not a production one.
+
+The proxy in front of the console must pass the `Host` header through
+unchanged. The console selects the tenant from it, and it trusts no origin
+beyond the request's own `Host` for form posts and wizard calls. Caddy's
+`reverse_proxy` passes it through by default.
 
 It holds a session cookie and a signing key, so treat the host the way you
 treat the Exchange's: no shared tenancy with anything untrusted, and secrets
@@ -170,7 +197,45 @@ mounted rather than baked in.
 
 ---
 
-## 9. Running it with the compose bundle
+## 9. Serving more than one tenant
+
+The current tenant needs nothing beyond §5. Each other tenant needs:
+
+1. **A console hostname**, with a DNS record that points at the proxy, a TLS
+   certificate at the proxy, and the proxy passing every path on it to the
+   console's port 8085 with the `Host` header unchanged.
+2. **That hostname set as the tenant's console hostname on the Exchange.** The
+   console asks the Exchange's tenant lookup about the hostname; until the
+   Exchange has a tenant with it, the hostname answers 404.
+3. **A login client** at the provider named by `CONSOLE_OIDC_ISSUER`, with the
+   redirect and post-logout addresses of §2.
+4. **A credentials file**, `<tenant_id>.json`, in the credentials directory:
+   the tenant's `console_origin`, `client_id` and `client_secret`. The
+   configuration document, §6.2, has the format. Write each file under another
+   name and rename it over, so the console never reads a partial file.
+
+Mount the credentials directory **read-only**, and set
+`CONSOLE_TENANT_CREDENTIALS_DIR` to the path inside the container:
+
+```bash
+  -v /opt/console-tenants:/run/console-tenants:ro \
+  -e CONSOLE_TENANT_CREDENTIALS_DIR=/run/console-tenants \
+```
+
+The files hold client secrets. Make the directory readable by the console's
+user and nobody else. The console reads it again every
+`CONSOLE_TENANT_REFRESH` (default 30 seconds), so a new or changed file takes
+effect without a restart. Check the result on the status listener, from a
+machine or container on the console's private network:
+`curl -s --cacert ca.pem https://console:8086/tenants`, where `console` is the
+console's name on that network and `ca.pem` the CA of its status certificate,
+lists every hostname with its client id, its file's digest and
+its last error. The runbook
+beside this one explains each field.
+
+---
+
+## 10. Running it with the compose bundle
 
 The Terraform Compose bundle in this repository (`deploy/terraform/modules/compose-stack`)
 can run the console as an optional service next to the Exchange, the Broker and the
@@ -201,7 +266,10 @@ From those inputs the module renders:
   the Exchange is the bundle's Exchange at its public hostname. The session
   key is generated once and kept in the Terraform state. The module sets no edge
   release, because a released image carries its own;
-- a Caddy site for `console_hostname` that passes every path to the console;
+- a Caddy site for `console_hostname` that passes every path to the console's port
+  8085. The status listener's port is not published and not proxied. It serves
+  TLS under the deployment's private CA, which the module mints with the
+  listener's certificate, and the seat setup command trusts that CA alone for it;
 - `console_login_hostname` as a second address of the Zitadel site, which also answers
   404 on both hostnames for every route a system permission opens: Zitadel's System
   API and the system-wide features;
@@ -214,6 +282,9 @@ From those inputs the module renders:
 - the console's connection to a database of its own, `console` (see below);
 - the signing key, which the module's cloud-init writes to
   `/opt/fora/keys/console/console-signing-key.pem`. Only the console mounts it, read-only.
+
+The bundle runs the console for the current tenant only. It mounts no credentials
+directory and sets no `CONSOLE_TENANT_CREDENTIALS_DIR`, so §9 does not apply to it.
 
 `console_hostname` needs a public DNS record that points at the machine. The Exchange
 fetches the console's key directory from that name, and it refuses a private address.
@@ -248,7 +319,7 @@ database for provisioning.
 
 ---
 
-## 10. Where to go next
+## 11. Where to go next
 
 - The configuration document beside this one lists every setting.
 - The runbook beside it covers what to watch and what the failures look like.

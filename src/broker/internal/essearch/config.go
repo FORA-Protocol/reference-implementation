@@ -1,7 +1,6 @@
 package essearch
 
 import (
-	"crypto/x509"
 	"fmt"
 	"net/url"
 	"slices"
@@ -9,11 +8,9 @@ import (
 	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/searchfilters"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/tlstrust"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/catalogsearch"
 )
-
-// maxResultLimit is the most URIs one search may return, because the URIs travel
-// on in ResourceQuery.uris, which the protocol caps at 256.
-const maxResultLimit = 256
 
 // AuthMode is how the Broker authenticates to the cluster. It is always stated:
 // a cluster with security off is a deployment's choice to write down, not a
@@ -33,8 +30,8 @@ const (
 // Config is one deployment's search settings. Validate reports what is wrong
 // with it.
 type Config struct {
-	// Endpoint is the cluster's base URL: https, or http when AllowHTTP is set.
-	// It carries no credentials, query or fragment.
+	// Endpoint is the cluster's base URL, always https. It carries no
+	// credentials, query or fragment.
 	Endpoint string
 	// Index is one index or alias, never a pattern or a list: a pattern would
 	// widen what the Broker reads beyond the catalog agreed with the index owner.
@@ -61,12 +58,9 @@ type Config struct {
 	APIKey   string
 	Username string
 	Password string
-	// CACertPEM, when set, is the only trust root for this connection. Nil means
-	// the system roots.
-	CACertPEM []byte
-	// AllowHTTP admits an http Endpoint: the deployment's dedicated plain-http
-	// opt-in, which relaxes nothing else.
-	AllowHTTP bool
+	// CAFile, when set, is the PEM file whose certificates are the only trust
+	// roots for this connection. Empty means the system roots.
+	CAFile string
 	// Filters is the deployment's filter vocabulary. Nil means the search applies
 	// no filter, and every search_filters key is refused.
 	Filters *searchfilters.Schema
@@ -85,7 +79,7 @@ const (
 	FieldLimit      Field = "limit"
 	FieldTimeout    Field = "timeout"
 	FieldAuth       Field = "auth"
-	FieldCACert     Field = "ca_cert"
+	FieldCAFile     Field = "ca_file"
 )
 
 // Problem is one invalid Config field. Its text never carries a credential.
@@ -102,21 +96,22 @@ func (p Problem) Error() string {
 // means New accepts c.
 func (c Config) Validate() []Problem {
 	checks := []Problem{
-		{FieldEndpoint, endpointProblem(c.Endpoint, c.AllowHTTP)},
+		{FieldEndpoint, endpointProblem(c.Endpoint)},
 		{FieldIndex, indexProblem(c.Index)},
 		{FieldTemplate, templateProblem(c.TemplateID, c.TemplateSource)},
 		{FieldHitURLPath, hitPathProblem(c.HitURLPath)},
-		{FieldLimit, limitProblem(c.Limit)},
+		{FieldLimit, catalogsearch.LimitProblem(c.Limit)},
 		{FieldTimeout, timeoutProblem(c.Timeout)},
 		{FieldAuth, authProblem(c)},
-		{FieldCACert, caProblem(c.CACertPEM)},
+		{FieldCAFile, caFileProblem(c.CAFile)},
 	}
 	return slices.DeleteFunc(checks, func(p Problem) bool { return p.Reason == "" })
 }
 
 // endpointProblem keeps the parse error out of its reason: url.Parse quotes its
-// input, and a mistyped URL can be one carrying a password.
-func endpointProblem(raw string, allowHTTP bool) string {
+// input, and a mistyped URL can be one carrying a password. Plain http is
+// refused.
+func endpointProblem(raw string) string {
 	u, err := url.Parse(raw)
 	switch {
 	case raw == "":
@@ -129,10 +124,8 @@ func endpointProblem(raw string, allowHTTP bool) string {
 		return "needs a scheme and a host"
 	case u.RawQuery != "" || u.Fragment != "":
 		return "must not carry a query or a fragment"
-	case u.Scheme == "https", u.Scheme == "http" && allowHTTP:
+	case u.Scheme == "https":
 		return ""
-	case u.Scheme == "http":
-		return "plain http needs the plain-http opt-in"
 	default:
 		return fmt.Sprintf("scheme %q: want https", u.Scheme)
 	}
@@ -203,9 +196,14 @@ func hitPathProblem(path string) string {
 	}
 }
 
-func limitProblem(limit int) string {
-	if limit < 1 || limit > maxResultLimit {
-		return fmt.Sprintf("%d: want 1 to %d", limit, maxResultLimit)
+// caFileProblem refuses a CA file that cannot be read or holds no certificate.
+// No file is not a problem: the connection then trusts the system roots.
+func caFileProblem(path string) string {
+	if path == "" {
+		return ""
+	}
+	if _, err := tlstrust.CARootsFile(path); err != nil {
+		return err.Error()
 	}
 	return ""
 }
@@ -246,13 +244,6 @@ func authProblem(c Config) string {
 		}
 	default:
 		return fmt.Sprintf("%q: want none, api_key or basic", string(c.Auth))
-	}
-	return ""
-}
-
-func caProblem(pem []byte) string {
-	if pem != nil && !x509.NewCertPool().AppendCertsFromPEM(pem) {
-		return "holds no PEM certificate"
 	}
 	return ""
 }

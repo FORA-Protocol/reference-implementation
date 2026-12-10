@@ -1,10 +1,10 @@
 package runhttp
 
 import (
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 )
 
 // EnvOrFile is the seam that lets the OIDC client credentials arrive as mounted
@@ -29,7 +29,7 @@ func TestEnvOrFile_ReadsFromFileWhenInlineEmpty(t *testing.T) {
 	// A file with a trailing newline, as a shell redirect or a secret mount
 	// commonly writes — the newline must be trimmed, or the credential carries a
 	// stray byte and the OIDC handshake fails.
-	path := writeTemp(t, "file-secret\n")
+	path := testfile.Write(t, "secret", []byte("file-secret\n"))
 	t.Setenv("FORA_TEST_CRED", "")
 	t.Setenv("FORA_TEST_CRED_FILE", path)
 
@@ -43,7 +43,7 @@ func TestEnvOrFile_ReadsFromFileWhenInlineEmpty(t *testing.T) {
 }
 
 func TestEnvOrFile_InlineWinsOverFile(t *testing.T) {
-	path := writeTemp(t, "file-secret")
+	path := testfile.Write(t, "secret", []byte("file-secret"))
 	t.Setenv("FORA_TEST_CRED", "inline-secret")
 	t.Setenv("FORA_TEST_CRED_FILE", path)
 
@@ -80,20 +80,12 @@ func TestEnvOrFile_UnreadableFileIsAnError(t *testing.T) {
 	}
 }
 
-func writeTemp(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "secret")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write temp secret: %v", err)
-	}
-	return path
-}
-
-// A setting that names a binary or multi-line file gets its bytes unchanged, and
-// the error for a file it cannot read names the setting.
+// A setting that names a binary or multi-line file gets its bytes unchanged. A
+// setting that is unset or holds only whitespace reads nothing. The error for a
+// file it cannot read names the setting once, in front of the read's error.
 func TestEnvFile(t *testing.T) {
 	const content = " first line\n\xff\xfe second line \n"
-	t.Setenv("FORA_TEST_FILE", writeTemp(t, content))
+	t.Setenv("FORA_TEST_FILE", testfile.Write(t, "secret", []byte(content)))
 	got, err := EnvFile("FORA_TEST_FILE")
 	if err != nil || string(got) != content {
 		t.Fatalf("EnvFile = %q, %v", got, err)
@@ -104,8 +96,15 @@ func TestEnvFile(t *testing.T) {
 		t.Fatalf("EnvFile unset = %q, %v; want nil, nil", got, err)
 	}
 
-	t.Setenv("FORA_TEST_FILE", filepath.Join(t.TempDir(), "absent"))
-	if _, err := EnvFile("FORA_TEST_FILE"); err == nil || !strings.Contains(err.Error(), "FORA_TEST_FILE") {
-		t.Fatalf("err = %v, want an error naming the setting", err)
+	t.Setenv("FORA_TEST_FILE", " \t")
+	if got, err := EnvFile("FORA_TEST_FILE"); got != nil || err != nil {
+		t.Fatalf("EnvFile whitespace = %q, %v; want nil, nil", got, err)
+	}
+
+	absent := filepath.Join(t.TempDir(), "absent")
+	t.Setenv("FORA_TEST_FILE", absent)
+	want := "FORA_TEST_FILE: open " + absent + ": no such file or directory"
+	if _, err := EnvFile("FORA_TEST_FILE"); err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
 	}
 }

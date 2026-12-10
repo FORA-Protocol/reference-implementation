@@ -14,7 +14,10 @@ import (
 // term the offer sells carries none (offer.terms.pricing_unset). A test that
 // pushed a catalog term therefore finds it on an offer in two parts: the term
 // copy, equal to the catalog term without its pricing, and the offer's own
-// price, which states the catalog term's. These helpers check both.
+// price, which states the catalog term's. These helpers check both. The entries
+// they are used on state no resource-level estimate, so an offer's estimate is
+// its term's own; the estimate a publisher states once for the resource is
+// checked in offer_resource_estimate_integration_test.go.
 
 // sellsTerm reports whether offer sells the catalog term want: its one term is
 // want without pricing, and its own price states want's price.
@@ -55,9 +58,10 @@ func unpriced(term *forav1.LicenseTerm) *forav1.LicenseTerm {
 }
 
 // samePrice compares what an offer charges with a catalog term's price: model,
-// rate, currency, unit, estimate and metering. unit_cost is not compared, because
-// the Exchange states it on every offer and a catalog term may leave it to the
-// rate.
+// rate, currency, unit, estimate and metering. The estimate compared is the
+// term's own, which is what the offer carries when the resource states none.
+// unit_cost is not compared, because the Exchange states it on every offer and a
+// catalog term may leave it to the rate.
 func samePrice(got, want *forav1.Pricing) bool {
 	return got.GetModel() == want.GetModel() &&
 		sameMoney(got.GetRate(), want.GetRate()) &&

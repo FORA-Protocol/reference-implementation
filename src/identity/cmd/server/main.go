@@ -36,6 +36,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/oauthserver"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/publisher"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/token"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/transport"
 )
 
 func main() {
@@ -62,6 +63,12 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Settings only, so a refused one stops the boot before anything connects.
+	mcpCfg, err := buildMCPConfig()
+	if err != nil {
+		return fmt.Errorf("mcp config: %w", err)
+	}
+
 	pool, err := idconfig.SetupDB(ctx, logger)
 	if err != nil {
 		return err
@@ -78,21 +85,16 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("sign-up config: %w", err)
 	}
 
-	mcpCfg, err := buildMCPConfig()
-	if err != nil {
-		return fmt.Errorf("mcp config: %w", err)
-	}
-
+	baseDomain := runhttp.EnvOr("IDENTITY_BASE_DOMAIN", "foramcp.org")
 	handler, svc, err := app.Build(app.Config{
-		Pool:            pool,
-		Keys:            store,
-		Logger:          logger,
-		BaseDomain:      runhttp.EnvOr("IDENTITY_BASE_DOMAIN", "foramcp.org"),
-		DirectoryTTL:    runhttp.EnvDuration("IDENTITY_DIRECTORY_TTL", publisher.DefaultTTL),
-		WellKnownScheme: runhttp.EnvOr("IDENTITY_WELLKNOWN_SCHEME", "https"),
-		Health:          func(ctx context.Context) error { return db.Ping(ctx, pool) },
-		Auth:            auth,
-		MCP:             mcpCfg,
+		Pool:         pool,
+		Keys:         store,
+		Logger:       logger,
+		BaseDomain:   baseDomain,
+		DirectoryTTL: runhttp.EnvDuration("IDENTITY_DIRECTORY_TTL", publisher.DefaultTTL),
+		Health:       func(ctx context.Context) error { return db.Ping(ctx, pool) },
+		Auth:         auth,
+		MCP:          mcpCfg,
 	})
 	if err != nil {
 		return fmt.Errorf("build server: %w", err)
@@ -116,8 +118,15 @@ func run(logger *slog.Logger) error {
 	})
 	go scheduler.Run(ctx)
 
-	runhttp.Serve("identity", runhttp.EnvOr("IDENTITY_ADDR", ":8083"), handler, logger)
-	return nil
+	// The certificate ask has a listener of its own, so a site that proxies the
+	// public listener cannot reach it.
+	return runhttp.ServeGroup(ctx, logger,
+		runhttp.ServerSpec{Name: "identity", Addr: runhttp.EnvOr("IDENTITY_ADDR", ":8083"), Handler: handler},
+		runhttp.ServerSpec{
+			Name: "identity-ask", Addr: runhttp.EnvOr("IDENTITY_ASK_ADDR", ":8087"),
+			Handler: transport.NewAskServer(logger, baseDomain, svc),
+		},
+	)
 }
 
 // buildMCPConfig assembles the FORA adapter's config from the environment, or
@@ -136,14 +145,11 @@ func run(logger *slog.Logger) error {
 // anywhere. A deployment that wants to limit which Exchanges are reachable sets
 // the optional allowlist below; that is a policy, not an address.
 func buildMCPConfig() (*app.MCPConfig, error) {
-	// Read through EnvTrimmed, like the allowlist below. "Is this variable set?"
-	// gets one answer per deployment: with EnvOr a value of spaces passed the
-	// check below and the service came up with a whitespace Broker URL, while the
-	// same mistake on the allowlist read as unset. One operator error, two
-	// behaviours, and nothing in the configuration file to show the difference.
-	broker := runhttp.EnvTrimmed("IDENTITY_MCP_BROKER_URL")
-	if broker == "" {
-		return nil, errors.New("IDENTITY_MCP_BROKER_URL is required")
+	// Required, and an https origin: every agent's signed discovery goes there.
+	// Trimmed, so a value of spaces is refused as unset.
+	broker, err := runhttp.EnvHTTPSOrigin("IDENTITY_MCP_BROKER_URL", "", "")
+	if err != nil {
+		return nil, err
 	}
 	itemBytes, callBytes, err := contentByteCaps()
 	if err != nil {
@@ -165,11 +171,6 @@ func buildMCPConfig() (*app.MCPConfig, error) {
 		// account tools taking a target per call is that there is nothing left to
 		// configure, and a policy an operator did not write is not one to invent.
 		ExchangeAllowlist: runhttp.EnvTrimmed("IDENTITY_MCP_EXCHANGE_ALLOWLIST"),
-		// Defaults to the scheme the agents' own directories are served on: the
-		// two are the same deployment choice (https in production, http for a
-		// local stack), and splitting them invites one to drift.
-		WellKnownScheme: runhttp.EnvOr("IDENTITY_MCP_WELLKNOWN_SCHEME",
-			runhttp.EnvOr("IDENTITY_WELLKNOWN_SCHEME", "https")),
 		// Zero means "unset": the FORA client applies its own defaults. Resolving
 		// them here instead would make the adapter's defaulting dead code and put
 		// the value's owner in two places.

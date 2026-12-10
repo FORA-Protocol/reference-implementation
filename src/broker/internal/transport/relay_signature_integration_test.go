@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -77,10 +78,14 @@ func TestResolve_FanOutCarriesOnlyTheBrokersRFC9421Signature(t *testing.T) {
 }
 
 // asRequest rebuilds the recorded request in the shape a server receives it, so
-// the SDK verifier reconstructs the same signature base the Exchange would.
+// the SDK verifier reconstructs the same signature base the Exchange would,
+// over TLS only when the recorded request arrived over TLS.
 func (f forwarded) asRequest() *http.Request {
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, f.path, bytes.NewReader(f.body))
 	r.Host = f.host
 	r.Header = f.header.Clone()
+	if f.overTLS {
+		r.TLS = &tls.ConnectionState{}
+	}
 	return r
 }

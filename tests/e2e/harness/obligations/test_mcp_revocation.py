@@ -38,8 +38,9 @@ from __future__ import annotations
 import pytest
 from wire.models import TransactionRequest
 
+from .._compose import require_docker_socket
 from ..capture_proxy import CaptureProxy
-from ..identity_operator import document_ttl_seconds, require_operator_cli, revoke_agent_key
+from ..identity_operator import document_ttl_seconds, revoke_agent_key
 from ..mcp_client import McpSession, McpToolError, mcp_session
 from ..mcp_agents import (
     McpAgent,
@@ -63,7 +64,7 @@ _PROPAGATION_MARGIN_S = 30.0
 
 @pytest.fixture(autouse=True)
 def _operator_cli() -> None:
-    require_operator_cli()
+    require_docker_socket()
 
 
 def _only_key(agent: McpAgent) -> str:

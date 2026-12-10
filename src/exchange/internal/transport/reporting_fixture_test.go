@@ -59,8 +59,13 @@ func (h *testHarness) addExecuteCaller(t *testing.T, agentID string) executeCall
 	// A registered agent still needs a billing account before it can execute a
 	// paid offer, or the item comes back denied with ACCOUNT_NOT_REGISTERED and
 	// the test reads as a gate refusal. Register is the production path an agent
-	// takes to mint its ref and open its ledger account.
-	registerCaller(t, h.ctx, c.client)
+	// takes to mint its ref and open its ledger account. The account is its own,
+	// so it is funded the way the harness funds the default caller's.
+	ref := registerCaller(t, h.ctx, c.client)
+	if err := h.billing.Credit(h.ctx, h.account(t, ref),
+		mustBillingAmount(t, "10.00", harnessCurrency), "fund-"+agentID); err != nil {
+		t.Fatalf("fund %s: %v", agentID, err)
+	}
 	return c
 }
 

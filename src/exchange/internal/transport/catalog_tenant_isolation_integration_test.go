@@ -41,10 +41,13 @@ func TestPushResources_ForeignTenantIdRejected(t *testing.T) {
 	victimTenant := seedForeignSeat(t, h)
 
 	const path = "/articles/cross-tenant"
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(victimTenant, callerID, []*forav1.ResourceEntry{{
-		Domain: h.publisherDom, Path: path,
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(victimTenant, callerID, []*forav1.ResourceEntry{{
+			Domain: h.publisherDom, Path: path,
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	)
 	// All-or-nothing: a foreign tenant_id rejects the whole push (InvalidArgument).
 	if err == nil {
 		t.Fatalf("want rejection, got accepted=%d (foreign tenant_id must be rejected)", resp.Msg.GetAccepted())
@@ -93,11 +96,15 @@ func TestPushResources_CollidingContentIdDoesNotOverwriteVictim(t *testing.T) {
 
 	const sharedContentID = "shared-content-id"
 	const victimPath = "/victim/article"
-	if resp, err := victimClient.PushResources(h.ctx, connect.NewRequest(newPushRequest(victimTenant, victimCaller, []*forav1.ResourceEntry{{
-		ContentId: proto.String(sharedContentID),
-		Domain:    victimDom, Path: victimPath,
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}}))); err != nil || resp.Msg.GetAccepted() != 1 {
+	if resp, err := victimClient.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(victimTenant, victimCaller, []*forav1.ResourceEntry{{
+			ContentId: proto.String(sharedContentID),
+			Domain:    victimDom, Path: victimPath,
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	); err != nil ||
+		resp.Msg.GetAccepted() != 1 {
 		t.Fatalf("victim push: err=%v accepted=%d, want 1", err, accepted(resp))
 	}
 
@@ -119,11 +126,15 @@ func TestPushResources_CollidingContentIdDoesNotOverwriteVictim(t *testing.T) {
 	attackerClient := h.signedCat(attackerCaller, apriv)
 
 	const attackerPath = "/attacker/article"
-	if resp, err := attackerClient.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, attackerCaller, []*forav1.ResourceEntry{{
-		ContentId: proto.String(sharedContentID),
-		Domain:    h.publisherDom, Path: attackerPath,
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}}))); err != nil || resp.Msg.GetAccepted() != 1 {
+	if resp, err := attackerClient.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, attackerCaller, []*forav1.ResourceEntry{{
+			ContentId: proto.String(sharedContentID),
+			Domain:    h.publisherDom, Path: attackerPath,
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	); err != nil ||
+		resp.Msg.GetAccepted() != 1 {
 		t.Fatalf("attacker push: err=%v accepted=%d, want 1", err, accepted(resp))
 	}
 
@@ -145,7 +156,9 @@ func TestPushResources_CollidingContentIdDoesNotOverwriteVictim(t *testing.T) {
 	if len(attackerOffers) != 1 {
 		t.Fatalf("attacker offers = %d, want 1", len(attackerOffers))
 	}
-	if got, want := attackerOffers[0].GetIdentity().GetCanonicalUrl(), "https://"+h.publisherDom+attackerPath; got != want {
+	if got, want := attackerOffers[0].GetIdentity().
+		GetCanonicalUrl(),
+		"https://"+h.publisherDom+attackerPath; got != want {
 		t.Fatalf("attacker offer canonical_url = %q, want %q — resource_id namespacing failed", got, want)
 	}
 }

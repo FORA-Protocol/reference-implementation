@@ -1,54 +1,16 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/app"
 )
 
-// The MCP adapter's start-up rules are documented with their exact error text,
-// and a quoted message is a claim like any other. These pin the two halves of it
-// so the documentation cannot drift from what the binary emits.
-
-// TestBuildMCPConfig_RequiresTheBroker pins the one required FORA peer and the
-// sentence an operator will find in the logs. The Broker has no default because
-// a default would point an agent's signed discovery somewhere nobody chose.
-func TestBuildMCPConfig_RequiresTheBroker(t *testing.T) {
-	t.Setenv("IDENTITY_MCP_BROKER_URL", "")
-
-	_, err := buildMCPConfig()
-	if err == nil {
-		t.Fatal("the adapter was configured with no Broker")
-	}
-	// The exact sentence src/identity/CONFIGURATION.md quotes, under "The MCP
-	// endpoint has no off switch".
-	if got := err.Error(); got != "IDENTITY_MCP_BROKER_URL is required" {
-		t.Errorf("error = %q, want the sentence the documentation quotes", got)
-	}
-}
-
-// TestBuildMCPConfig_ReadsAWhitespaceBrokerAsUnset is the "one answer per
-// deployment" rule, applied to the required variable.
-//
-// The allowlist is read through EnvTrimmed, so a value of spaces reads as unset
-// there. The Broker URL was read through EnvOr, so the same operator mistake
-// passed the required check and the service came up with a whitespace Broker
-// URL — one error, two behaviours, and nothing in the configuration file to show
-// the difference.
-func TestBuildMCPConfig_ReadsAWhitespaceBrokerAsUnset(t *testing.T) {
-	t.Setenv("IDENTITY_MCP_BROKER_URL", "   ")
-
-	_, err := buildMCPConfig()
-	if err == nil {
-		t.Fatal("the adapter came up with a whitespace Broker URL")
-	}
-	if got := err.Error(); got != "IDENTITY_MCP_BROKER_URL is required" {
-		t.Errorf("error = %q, want the same sentence an empty value produces", got)
-	}
-}
+// The refusal of a Broker URL that is not an https origin is pinned through
+// main() in mcp_boot_test.go.
 
 // TestBuildMCPConfig_NeedsNoExchange is the change this ticket makes visible at
 // the composition root: a deployment is no longer told where agents' accounts
@@ -111,12 +73,8 @@ func TestBuildMCPConfig_ReadsTheSearchFiltersSchema(t *testing.T) {
 		}
 	})
 	t.Run("file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "search-filters.json")
-		if err := os.WriteFile(path, []byte(doc+"\n"), 0o600); err != nil {
-			t.Fatalf("write the schema file: %v", err)
-		}
 		t.Setenv("IDENTITY_MCP_SEARCH_FILTERS_SCHEMA", "")
-		t.Setenv("IDENTITY_MCP_SEARCH_FILTERS_SCHEMA_FILE", path)
+		t.Setenv("IDENTITY_MCP_SEARCH_FILTERS_SCHEMA_FILE", testfile.Write(t, "search-filters.json", []byte(doc+"\n")))
 		if got := mustBuildMCPConfig(t).SearchFiltersSchema; got != doc {
 			t.Errorf("schema = %q, want the file's document", got)
 		}

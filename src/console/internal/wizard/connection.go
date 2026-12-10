@@ -6,6 +6,7 @@ package wizard
 
 import (
 	"context"
+	"errors"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/consoleapi"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
@@ -139,8 +140,10 @@ func packageTask(report EdgeReport) PackageTask {
 //
 // A failed verification is reported as not verified rather than as an error.
 // The domain is saved, so an answer saying nothing was changed would be false,
-// and the next check asks again. A failure to read the file is an error:
-// nothing about either task is known then.
+// and the next check asks again. The one exception is a tenant that takes no
+// new business: the Exchange refused before it verified anything, and the
+// publisher reads its sentence, as on every other write. A failure to read
+// the file is an error: nothing about either task is known then.
 func (s *Service) checkConnection(
 	ctx context.Context, actor exchangeclient.Actor, publisherID string, reg exchangeclient.Registration,
 ) (Connection, bool, error) {
@@ -153,6 +156,9 @@ func (s *Service) checkConnection(
 		return conn, false, nil
 	}
 	checked, err := s.registry.CheckDomain(ctx, actor, publisherID, reg.Domain)
+	if xe, ok := errors.AsType[*exchangeclient.Error](err); ok && xe.TenantClosed() {
+		return Connection{}, false, err
+	}
 	if err != nil {
 		reqctx.FromContext(ctx).ErrorContext(ctx, "console.verify_failed", "domain", reg.Domain, "err", err)
 		return conn, false, nil

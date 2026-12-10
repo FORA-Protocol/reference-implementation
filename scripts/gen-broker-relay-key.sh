@@ -34,7 +34,6 @@ mkdir -p "$(dirname "$BROKER_PRIV_FILE")"
 . "$REPO_ROOT/scripts/lib/select-python.sh"
 
 "${PYTHON[@]}" - "$REPO_ROOT/scripts/lib" "$BROKER_RELAY_KID" "$BROKER_PRIV_FILE" "$BROKER_RELAY_ROTATE" <<'PY'
-import json
 import sys
 from pathlib import Path
 
@@ -44,18 +43,19 @@ from ed25519_keys import materialize_keypair
 kid, broker_priv_path, rotate = sys.argv[2:5]
 priv_file = Path(broker_priv_path)
 
-if priv_file.is_file():
-    if rotate != "1":
-        old_kid = json.loads(priv_file.read_text()).get("kid")
-        print(
-            f"kept existing {priv_file} (kid={old_kid}) — a re-run never "
-            "rotates the live relay identity; set BROKER_RELAY_ROTATE=1 to "
-            "mint a fresh keypair"
-        )
-        sys.exit(0)
+if rotate == "1" and (priv_file.exists() or priv_file.is_symlink()):
     priv_file.unlink()
     print(f"BROKER_RELAY_ROTATE=1: replacing {priv_file}")
 
-materialize_keypair(priv_file, kid, mode=0o600)
-print(f"wrote {priv_file} (kid={kid})")
+# The materializer keeps a private key only as a non-empty 0600 file: a key at
+# another mode, a link or an empty file stops the run with what to do.
+done = materialize_keypair(priv_file, kid)
+if done.kept:
+    print(
+        f"kept existing {priv_file} (kid={done.kid}) — a re-run never "
+        "rotates the live relay identity; set BROKER_RELAY_ROTATE=1 to "
+        "mint a fresh keypair"
+    )
+else:
+    print(f"wrote {priv_file} (kid={kid})")
 PY

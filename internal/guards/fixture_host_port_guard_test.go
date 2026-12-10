@@ -5,8 +5,7 @@
 // that port back with MappedPort, so nothing else on the machine has to know it.
 // A fixture that asks for a port of its own, 8080 say, works when it runs alone
 // and fails as soon as a second run, or anything else on the machine, holds that
-// port first. The Zitadel tier did exactly that: it bound host port 8080, so two
-// runs of it could not overlap.
+// port first.
 //
 // In the testcontainers-go version go.mod pins, a fixture can hold a host port in
 // two ways only:
@@ -44,10 +43,10 @@ var dockerClientImportPrefixes = []string{
 	"github.com/docker/docker/",
 }
 
-// hostPortSentinelFile is the fixture that used to bind a fixed host port. The
-// guard fails when it did not read this file, so a walk that found no fixtures
-// at all cannot pass.
-const hostPortSentinelFile = "internal/testutil/zitadel.go"
+// hostPortSentinelFile is the shared Postgres fixture every integration package
+// starts its database through. The guard fails when it did not read this file,
+// so a walk that found no fixtures at all cannot pass.
+const hostPortSentinelFile = "internal/db/testing.go"
 
 // hostPortSite is one place in a fixture that holds, or may hold, a fixed host
 // port.
@@ -58,7 +57,7 @@ type hostPortSite struct {
 
 // TestDockerFixturesHoldNoFixedHostPort fails when a file that starts or
 // configures containers can hold a fixed host port, and when the walk did not
-// read the fixture that once held one.
+// read the shared Postgres fixture (hostPortSentinelFile).
 func TestDockerFixturesHoldNoFixedHostPort(t *testing.T) {
 	t.Parallel()
 
@@ -80,8 +79,8 @@ func TestDockerFixturesHoldNoFixedHostPort(t *testing.T) {
 	}
 	if !readSentinel {
 		t.Errorf("%s was not read as a container fixture: it moved, stopped importing a Docker "+
-			"client, or the walk no longer reaches it. Point hostPortSentinelFile at the fixture "+
-			"that starts Zitadel, so this guard cannot pass without reading a fixture.",
+			"client, or the walk no longer reaches it. Point hostPortSentinelFile at a fixture "+
+			"that starts a container, so this guard cannot pass without reading a fixture.",
 			hostPortSentinelFile)
 	}
 }

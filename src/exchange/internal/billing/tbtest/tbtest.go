@@ -71,17 +71,20 @@ type creditLegs struct {
 	minor            *big.Int
 }
 
-// FundAgent seeds a real prepaid balance: it ensures a salted platform:liquidity
-// source and the salted agent account, then posts a settled credit of amount into
-// the agent via a two-phase transfer. This mirrors the operator's out-of-band
+// FundAgent seeds a real prepaid balance: it ensures the seat's platform:liquidity
+// source and the agent's account on the seat, then posts a settled credit of amount
+// into the agent via a two-phase transfer. This mirrors the operator's out-of-band
 // manual credit (ADR-009 D2) — the only way to create ledger balance, since the
-// adapter has no Fund method. salt namespaces every derived id so sibling tests on
-// the reset-less shared ledger never collide. A zero amount is a no-op.
+// adapter has no Fund method. Every derived id starts with
+// tigerbeetle.Scope(salt, namespace), the way the adapter derives them: salt is the
+// adapter's process prefix (unique per test, so sibling tests on the reset-less
+// shared ledger never collide) and namespace is the seat's ledger namespace. A zero
+// amount is a no-op.
 //
 // It returns an error rather than failing a *testing.T so the conformance adapter
 // factory — a closure with no *testing.T in scope — can call it too; test bodies
 // use MustFundAgent.
-func (l Ledger) FundAgent(ctx context.Context, salt, agentID string, amount *big.Rat) error {
+func (l Ledger) FundAgent(ctx context.Context, salt, namespace, agentID string, amount *big.Rat) error {
 	m, err := money.MinorUnits(amount)
 	if err != nil {
 		return err
@@ -90,7 +93,8 @@ func (l Ledger) FundAgent(ctx context.Context, salt, agentID string, amount *big
 	if cErr != nil {
 		return cErr
 	}
-	liq, agent, err := l.fundEndpoints(ctx, salt, agentID)
+	prefix := tigerbeetle.Scope(salt, namespace)
+	liq, agent, err := l.fundEndpoints(ctx, prefix, agentID)
 	if err != nil {
 		return err
 	}
@@ -102,33 +106,33 @@ func (l Ledger) FundAgent(ctx context.Context, salt, agentID string, amount *big
 	// under keys that differ only by salt would derive one shared id, and the
 	// second ledger's funding would be rejected as a conflicting duplicate.
 	return l.postCredit(ctx, creditLegs{
-		fundKey: salt + "fund:" + currency + ":" + agentID,
-		postKey: salt + "fundpost:" + currency + ":" + agentID,
+		fundKey: prefix + "fund:" + currency + ":" + agentID,
+		postKey: prefix + "fundpost:" + currency + ":" + agentID,
 		debit:   liq, credit: agent, minor: m,
 	})
 }
 
-// fundEndpoints resolves the salted platform:liquidity source and agent
-// destination every funding helper posts between — the account setup FundAgent
-// and FundAgentWelcome share.
-func (l Ledger) fundEndpoints(ctx context.Context, salt, agentID string) (liq, agent tigerbeetle.ID, err error) {
+// fundEndpoints resolves the platform:liquidity source and agent destination
+// every funding helper posts between — the account setup FundAgent and
+// FundAgentWelcome share. prefix is tigerbeetle.Scope(salt, seat namespace).
+func (l Ledger) fundEndpoints(ctx context.Context, prefix, agentID string) (liq, agent tigerbeetle.ID, err error) {
 	liq, err = l.ensureAccount(ctx, tigerbeetle.PrefixPlatform,
-		salt+tigerbeetle.PlatformLiquidityID, tigerbeetle.CodePlatform)
+		prefix+tigerbeetle.PlatformLiquidityID, tigerbeetle.CodePlatform)
 	if err != nil {
 		return liq, agent, err
 	}
-	agent, err = l.ensureAccount(ctx, tigerbeetle.PrefixAgent, salt+agentID, tigerbeetle.CodeAgent)
+	agent, err = l.ensureAccount(ctx, tigerbeetle.PrefixAgent, prefix+agentID, tigerbeetle.CodeAgent)
 	return liq, agent, err
 }
 
 // FundAgentWelcome posts the single-phase liquidity→agent credit the operator
 // funding script issues under its reserved service-welcome label: one posted
-// transfer whose id is TransferID(salt + WelcomeCreditKey(agentID, currency)),
-// with the currency taken from this ledger — the SAME slot the Register flow's
-// default-credit grant derives for that currency, so a
-// script prefund and the service grant can never both apply. Test stand-in for
-// fund-staging-agent.sh with the service-welcome label.
-func (l Ledger) FundAgentWelcome(ctx context.Context, salt, agentID string, amount *big.Rat) error {
+// transfer whose id is TransferID(Scope(salt, namespace) +
+// WelcomeCreditKey(agentID, currency)), with the currency taken from this ledger — the SAME slot the
+// Register flow's default-credit grant derives on that seat for that currency,
+// so a script prefund and the service grant can never both apply. Test stand-in
+// for fund-staging-agent.sh with the service-welcome label.
+func (l Ledger) FundAgentWelcome(ctx context.Context, salt, namespace, agentID string, amount *big.Rat) error {
 	minor, err := money.MinorUnits(amount)
 	if err != nil {
 		return fmt.Errorf("tbtest: welcome fund minor units: %w", err)
@@ -137,11 +141,11 @@ func (l Ledger) FundAgentWelcome(ctx context.Context, salt, agentID string, amou
 	if cErr != nil {
 		return cErr
 	}
-	liq, agent, err := l.fundEndpoints(ctx, salt, agentID)
+	liq, agent, err := l.fundEndpoints(ctx, tigerbeetle.Scope(salt, namespace), agentID)
 	if err != nil {
 		return fmt.Errorf("tbtest: welcome fund: %w", err)
 	}
-	id, err := tigerbeetle.TransferID(salt + billing.WelcomeCreditKey(agentID, currency))
+	id, err := tigerbeetle.TransferID(tigerbeetle.Scope(salt, namespace) + billing.WelcomeCreditKey(agentID, currency))
 	if err != nil {
 		return fmt.Errorf("tbtest: welcome fund transfer id: %w", err)
 	}
@@ -161,18 +165,20 @@ func (l Ledger) FundAgentWelcome(ctx context.Context, salt, agentID string, amou
 
 // MustFundAgentWelcome is the testing.TB convenience over FundAgentWelcome for
 // test bodies, mirroring MustFundAgent's shape over FundAgent.
-func (l Ledger) MustFundAgentWelcome(tb testing.TB, salt, agentID, dollars string) {
+func (l Ledger) MustFundAgentWelcome(tb testing.TB, salt, namespace, agentID, dollars string) {
 	tb.Helper()
-	if err := l.FundAgentWelcome(context.Background(), salt, agentID, testutil.MustRat(tb, dollars)); err != nil {
+	amount := testutil.MustRat(tb, dollars)
+	if err := l.FundAgentWelcome(context.Background(), salt, namespace, agentID, amount); err != nil {
 		tb.Fatalf("tbtest: welcome fund: %v", err)
 	}
 }
 
-// MustFundAgent funds the salted agent with dollars (a decimal string) and fails
-// the test on any error. The testing.TB convenience over FundAgent for test bodies.
-func (l Ledger) MustFundAgent(tb testing.TB, salt, agentID, dollars string) {
+// MustFundAgent funds the agent's account on the seat (salt, then namespace)
+// with dollars (a decimal string) and fails the test on any error. The
+// testing.TB convenience over FundAgent for test bodies.
+func (l Ledger) MustFundAgent(tb testing.TB, salt, namespace, agentID, dollars string) {
 	tb.Helper()
-	if err := l.FundAgent(context.Background(), salt, agentID, testutil.MustRat(tb, dollars)); err != nil {
+	if err := l.FundAgent(context.Background(), salt, namespace, agentID, testutil.MustRat(tb, dollars)); err != nil {
 		tb.Fatalf("tbtest: fund agent: %v", err)
 	}
 }
@@ -277,6 +283,32 @@ func (l Ledger) TransferUserData64(tb testing.TB, id tigerbeetle.ID) uint64 {
 	return info.UserData64
 }
 
+// LegacyHold creates a live pending transfer the way the adapter created holds
+// before they carried a seat token: user_data_64 = 0 and no fee rate. It debits
+// debit and credits credit (created here as an owner account if it is missing)
+// for minor units, under the transfer id TransferID(key), and returns the hold's
+// billing id. A hold with token 0 belongs only to the empty process prefix with
+// the empty namespace.
+func (l Ledger) LegacyHold(tb testing.TB, key string, debit, credit tigerbeetle.ID, minor int64) string {
+	tb.Helper()
+	ctx := context.Background()
+	code := tigerbeetle.CodeOwner
+	if err := l.Client.EnsureAccount(ctx, credit, l.ID, code, tigerbeetle.DefaultFlagsForCode(code)); err != nil {
+		tb.Fatalf("tbtest: legacy hold credit account: %v", err)
+	}
+	id := MustTransferID(tb, key)
+	out, err := l.Client.CreatePending(ctx, tigerbeetle.PendingTransfer{
+		ID: id, Debit: debit, Credit: credit, Amount: big.NewInt(minor), Ledger: l.ID, Timeout: 60,
+	})
+	if err != nil {
+		tb.Fatalf("tbtest: legacy hold: %v", err)
+	}
+	if out != tigerbeetle.PendingCreated {
+		tb.Fatalf("tbtest: legacy hold outcome = %v, want PendingCreated", out)
+	}
+	return tigerbeetle.EncodeID(id)
+}
+
 // Minor converts a decimal-dollar string to integer minor units at the ledger's
 // asset scale, failing the test on a bad string or sub-unit remainder. Used to
 // express expected ledger balances in assertions.
@@ -290,20 +322,24 @@ func (l Ledger) Minor(tb testing.TB, dollars string) int64 {
 }
 
 // AssertOwnerPlatformSplit asserts the settled owner-revenue and platform-fee
-// balances for a settlement under salt, in minor units. These two legs have no
+// balances for a settlement on the seat whose namespace is namespace, under salt,
+// in minor units. These two legs have no
 // adapter read surface (GetBalance is agent-only; the RevenueReport surface is
 // deferred), so this is the shared §9-exception ledger read reused by the billing
 // and transport split suites. The account names derive from the same
 // tigerbeetle.OwnerRevenuePrefix / PlatformFeeID production uses. The agent leg is
 // asserted by each caller through the tier-1 adapter.GetBalance surface, so it is
 // deliberately not read here.
-func (l Ledger) AssertOwnerPlatformSplit(tb testing.TB, salt, ownerID string, ownerMinor, platformMinor int64) {
+func (l Ledger) AssertOwnerPlatformSplit(
+	tb testing.TB, salt, namespace, ownerID string, ownerMinor, platformMinor int64,
+) {
 	tb.Helper()
-	owner := MustAccountID(tb, tigerbeetle.PrefixOwner, l.Currency(tb), salt+tigerbeetle.OwnerRevenuePrefix+ownerID)
+	prefix := tigerbeetle.Scope(salt, namespace)
+	owner := MustAccountID(tb, tigerbeetle.PrefixOwner, l.Currency(tb), prefix+tigerbeetle.OwnerRevenuePrefix+ownerID)
 	if got := l.PostedBalance(tb, owner); got != ownerMinor {
 		tb.Errorf("owner revenue = %d, want %d", got, ownerMinor)
 	}
-	platform := MustAccountID(tb, tigerbeetle.PrefixPlatform, l.Currency(tb), salt+tigerbeetle.PlatformFeeID)
+	platform := MustAccountID(tb, tigerbeetle.PrefixPlatform, l.Currency(tb), prefix+tigerbeetle.PlatformFeeID)
 	if got := l.PostedBalance(tb, platform); got != platformMinor {
 		tb.Errorf("platform fee = %d, want %d", got, platformMinor)
 	}
@@ -345,9 +381,10 @@ func BootClient(address string) (*tigerbeetle.Client, func(), error) {
 }
 
 // Adapter is the TigerBeetle billing adapter every suite charges through: over
-// client, keeping a ledger in each of currencies, with every account id salted
-// with salt so sibling tests on the reset-less shared ledger never share an
-// account, and a hold that times out after a minute.
+// client, keeping a ledger in each of currencies, with salt as its process
+// prefix, put in front of every seat namespace, so sibling tests on the
+// reset-less shared ledger never share an account, and a hold that times out
+// after a minute.
 func Adapter(tb testing.TB, client *tigerbeetle.Client, salt string, currencies ...string) *billing.TigerBeetleAdapter {
 	tb.Helper()
 	adapter, err := billing.NewTigerBeetleAdapter(billing.TigerBeetleOptions{

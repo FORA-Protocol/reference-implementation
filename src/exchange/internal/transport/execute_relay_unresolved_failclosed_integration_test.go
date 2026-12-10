@@ -9,17 +9,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// The relay gate must reach a tenant verdict for EVERY item of a relayed
-// request. An item it cannot attribute to a tenant — the signature does not
-// verify, or the signed canonical_url matches no catalog entry — cannot be
-// cleared, so the whole request is refused PermissionDenied.
+// Every item of a relayed request must trace to the seat. An item that does not
+// — the signature does not verify, or the signed canonical_url matches no
+// catalog entry — refuses the whole request PermissionDenied, before the claim
+// or any stored response is read.
 //
-// Skipping such an item was unsafe. On the replay path the disclosure comes from
-// the STORED response, not from re-resolving the offer: a broker presenting an
-// unresolvable body under an agent's existing key would find no tenant, pass a
-// gate that had nothing left to check, and be served the stored signed URL. The
-// sibling test file covers the same leak reached through an EXPIRED offer; here
-// the offer never resolves at all.
+// The rule was written when the relay opt-out was read from each item's own
+// tenant: an item that resolved to no tenant could not be cleared, and skipping
+// it would have let a broker past the opt-out on the replay path. The opt-out is
+// now decided once per request from the seat and no longer depends on any item;
+// the whole-request refusal is kept as it was. The sibling test file covers an
+// EXPIRED offer, which still traces to the seat; here the offer never resolves.
 //
 // The fresh-request case below pins the behavior change that came with fail
 // closed: a relayed batch used to deny the bad item in-body and execute its
@@ -31,10 +31,10 @@ import (
 
 // TestExecuteRelayReplay_UnresolvedOfferFailsClosed pins the replay path. An
 // agent executes directly and finalizes a response holding a live signed URL. A
-// broker then replays the SAME offer_id — so the item-set digest still matches
-// the agent's claim — but presents an offer re-signed onto a canonical URL that
-// is not in the catalog. The gate cannot name a tenant for that item, so it must
-// refuse rather than skip the item and serve the stored URL.
+// broker then sends the same key with the same offer_id, but presents that offer
+// re-signed onto a canonical URL that is not in the catalog. The gate cannot
+// trace the item to the seat, so it refuses the whole request before the claim
+// is read, and the stored URL is never served.
 func TestExecuteRelayReplay_UnresolvedOfferFailsClosed(t *testing.T) {
 	h := newTestHarness(t)
 	// allow_broker_relay defaults to FALSE, but that is not what this test turns
@@ -51,12 +51,12 @@ func TestExecuteRelayReplay_UnresolvedOfferFailsClosed(t *testing.T) {
 		t.Fatal("original response carries no retrieval endpoint")
 	}
 
-	// Same offer_id, so the claim's item-set digest matches; unknown
-	// canonical_url, so the item resolves to no tenant.
+	// Same offer_id, re-signed onto an unknown canonical_url, so the item
+	// resolves to no tenant.
 	unresolvable := missingResourceOffer(t, h, offer, "/articles/relay-not-in-catalog")
 	if unresolvable.GetOfferId() != offer.GetOfferId() {
-		t.Fatal("the replay body must carry the original offer_id, or the refusal " +
-			"could come from the changed-item-set check instead of the relay gate")
+		t.Fatal("the replay body must carry the original offer_id: the broker replays " +
+			"the agent's purchase of that offer")
 	}
 
 	relayClient := h.brokerRelayClient(t, "broker.unresolved.v1")
@@ -73,7 +73,7 @@ func TestExecuteRelayReplay_UnresolvedOfferFailsClosed(t *testing.T) {
 
 	// The refused relay changed nothing: no further charge, and the agent's own
 	// exact retry still replays the ORIGINAL response off the untouched claim.
-	assertBalanceThrough(t, h.ctx, h.billing, h.billingRef, "9.95")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, h.billingRef), "9.95")
 	retry, err := executeSingleItem(t, h, idem, offer)
 	if err != nil {
 		t.Fatalf("the agent's exact retry must still replay the original: %v", err)
@@ -88,12 +88,11 @@ func TestExecuteRelayReplay_UnresolvedOfferFailsClosed(t *testing.T) {
 // FIRST execution, where there is no stored response to protect and the rule is
 // all-or-nothing admission.
 //
-// The tenant that owns the resolvable item has allow_broker_relay=TRUE, so the
-// ordinary relay opt-out cannot produce the refusal. The resolvable item is sent
-// FIRST: the gate clears it against that tenant, then reaches the second item,
-// which resolves to no tenant at all. Only the unresolved arm can refuse this
-// request, and it must refuse the whole of it — the resolvable item does not
-// execute.
+// The seat has allow_broker_relay=TRUE, so the ordinary relay opt-out cannot
+// produce the refusal. The resolvable item is sent FIRST: the gate traces it to
+// the seat, then reaches the second item, which traces to nothing. Only the
+// unresolved arm can refuse this request, and it must refuse the whole of it —
+// the resolvable item does not execute.
 func TestExecuteRelayFresh_UnresolvedItemRefusesWholeBatch(t *testing.T) {
 	h := newTestHarness(t)
 	h.enableBrokerRelay(t, h.tenantID)

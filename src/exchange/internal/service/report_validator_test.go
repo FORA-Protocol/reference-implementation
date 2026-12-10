@@ -26,7 +26,6 @@ func baseObligation() repo.Obligation {
 		WindowSeconds:     86_400,
 		Deadline:          epoch.Add(24 * time.Hour),
 		EstimatedQuantity: 100,
-		QuantityTolerance: defaultQuantityTolerance,
 	}
 }
 
@@ -122,49 +121,35 @@ func TestReportValidator_TableDriven(t *testing.T) {
 			},
 			wantOutcome: repo.ValidationOutcomeValidated,
 		},
-		// ---- Tolerance -------------------------------------------------------
+		// ---- Quantity: not a check -------------------------------------------
+		// A report is a record of the quantity consumed, and the pinned protocol
+		// says the reported quantity is unrestricted: no check on it refuses a
+		// report. These rows are the regression guard: if a quantity check is ever
+		// reintroduced here, in either direction or for any sign, one of them fails.
 		{
-			name: "Tolerance_BoundaryPlus20",
+			name: "Quantity_FarAboveEstimate_Accepted",
 			mutate: func(in *ReportInput) {
-				in.Report.Usage.ConsumedQuantity = 120
+				in.Report.Usage.ConsumedQuantity = 1_000
 			},
 			wantOutcome: repo.ValidationOutcomeValidated,
 		},
 		{
-			name: "Tolerance_BoundaryMinus20",
+			name: "Quantity_FarBelowEstimate_Accepted",
 			mutate: func(in *ReportInput) {
-				in.Report.Usage.ConsumedQuantity = 80
-			},
-			wantOutcome: repo.ValidationOutcomeValidated,
-		},
-		{
-			name: "Tolerance_PlusTwentyOne_Rejected",
-			mutate: func(in *ReportInput) {
-				in.Report.Usage.ConsumedQuantity = 121
-			},
-			wantOutcome: repo.ValidationOutcomeRejectedTolerance,
-			wantKind:    exchange.KindInvalidRequest,
-			wantInMsg:   "outside",
-		},
-		{
-			name: "Tolerance_Negative_Rejected",
-			mutate: func(in *ReportInput) {
-				in.Report.Usage.ConsumedQuantity = -1
-			},
-			wantOutcome: repo.ValidationOutcomeRejectedTolerance,
-			wantInMsg:   "negative",
-		},
-		{
-			name: "Tolerance_ZeroEstimate_NonZeroConsumed_Rejected",
-			mutate: func(in *ReportInput) {
-				in.Obligation.EstimatedQuantity = 0
 				in.Report.Usage.ConsumedQuantity = 1
 			},
-			wantOutcome: repo.ValidationOutcomeRejectedTolerance,
-			wantInMsg:   "zero-estimate",
+			wantOutcome: repo.ValidationOutcomeValidated,
 		},
 		{
-			name: "Tolerance_ZeroEstimate_ZeroConsumed_Pass",
+			name: "Quantity_NoEstimate_NonZero_Accepted",
+			mutate: func(in *ReportInput) {
+				in.Obligation.EstimatedQuantity = 0
+				in.Report.Usage.ConsumedQuantity = 3
+			},
+			wantOutcome: repo.ValidationOutcomeValidated,
+		},
+		{
+			name: "Quantity_NoEstimate_Zero_Accepted",
 			mutate: func(in *ReportInput) {
 				in.Obligation.EstimatedQuantity = 0
 				in.Report.Usage.ConsumedQuantity = 0
@@ -172,29 +157,11 @@ func TestReportValidator_TableDriven(t *testing.T) {
 			wantOutcome: repo.ValidationOutcomeValidated,
 		},
 		{
-			// A stamped tolerance of 0 is an explicit exact-match policy, not
-			// "unset" — planObligation resolves a nil policy to the default
-			// before persisting, so 0 on the obligation is always deliberate. An
-			// exact report passes. (The ±20% default band is covered by the
-			// Tolerance_Boundary* cases, whose obligation carries the default.)
-			name: "Tolerance_ExactZero_ExactMatch_Passes",
+			name: "Quantity_Negative_Accepted",
 			mutate: func(in *ReportInput) {
-				in.Obligation.QuantityTolerance = 0
-				in.Report.Usage.ConsumedQuantity = 100
+				in.Report.Usage.ConsumedQuantity = -1
 			},
 			wantOutcome: repo.ValidationOutcomeValidated,
-		},
-		{
-			// Exact-match tolerance rejects any deviation, however small — the
-			// behaviour the ±20% default silently swallowed before the fix.
-			name: "Tolerance_ExactZero_OffByOne_Rejected",
-			mutate: func(in *ReportInput) {
-				in.Obligation.QuantityTolerance = 0
-				in.Report.Usage.ConsumedQuantity = 101
-			},
-			wantOutcome: repo.ValidationOutcomeRejectedTolerance,
-			wantKind:    exchange.KindInvalidRequest,
-			wantInMsg:   "outside",
 		},
 		// ---- Billing ID ------------------------------------------------------
 		{

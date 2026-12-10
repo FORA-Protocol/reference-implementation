@@ -18,7 +18,7 @@ import (
 // already claimed: it is a DOMAIN, not a URL.
 //
 // The value is routing input that reaches URL construction downstream — the
-// well-known endpoint resolver builds {scheme}://{exchange}/.well-known/fora.json
+// well-known endpoint resolver builds https://{exchange}/.well-known/fora.json
 // by concatenation — so a caller that can smuggle a path, query, or fragment past
 // this point picks the URL this service fetches rather than merely the host it
 // fetches from.

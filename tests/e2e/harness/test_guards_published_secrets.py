@@ -51,6 +51,7 @@ from .conftest import REPO_ROOT
 from .guard_harness import (
     GITLEAKS_ABSENT,
     SECRET_SCAN_CONFIG,
+    allowed_private_key_pem,
     commit_all,
     guard_marks,
     hold_back,
@@ -248,7 +249,7 @@ def test_a_key_in_an_allowlisted_doc_is_rejected(published_repo: Path) -> None:
     It is a case of its own rather than a seventh parameter above, and the
     distinction is not cosmetic. A parametrize list is evaluated when the module
     is imported, so resolving the path there would fail at import wherever
-    scripts/ is absent — the runner container — and pytest answers an import
+    the gate scripts are absent — the runner container — and pytest answers an import
     failure by aborting the whole session rather than skipping the module. That
     regression is what the sibling collection guard exists to catch; there is no
     sense re-introducing it in the file that closes this gap.
@@ -264,6 +265,26 @@ def test_a_key_in_an_allowlisted_doc_is_rejected(published_repo: Path) -> None:
     # non-zero without having scanned anything.
     assert "potential secrets in the published tree" in combined, combined
     assert "PASS" not in proc.stdout, proc.stdout
+
+
+def test_an_inline_allow_comment_does_not_hide_a_key(published_repo: Path) -> None:
+    """A ``gitleaks:allow`` comment on the key's line is inert.
+
+    gitleaks honours that comment unless it runs with --ignore-gitleaks-allow,
+    which the gate passes. An exemption belongs in .gitleaks.toml, with its
+    reason, so a key carrying the comment must still be a finding.
+    """
+    target = published_repo / "src" / "allowed.pem"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(allowed_private_key_pem())
+    run_git(published_repo, "add", "-f", "src/allowed.pem")
+    run_git(published_repo, "commit", "-qm", "plant an allowed key")
+
+    proc = _run_gate(published_repo)
+
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode != 0, combined
+    assert "potential secrets in the published tree" in combined, combined
 
 
 def test_a_key_in_an_unpublished_path_is_ignored(published_repo: Path) -> None:

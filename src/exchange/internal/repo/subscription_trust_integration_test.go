@@ -39,10 +39,26 @@ func TestSubscriptionTrustRepo_ScopeIsTenantScoped(t *testing.T) {
 	seedTenantRow(t, ctx, pool, "t-sub-b", "other-exchange.example")
 	const scope = "subscription:publisher.example:premium"
 	keyA, keyB := newRootKey(t), newRootKey(t)
-	if _, err := r.Create(ctx, repo.SubscriptionRecord{TenantID: "t-sub-a", Scope: scope, IssuerIdentity: "issuer.example", IssuerKeys: []ed25519.PublicKey{keyA}}); err != nil {
+	if _, err := r.Create(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-sub-a",
+			Scope:          scope,
+			IssuerIdentity: "issuer.example",
+			IssuerKeys:     []ed25519.PublicKey{keyA},
+		},
+	); err != nil {
 		t.Fatalf("Create A: %v", err)
 	}
-	if _, err := r.Create(ctx, repo.SubscriptionRecord{TenantID: "t-sub-b", Scope: scope, IssuerIdentity: "issuer.example", IssuerKeys: []ed25519.PublicKey{keyB}}); err != nil {
+	if _, err := r.Create(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-sub-b",
+			Scope:          scope,
+			IssuerIdentity: "issuer.example",
+			IssuerKeys:     []ed25519.PublicKey{keyB},
+		},
+	); err != nil {
 		t.Fatalf("Create B: %v", err)
 	}
 
@@ -53,7 +69,12 @@ func TestSubscriptionTrustRepo_ScopeIsTenantScoped(t *testing.T) {
 	if len(got.Issuers) != 1 || !got.Issuers[0].Key.Equal(keyA) || got.Issuers[0].Identity != "issuer.example" {
 		t.Fatalf("seat A returned %+v, want only keyA under issuer.example", got.Issuers)
 	}
-	if none, err := r.TrustedIssuersFor(ctx, "t-sub-a", "subscription:publisher.example:other"); err != nil || none != nil {
+	if none, err := r.TrustedIssuersFor(
+		ctx,
+		"t-sub-a",
+		"subscription:publisher.example:other",
+	); err != nil ||
+		none != nil {
 		t.Fatalf("unknown scope = %v, %v; want nil, nil", none, err)
 	}
 }
@@ -71,15 +92,39 @@ func TestSubscriptionTrustRepo_PutReplacesTheSeatsRecordOnly(t *testing.T) {
 	seedTenantRow(t, ctx, pool, "t-sub-b", "other-exchange.example")
 	const scope = "subscription:publisher.example:premium"
 	oldKey, newKey, keyB := newRootKey(t), newRootKey(t), newRootKey(t)
-	rec, err := r.Create(ctx, repo.SubscriptionRecord{TenantID: "t-sub-a", Scope: scope, IssuerIdentity: "issuer.example", IssuerKeys: []ed25519.PublicKey{oldKey}})
+	rec, err := r.Create(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-sub-a",
+			Scope:          scope,
+			IssuerIdentity: "issuer.example",
+			IssuerKeys:     []ed25519.PublicKey{oldKey},
+		},
+	)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, err := r.Create(ctx, repo.SubscriptionRecord{TenantID: "t-sub-b", Scope: scope, IssuerIdentity: "issuer.example", IssuerKeys: []ed25519.PublicKey{keyB}}); err != nil {
+	if _, err := r.Create(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-sub-b",
+			Scope:          scope,
+			IssuerIdentity: "issuer.example",
+			IssuerKeys:     []ed25519.PublicKey{keyB},
+		},
+	); err != nil {
 		t.Fatalf("Create B: %v", err)
 	}
 
-	put, err := r.Put(ctx, repo.SubscriptionRecord{TenantID: "t-sub-a", Scope: scope, IssuerIdentity: "rotated.example", IssuerKeys: []ed25519.PublicKey{newKey}})
+	put, err := r.Put(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-sub-a",
+			Scope:          scope,
+			IssuerIdentity: "rotated.example",
+			IssuerKeys:     []ed25519.PublicKey{newKey},
+		},
+	)
 	if err != nil || put.ID != rec.ID || put.IssuerIdentity != "rotated.example" {
 		t.Fatalf("Put over the existing record = %+v, %v; want the same id with the new issuer", put, err)
 	}
@@ -87,7 +132,12 @@ func TestSubscriptionTrustRepo_PutReplacesTheSeatsRecordOnly(t *testing.T) {
 	if len(got.Issuers) != 1 || !got.Issuers[0].Key.Equal(newKey) || got.Issuers[0].Identity != "rotated.example" {
 		t.Fatalf("after Put: %+v, want only newKey under rotated.example", got.Issuers)
 	}
-	if other, _ := r.TrustedIssuersFor(ctx, "t-sub-b", scope); len(other.Issuers) != 1 || !other.Issuers[0].Key.Equal(keyB) {
+	if other, _ := r.TrustedIssuersFor(
+		ctx,
+		"t-sub-b",
+		scope,
+	); len(other.Issuers) != 1 ||
+		!other.Issuers[0].Key.Equal(keyB) {
 		t.Fatalf("Put under seat A touched seat B: %+v", other.Issuers)
 	}
 }
@@ -103,7 +153,15 @@ func TestSubscriptionTrustRepo_EndIsTenantKeyed(t *testing.T) {
 	seedTenantRow(t, ctx, pool, "t-sub-b", "other-exchange.example")
 	const scope = "subscription:publisher.example:premium"
 	newKey := newRootKey(t)
-	rec, err := r.Create(ctx, repo.SubscriptionRecord{TenantID: "t-sub-a", Scope: scope, IssuerIdentity: "issuer.example", IssuerKeys: []ed25519.PublicKey{newKey}})
+	rec, err := r.Create(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-sub-a",
+			Scope:          scope,
+			IssuerIdentity: "issuer.example",
+			IssuerKeys:     []ed25519.PublicKey{newKey},
+		},
+	)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -136,13 +194,43 @@ func TestSubscriptionTrustRepo_RefusalsAreSentinels(t *testing.T) {
 	seedTenantRow(t, ctx, pool, "t-sub-a", "exchange.example")
 	const scope = "subscription:publisher.example:premium"
 	newKey := newRootKey(t)
-	if _, err := r.Create(ctx, repo.SubscriptionRecord{TenantID: "t-sub-a", Scope: scope, IssuerIdentity: "issuer.example", IssuerKeys: []ed25519.PublicKey{newKey}}); err != nil {
+	if _, err := r.Create(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-sub-a",
+			Scope:          scope,
+			IssuerIdentity: "issuer.example",
+			IssuerKeys:     []ed25519.PublicKey{newKey},
+		},
+	); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, err := r.Create(ctx, repo.SubscriptionRecord{TenantID: "t-sub-a", Scope: scope, IssuerIdentity: "x", IssuerKeys: []ed25519.PublicKey{newKey}}); !errors.Is(err, repo.ErrSubscriptionRecordExists) {
+	if _, err := r.Create(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-sub-a",
+			Scope:          scope,
+			IssuerIdentity: "x",
+			IssuerKeys:     []ed25519.PublicKey{newKey},
+		},
+	); !errors.Is(
+		err,
+		repo.ErrSubscriptionRecordExists,
+	) {
 		t.Fatalf("second Create for the (tenant, scope) = %v, want ErrSubscriptionRecordExists", err)
 	}
-	if _, err := r.Create(ctx, repo.SubscriptionRecord{TenantID: "t-missing", Scope: scope, IssuerIdentity: "x", IssuerKeys: []ed25519.PublicKey{newKey}}); !errors.Is(err, repo.ErrTenantNotFound) {
+	if _, err := r.Create(
+		ctx,
+		repo.SubscriptionRecord{
+			TenantID:       "t-missing",
+			Scope:          scope,
+			IssuerIdentity: "x",
+			IssuerKeys:     []ed25519.PublicKey{newKey},
+		},
+	); !errors.Is(
+		err,
+		repo.ErrTenantNotFound,
+	) {
 		t.Fatalf("Create under an unknown tenant = %v, want ErrTenantNotFound", err)
 	}
 	for name, bad := range map[string]repo.SubscriptionRecord{

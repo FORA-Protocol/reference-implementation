@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing/tigerbeetle"
@@ -34,10 +35,14 @@ type TigerBeetleOptions struct {
 // NewTigerBeetleAdapter builds an adapter from opts. It returns an error for an
 // empty, duplicated or unsupported currency list: those are boot-time
 // misconfigurations, and an adapter that started anyway would derive account ids
-// for a currency it cannot map to a ledger.
+// for a currency it cannot map to a ledger. An id namespace with a NUL byte is
+// refused too (see seatPrefix).
 func NewTigerBeetleAdapter(opts TigerBeetleOptions) (*TigerBeetleAdapter, error) {
 	if len(opts.Currencies) == 0 {
 		return nil, fmt.Errorf("billing: tigerbeetle adapter needs at least one currency")
+	}
+	if strings.Contains(opts.IDNamespace, tigerbeetle.ScopeSeparator) {
+		return nil, fmt.Errorf("billing: id namespace: %w", errNULInID)
 	}
 	ledgers := make(map[string]uint32, len(opts.Currencies))
 	for _, currency := range opts.Currencies {

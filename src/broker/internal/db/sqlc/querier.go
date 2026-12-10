@@ -38,6 +38,11 @@ type Querier interface {
 	// needed to keep this cheap.
 	SelectionsOfferingOffer(ctx context.Context, arg SelectionsOfferingOfferParams) ([]BrokerSelectionLog, error)
 	UpsertExchange(ctx context.Context, arg UpsertExchangeParams) (BrokerExchange, error)
+	// The seat registry file's upsert. It updates an existing row only when the
+	// row has the entry's domain, so an entry can never move another exchange's
+	// id to its own domain. No row comes back when the id belongs to another
+	// domain.
+	UpsertTenantFileExchange(ctx context.Context, arg UpsertTenantFileExchangeParams) (BrokerExchange, error)
 }
 
 var _ Querier = (*Queries)(nil)

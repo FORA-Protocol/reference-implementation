@@ -22,8 +22,9 @@ from .protocol_documents import wba_directory_at
 # ADR-008 D5 — declare stack-isolation contract.
 pytestmark = pytest.mark.stack_isolation("shared-without-cleanup")
 
-#: BROKER_REVOCATION_URL in docker-compose.e2e.yml: the list at the Broker's https
-#: origin, where the capture proxy answers for it.
+#: The revocation_url the Broker derives from BROKER_PUBLIC_ORIGIN in
+#: docker-compose.e2e.yml: the list at the Broker's https origin, where the capture
+#: proxy answers for it.
 _EXPECTED_REVOCATION_URL = f"https://broker{REVOCATION_PATH}"
 
 

@@ -5,17 +5,19 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/auth"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/dashboard"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/web"
 )
 
 // handlers are the console's transports over its services: its own pages, the
 // read of the account's registrations in front of each of them, the dashboard's
-// pages, and the wizard's JSON routes.
+// pages, the wizard's JSON routes, and the static files the pages load.
 type handlers struct {
 	pages         *web.Handler
 	registrations *web.RegistrationsReader
 	dash          *web.DashboardHandler
 	api           *web.WizardAPI
+	static        http.Handler
 }
 
 // route is one gated route: its ServeMux pattern and the handler it serves.
@@ -64,20 +66,27 @@ var wizardRoutes = []route{
 
 // routes is the console's routing table, and the gating is its shape.
 //
-// It is worth reading as one piece: the sign-in routes, the styles and the key
-// directory are open, everything else needs a session, and everything that
-// reads or writes a registration needs a session whose address the provider
-// verified. Every publisher page is drawn from the account's registrations,
-// read once in front of it. Nothing is gated twice and nothing is left ungated
-// by being added to the wrong group -- a route is in exactly one of them.
-func routes(signin *auth.Handler, h handlers, directory http.Handler) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthz)
+// It is worth reading as one piece: the health check and the key directory
+// answer on any hostname, and every other route runs behind the tenant
+// middleware. Behind it, the sign-in routes and the styles are open,
+// everything else needs a session, and everything that reads or writes a
+// registration needs a session whose address the provider verified. Every
+// publisher page is drawn from the account's registrations, read once in front
+// of it. Nothing is gated twice and nothing is left ungated by being added to
+// the wrong group -- a route is in exactly one of them.
+func routes(signin *auth.Handler, h handlers, directory http.Handler, tenants *tenant.Map) http.Handler {
+	outer := http.NewServeMux()
+	outer.HandleFunc("GET /healthz", healthz)
 	// Unsigned and unauthenticated, deliberately: it carries a public key, and
 	// the party that most needs to read it -- the Exchange -- has no session
-	// here and never will.
-	mux.Handle("GET "+DirectoryPath, directory)
-	mux.Handle("GET "+web.StaticPrefix, web.StaticHandler())
+	// here and never will. It is not behind the tenant middleware: the
+	// Exchange reads it at CONSOLE_DIRECTORY_ORIGIN, which need not be a
+	// tenant's hostname, and it verifies the tenant lookup itself with it, so
+	// the lookup could never succeed if the directory waited for one.
+	outer.Handle("GET "+DirectoryPath, directory)
+	mux := http.NewServeMux()
+	outer.Handle("/", tenants.Middleware(mux))
+	mux.Handle("GET "+web.StaticPrefix, h.static)
 	signin.RegisterRoutes(mux)
 
 	// Signed in, address unconfirmed: the person can read why and sign out,
@@ -98,5 +107,5 @@ func routes(signin *auth.Handler, h handlers, directory http.Handler) http.Handl
 			http.HandlerFunc(web.APIUnauthorized),
 			signin.RequireVerifiedEmailOr(http.HandlerFunc(web.APIEmailUnverified), rt.serve(h))))
 	}
-	return mux
+	return outer
 }

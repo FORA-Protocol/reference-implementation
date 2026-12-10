@@ -26,6 +26,19 @@ const confResourceOwner = "conf-owner"
 // so one constant covers both factories.
 const confCurrency = billing.DemoCurrency
 
+// confTenant is the seat every conformance account belongs to, and confSeat is
+// its Seat: the namespace is the tenant id and a colon, as on a seat created
+// after the namespace column. The persisted ledger derives every id under it;
+// the in-memory tier ignores it.
+const confTenant = "conf-tenant"
+
+var confSeat = billing.Seat{TenantID: confTenant, LedgerNamespace: confTenant + ":"}
+
+// seatAcct names ref's account on the conformance seat.
+func seatAcct(ref string) billing.AgentAccount {
+	return billing.AgentAccount{Seat: confSeat, BillingRef: ref}
+}
+
 type conformanceSeed struct {
 	Balances map[string]billing.Amount
 	Quotas   map[string]int64
@@ -72,6 +85,7 @@ func runAdapterConformance(t *testing.T, f adapterFactory) {
 		t.Run("EnsureAgentAccount_Idempotent_ZeroBalance", func(t *testing.T) { confEnsureAgentAccount(t, f) })
 		t.Run("EnsureAgentAccount_FundedAccount_BalancePreserved", func(t *testing.T) { confEnsureAgentAccountFunded(t, f) })
 		t.Run("EnsureAgentAccount_EmptyRef_Rejected", func(t *testing.T) { confEnsureAgentAccountEmptyRef(t, f) })
+		t.Run("Seats_DistinctRefs_SeparateBalances", func(t *testing.T) { confSeatsDistinctRefs(t, f) })
 		t.Run("Credit_FundsSpendable", func(t *testing.T) { confCreditFundsSpendable(t, f) })
 		t.Run("Credit_SameKey_NoDoubleCredit", func(t *testing.T) { confCreditSameKeyNoDouble(t, f) })
 		t.Run("Credit_DistinctKeys_Accumulate", func(t *testing.T) { confCreditDistinctKeys(t, f) })
@@ -127,6 +141,7 @@ func seedTen(t *testing.T, f adapterFactory) billing.Adapter {
 func authHold(t *testing.T, a billing.Adapter, qty int64, key string) string {
 	t.Helper()
 	res, err := a.Authorize(context.Background(), billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.05", "USD"), Quantity: qty,
 		IdempotencyKey: key, ResourceOwnerID: confResourceOwner,
 	})
@@ -151,7 +166,7 @@ func assertBalance(t *testing.T, a billing.Adapter, want string) {
 // assertBalanceFor asserts the settled USD balance of an arbitrary billing_ref.
 func assertBalanceFor(t *testing.T, a billing.Adapter, ref, want string) {
 	t.Helper()
-	bal, err := a.GetBalance(context.Background(), ref, confCurrency)
+	bal, err := a.GetBalance(context.Background(), confSeat, ref, confCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(%q): %v", ref, err)
 	}
@@ -167,7 +182,7 @@ func confRecordDebits(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
 	id := authHold(t, a, 10, "k-auth") // reserve 0.05 * 10 = 0.50
 	assertBalance(t, a, "10.00")       // unchanged after Authorize
-	if err := a.Record(ctx, id, 10, "k-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 10, "k-rec"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	assertBalance(t, a, "9.50")
@@ -178,17 +193,19 @@ func confReleaseFrees(t *testing.T, f adapterFactory) {
 	a := f.new(conformanceSeed{Balances: map[string]billing.Amount{"ag": mustAmount(t, "1.00", "USD")}})
 	id := authHold(t, a, 12, "k-hold") // reserve 0.60; available now 0.40
 	denied, _ := a.Authorize(ctx, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.50", "USD"), Quantity: 1,
 		IdempotencyKey: "k-x", ResourceOwnerID: confResourceOwner,
 	})
 	if denied.Approved {
 		t.Fatal("expected denial while 0.60 reserved (available 0.40 < 0.50)")
 	}
-	if err := a.Release(ctx, id, "k-hold"); err != nil {
+	if err := a.Release(ctx, confSeat, id, "k-hold"); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	assertBalance(t, a, "1.00")
 	ok, _ := a.Authorize(ctx, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.50", "USD"), Quantity: 1,
 		IdempotencyKey: "k-y", ResourceOwnerID: confResourceOwner,
 	})
@@ -218,6 +235,7 @@ func authDenied(t *testing.T, a billing.Adapter, req billing.AuthorizeRequest) {
 func confCurrencyMismatch(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
 	authDenied(t, a, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.05", "EUR"), Quantity: 1,
 		IdempotencyKey: "k-cur", ResourceOwnerID: confResourceOwner,
 	})
@@ -231,13 +249,14 @@ func confZeroCost(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	res, err := a.Authorize(ctx, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.00", "USD"), Quantity: 5,
 		IdempotencyKey: "k-zero", ResourceOwnerID: confResourceOwner,
 	})
 	if err != nil || !res.Approved {
 		t.Fatalf("zero-cost authorize: approved=%v err=%v", res.Approved, err)
 	}
-	if err := a.Record(ctx, res.BillingID, 5, "k-zero-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, res.BillingID, 5, "k-zero-rec"); err != nil {
 		t.Fatalf("record zero-cost: %v", err)
 	}
 	assertBalance(t, a, "10.00")
@@ -250,6 +269,7 @@ func confZeroCost(t *testing.T, f adapterFactory) {
 func confUnknownAgentDenied(t *testing.T, f adapterFactory) {
 	a := f.new(conformanceSeed{Balances: map[string]billing.Amount{}})
 	authDenied(t, a, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ghost", UnitCost: mustAmount(t, "0.05", "USD"), Quantity: 1,
 		IdempotencyKey: "k-ghost", ResourceOwnerID: confResourceOwner,
 	})
@@ -264,6 +284,7 @@ func confUnknownAgentDenied(t *testing.T, f adapterFactory) {
 func confEmptyRefDenied(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
 	authDenied(t, a, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "", UnitCost: mustAmount(t, "0.05", "USD"), Quantity: 1,
 		IdempotencyKey: "k-noref", ResourceOwnerID: confResourceOwner,
 	})
@@ -275,6 +296,7 @@ func confEmptyRefDenied(t *testing.T, f adapterFactory) {
 func confEmptyKeyDenied(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
 	authDenied(t, a, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.05", "USD"), Quantity: 1,
 		IdempotencyKey: "", ResourceOwnerID: confResourceOwner,
 	})
@@ -286,6 +308,7 @@ func confEmptyKeyExecutesFresh(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	req := billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.05", "USD"), Quantity: 1,
 		IdempotencyKey: "", ResourceOwnerID: confResourceOwner,
 	}
@@ -315,6 +338,7 @@ func confAuthorizeIdempotent(t *testing.T, f adapterFactory) {
 	// Single reservation (0.05): a distinct-key Authorize for exactly the
 	// remaining 0.95 must be approved. Two reservations (0.10) would deny it.
 	res, _ := a.Authorize(ctx, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.95", "USD"), Quantity: 1,
 		IdempotencyKey: "k-other", ResourceOwnerID: confResourceOwner,
 	})
@@ -327,7 +351,7 @@ func confReauthorizeAfterRelease(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	first := authHold(t, a, 1, "k-retry")
-	if err := a.Release(ctx, first, "k-retry"); err != nil {
+	if err := a.Release(ctx, confSeat, first, "k-retry"); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	// Same key after Release must mint a FRESH id (the prior hold was voided).
@@ -335,7 +359,7 @@ func confReauthorizeAfterRelease(t *testing.T, f adapterFactory) {
 	if first == second {
 		t.Fatalf("same-key Authorize after Release reused voided id %q (charge-leak)", first)
 	}
-	if err := a.Record(ctx, second, 1, "k-retry-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, second, 1, "k-retry-rec"); err != nil {
 		t.Fatalf("record after re-authorize: %v", err)
 	}
 	assertBalance(t, a, "9.95") // charged once on the fresh hold
@@ -345,7 +369,7 @@ func confReauthorizeAfterRecord(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	first := authHold(t, a, 1, "k-retry")
-	if err := a.Record(ctx, first, 1, "k-retry-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, first, 1, "k-retry-rec"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	// Record frees the dedup key just like Release: a same-key Authorize after
@@ -354,7 +378,7 @@ func confReauthorizeAfterRecord(t *testing.T, f adapterFactory) {
 	if first == second {
 		t.Fatalf("same-key Authorize after Record reused settled id %q", first)
 	}
-	if err := a.Record(ctx, second, 1, "k-retry-rec-2"); err != nil {
+	if err := a.Record(ctx, confSeat, second, 1, "k-retry-rec-2"); err != nil {
 		t.Fatalf("record after re-authorize: %v", err)
 	}
 	assertBalance(t, a, "9.90") // two distinct 0.05 holds settled
@@ -364,10 +388,10 @@ func confRecordIdempotent(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	id := authHold(t, a, 10, "k-auth")
-	if err := a.Record(ctx, id, 10, "k-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 10, "k-rec"); err != nil {
 		t.Fatalf("record 1: %v", err)
 	}
-	if err := a.Record(ctx, id, 10, "k-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 10, "k-rec"); err != nil {
 		t.Fatalf("record replay (same key) must be a no-op success, got %v", err)
 	}
 	assertBalance(t, a, "9.50") // debited once
@@ -377,10 +401,10 @@ func confReleaseIdempotent(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := f.new(conformanceSeed{Balances: map[string]billing.Amount{"ag": mustAmount(t, "1.00", "USD")}})
 	id := authHold(t, a, 1, "k-auth")
-	if err := a.Release(ctx, id, "k-rel"); err != nil {
+	if err := a.Release(ctx, confSeat, id, "k-rel"); err != nil {
 		t.Fatalf("release 1: %v", err)
 	}
-	if err := a.Release(ctx, id, "k-rel"); err != nil {
+	if err := a.Release(ctx, confSeat, id, "k-rel"); err != nil {
 		t.Fatalf("release replay (same key) must be a no-op success, got %v", err)
 	}
 	assertBalance(t, a, "1.00")
@@ -388,14 +412,23 @@ func confReleaseIdempotent(t *testing.T, f adapterFactory) {
 
 func confReleaseUnknown(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
-	if err := a.Release(context.Background(), "no-such-id", "k"); !errors.Is(err, billing.ErrUnknownBillingID) {
+	if err := a.Release(context.Background(), confSeat, "no-such-id", "k"); !errors.Is(err, billing.ErrUnknownBillingID) {
 		t.Fatalf("Release(unknown) = %v, want ErrUnknownBillingID", err)
 	}
 }
 
 func confRecordUnknown(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
-	if err := a.Record(context.Background(), "no-such-id", 1, "k"); !errors.Is(err, billing.ErrUnknownBillingID) {
+	if err := a.Record(
+		context.Background(),
+		confSeat,
+		"no-such-id",
+		1,
+		"k",
+	); !errors.Is(
+		err,
+		billing.ErrUnknownBillingID,
+	) {
 		t.Fatalf("Record(unknown) = %v, want ErrUnknownBillingID", err)
 	}
 }
@@ -406,10 +439,10 @@ func confRefundFull(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	id := authHold(t, a, 10, "k-auth")
-	if err := a.Record(ctx, id, 10, "k-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 10, "k-rec"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	if err := a.Refund(ctx, id, mustAmount(t, "0.50", "USD"), "dispute", "k-ref"); err != nil {
+	if err := a.Refund(ctx, confSeat, id, mustAmount(t, "0.50", "USD"), "dispute", "k-ref"); err != nil {
 		t.Fatalf("refund: %v", err)
 	}
 	assertBalance(t, a, "10.00")
@@ -419,10 +452,10 @@ func confRefundPartial(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	id := authHold(t, a, 20, "k-auth") // reserve 1.00
-	if err := a.Record(ctx, id, 20, "k-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 20, "k-rec"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	if err := a.Refund(ctx, id, mustAmount(t, "0.30", "USD"), "partial", "k-ref"); err != nil {
+	if err := a.Refund(ctx, confSeat, id, mustAmount(t, "0.30", "USD"), "partial", "k-ref"); err != nil {
 		t.Fatalf("refund: %v", err)
 	}
 	assertBalance(t, a, "9.30") // net charge 0.70
@@ -432,13 +465,13 @@ func confRefundIdempotent(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	id := authHold(t, a, 10, "k-auth")
-	if err := a.Record(ctx, id, 10, "k-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 10, "k-rec"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	if err := a.Refund(ctx, id, mustAmount(t, "0.50", "USD"), "dispute", "k-ref"); err != nil {
+	if err := a.Refund(ctx, confSeat, id, mustAmount(t, "0.50", "USD"), "dispute", "k-ref"); err != nil {
 		t.Fatalf("refund 1: %v", err)
 	}
-	if err := a.Refund(ctx, id, mustAmount(t, "0.50", "USD"), "dispute", "k-ref"); err != nil {
+	if err := a.Refund(ctx, confSeat, id, mustAmount(t, "0.50", "USD"), "dispute", "k-ref"); err != nil {
 		t.Fatalf("refund replay (same key) must be a no-op success, got %v", err)
 	}
 	assertBalance(t, a, "10.00") // credited once
@@ -448,18 +481,28 @@ func confRefundCumulative(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	id := authHold(t, a, 20, "k-auth") // reserve 1.00
-	if err := a.Record(ctx, id, 20, "k-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 20, "k-rec"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	// Three 0.30 partials accumulate against the 1.00 recorded charge.
 	for i, key := range []string{"k-r1", "k-r2", "k-r3"} {
-		if err := a.Refund(ctx, id, mustAmount(t, "0.30", "USD"), "partial", key); err != nil {
+		if err := a.Refund(ctx, confSeat, id, mustAmount(t, "0.30", "USD"), "partial", key); err != nil {
 			t.Fatalf("refund %d: %v", i+1, err)
 		}
 	}
 	assertBalance(t, a, "9.90") // 10.00 - 1.00 recorded + 0.90 refunded
 	// A fourth 0.30 pushes cumulative refunds to 1.20 > 1.00 recorded.
-	if err := a.Refund(ctx, id, mustAmount(t, "0.30", "USD"), "partial", "k-r4"); !errors.Is(err, billing.ErrRefundExceedsRecord) {
+	if err := a.Refund(
+		ctx,
+		confSeat,
+		id,
+		mustAmount(t, "0.30", "USD"),
+		"partial",
+		"k-r4",
+	); !errors.Is(
+		err,
+		billing.ErrRefundExceedsRecord,
+	) {
 		t.Fatalf("4th refund = %v, want ErrRefundExceedsRecord", err)
 	}
 	assertBalance(t, a, "9.90") // unchanged after the rejected refund
@@ -467,7 +510,7 @@ func confRefundCumulative(t *testing.T, f adapterFactory) {
 
 func confRefundUnknown(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
-	err := a.Refund(context.Background(), "no-such-id", mustAmount(t, "0.05", "USD"), "x", "k")
+	err := a.Refund(context.Background(), confSeat, "no-such-id", mustAmount(t, "0.05", "USD"), "x", "k")
 	if !errors.Is(err, billing.ErrUnknownBillingID) {
 		t.Fatalf("Refund(unknown) = %v, want ErrUnknownBillingID", err)
 	}
@@ -476,7 +519,7 @@ func confRefundUnknown(t *testing.T, f adapterFactory) {
 func confRefundBeforeRecord(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
 	id := authHold(t, a, 10, "k-auth") // held, never recorded
-	err := a.Refund(context.Background(), id, mustAmount(t, "0.50", "USD"), "x", "k-ref")
+	err := a.Refund(context.Background(), confSeat, id, mustAmount(t, "0.50", "USD"), "x", "k-ref")
 	if !errors.Is(err, billing.ErrRefundBeforeRecord) {
 		t.Fatalf("Refund(held-not-recorded) = %v, want ErrRefundBeforeRecord", err)
 	}
@@ -486,10 +529,20 @@ func confRefundExceeds(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := seedTen(t, f)
 	id := authHold(t, a, 10, "k-auth") // recorded 0.50
-	if err := a.Record(ctx, id, 10, "k-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 10, "k-rec"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	if err := a.Refund(ctx, id, mustAmount(t, "0.60", "USD"), "x", "k-ref"); !errors.Is(err, billing.ErrRefundExceedsRecord) {
+	if err := a.Refund(
+		ctx,
+		confSeat,
+		id,
+		mustAmount(t, "0.60", "USD"),
+		"x",
+		"k-ref",
+	); !errors.Is(
+		err,
+		billing.ErrRefundExceedsRecord,
+	) {
 		t.Fatalf("Refund(0.60 > recorded 0.50) = %v, want ErrRefundExceedsRecord", err)
 	}
 	assertBalance(t, a, "9.50") // unchanged

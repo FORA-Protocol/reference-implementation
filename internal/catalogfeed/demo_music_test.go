@@ -41,16 +41,35 @@ func requireMusicAlternatives(t *testing.T, track Record) {
 		name, rate                   string
 		functions, users, prohibited []string
 	}{
-		{"Online Creator", "29", []string{"sync", "stream"}, []string{"individual"}, []string{"ai-train", "advertising", "broadcast"}},
-		{"Broadcast", "450", []string{"sync", "broadcast", "stream"}, []string{"broadcaster", "commercial_entity"}, []string{"ai-train", "advertising"}},
-		{"Advertising", "1200", []string{"sync", "advertising", "broadcast", "stream"}, []string{"commercial_entity"}, []string{"ai-train", "editorial"}},
+		{
+			"Online Creator",
+			"29",
+			[]string{"sync", "stream"},
+			[]string{"individual"},
+			[]string{"ai-train", "advertising", "broadcast"},
+		},
+		{
+			"Broadcast",
+			"450",
+			[]string{"sync", "broadcast", "stream"},
+			[]string{"broadcaster", "commercial_entity"},
+			[]string{"ai-train", "advertising"},
+		},
+		{
+			"Advertising",
+			"1200",
+			[]string{"sync", "advertising", "broadcast", "stream"},
+			[]string{"commercial_entity"},
+			[]string{"ai-train", "editorial"},
+		},
 	}
 	for i, want := range wants {
 		term := track.Terms[i]
 		if term.Semantics != "reference_only" || len(term.Scopes) != 0 {
 			t.Errorf("%s must reference its document without hiding behind scopes", want.name)
 		}
-		if term.Pricing == nil || *term.Pricing != (Pricing{Model: "flat", Rate: want.rate, Currency: "EUR", Metering: "none"}) {
+		if term.Pricing == nil ||
+			*term.Pricing != (Pricing{Model: "flat", Rate: want.rate, Currency: "EUR", Metering: "none"}) {
 			t.Errorf("%s pricing = %+v, want flat EUR %s with metering none", want.name, term.Pricing, want.rate)
 		}
 		if !slices.Equal(term.Functions, want.functions) || !slices.Equal(term.UserTypes, want.users) ||

@@ -36,11 +36,18 @@ pytestmark = pytest.mark.stack_isolation("isolated")
 
 CATALOG_DIR = Path(__file__).resolve().parent / "fixtures" / "catalog"
 
-FEEDS = ("philosophy.jsonl", "music.jsonl", "sfx.jsonl", "archive.jsonl")
+FEEDS = (
+    "philosophy.jsonl",
+    "music.jsonl",
+    "sfx.jsonl",
+    "archive.jsonl",
+    "annex.jsonl",
+    "gallery.jsonl",
+)
 
-EXPECTED_CURRENCIES = {"EUR": 23, "USD": 11, "GBP": 6}
-EXPECTED_RECORDS = 28
-EXPECTED_TERMS = 40
+EXPECTED_CURRENCIES = {"EUR": 33, "USD": 11, "GBP": 6}
+EXPECTED_RECORDS = 34
+EXPECTED_TERMS = 50
 
 
 def _records(name: str) -> list[dict]:

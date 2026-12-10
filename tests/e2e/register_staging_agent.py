@@ -65,7 +65,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tests" / "e2e"))
 
 from harness.exchanges import recipient_of  # noqa: E402
-from harness.httpsig_signer import load_keypair  # noqa: E402
+from harness.httpsig_signer import staging_agent_signer  # noqa: E402
 from harness.sdk_client import deployed_account_client  # noqa: E402
 from harness.seed_accounts import SeedRegistrationError, register_account  # noqa: E402
 from harness.urls import bare_host  # noqa: E402
@@ -90,13 +90,9 @@ def main() -> None:
     # The registration names the Exchange it is meant for: the host of the URL it
     # is sent to, because a deployed Exchange is reached at its own identity.
     exchange = recipient_of(exchange_url)
-    key_path = Path(_require_env("FORA_STAGING_AGENT_KEY"))
-    if not key_path.is_file():
-        msg = f"agent key not found: {key_path} — run gen-keys.sh"
-        raise SystemExit(msg)
     # The keyfile's kid names the agent in messages; Register carries no
     # requester, so it is never sent.
-    agent_id, _key = load_keypair(key_path)
+    agent_id, signer = staging_agent_signer(Path(_require_env("FORA_STAGING_AGENT_KEY")))
 
     print(f"registering billing account at {exchange}", file=sys.stderr)
     # registration_data carries the operator's business details. Where the
@@ -104,9 +100,7 @@ def main() -> None:
     # schema does not name is refused along with a missing required one — so
     # this sends exactly what a published schema asks for and nothing extra.
     data = {"legal_entity": SMOKE_AGENT_LEGAL_ENTITY}
-    with closing(
-        deployed_account_client(exchange_url, agent_id=agent_id, key_path=key_path)
-    ) as client:
+    with closing(deployed_account_client(exchange_url, agent_id=agent_id, signer=signer)) as client:
         try:
             billing_ref, active = register_account(client, exchange, agent_id, data=data)
         except SeedRegistrationError as exc:

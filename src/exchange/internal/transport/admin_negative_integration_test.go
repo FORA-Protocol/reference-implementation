@@ -112,7 +112,8 @@ func TestAdmin_ValidateInterceptor_RejectsOutOfRange(t *testing.T) {
 		}},
 		{"notes_too_long", "notes", func() error {
 			_, err := admin.SetTenantFeeRate(h.ctx, connect.NewRequest(&foraadminv1.SetTenantFeeRateRequest{
-				Ver: helpers.ProtocolVersion, Rate: &foraadminv1.TenantFeeRate{TenantId: h.tenantID, FeeRateBps: 100, Notes: &longNote},
+				Ver:  helpers.ProtocolVersion,
+				Rate: &foraadminv1.TenantFeeRate{TenantId: h.tenantID, FeeRateBps: 100, Notes: &longNote},
 			}))
 			return err
 		}},

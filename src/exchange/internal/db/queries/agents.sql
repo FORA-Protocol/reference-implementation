@@ -10,22 +10,15 @@ ON CONFLICT (agent_id) DO UPDATE
         requester_type = EXCLUDED.requester_type
 RETURNING *;
 
--- name: SetAgentBillingRef :one
--- Stores the billing account id for an agent, plus the digest of the licensing
--- terms the registration accepted, first write wins. The billing_ref IS NULL
--- guard makes a repeat call a no-op (zero rows → pgx.ErrNoRows), so a stored ref
--- is never overwritten (ADR-021 D4).
---
--- Both columns are written by this ONE guarded statement, so first-write-wins
--- covers them together and the account can never end up carrying a billing_ref
--- from one registration and an accepted digest from another. The digest is NULL
--- when the Exchange published none at the time.
---
--- Neither column appears in UpsertAgent's update list: a key rotation re-upsert
--- must leave both intact (ADR-021 D3).
-UPDATE fora.agents
-   SET billing_ref = $2,
-       accepted_terms_digest = $3
- WHERE agent_id = $1
-   AND billing_ref IS NULL
-RETURNING *;
+-- name: GetAgentOnTenant :one
+-- The agent row and its registration on one seat, in one read: the paid path
+-- and the account RPCs need both and read them together (ADR-026 S2). The
+-- registration columns are NULL when the agent has not registered on that seat.
+SELECT a.agent_id, a.public_key, a.discovery_url, a.requester_type, a.registered_at,
+       r.billing_ref AS registration_billing_ref,
+       r.accepted_terms_digest AS registration_accepted_terms_digest,
+       r.registered_at AS registration_registered_at
+  FROM fora.agents a
+  LEFT JOIN fora.agent_registrations r
+    ON r.agent_id = a.agent_id AND r.tenant_id = sqlc.arg(tenant_id)
+ WHERE a.agent_id = sqlc.arg(agent_id);

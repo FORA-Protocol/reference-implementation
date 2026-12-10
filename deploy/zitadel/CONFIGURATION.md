@@ -164,17 +164,17 @@ the Zitadel console is undone by the next run.
 |---|---|---|
 | Title of the sign-in page and of the two sign-up pages | FORA Developers | FORA Publishers |
 | Four account emails — sign-up, address verification, password reset, password changed | FORA developer wording for the subject, title, inbox preview, greeting, body, button and footer | FORA publisher wording for the subject, title, inbox preview, greeting, body, button and footer |
-| Colours | Light background `#fafafa`, dark text `#12121a`, primary buttons `#4f6df5`, errors `#cd3d56` | [FORA website](https://fora-protocol.org/): sign-in background `#0a0a0f`, email background `#12121a` (the console's panels), text `#e8e8f0`, primary buttons `#4f6df5`, errors `#ff8a80` |
+| Colours | Light background `#fafafa`, dark text `#12121a`, primary buttons `#3d58d6` with white text, links `#3d58d6`, errors `#cd3d56` | [FORA website](https://fora-protocol.org/): sign-in background `#0a0a0f`, email background `#12121a` (the console's panels), text `#e8e8f0`, primary buttons `#3d58d6` with white text, links `#9aaeff`, errors `#ff8a80` |
 | Theme mode | Always light | Always dark, so native input borders and disabled controls remain visible |
-| Login header | Small `fora protocol` label at the top left; centered symbol removed | Small `fora protocol` wordmark at the top left |
-| Logo and icon | compact dark `fora protocol` wordmark as logo; FORA mark as icon | compact `fora protocol` wordmark as logo; white FORA mark as icon |
+| Login header | The FORA lockup at the top left, in place of the centered logo | The FORA lockup at the top left, in place of the centered logo |
+| Logo and icon | The lockup for light backgrounds (PNG) as logo, on the pages and in the emails; the compact FORA seal as icon | The lockup for dark backgrounds as logo: the SVG on the pages, the PNG in the emails; the compact FORA seal as icon |
 | Font | Instrument Sans | Instrument Sans |
 | Languages | English only | English only |
 
 English only is not cosmetic: without it, Zitadel picks a language from the browser,
 and with none given it falls back to the first language it knows, Bulgarian, for the
-sign-up email. The marks and the font are in `deploy/zitadel/bootstrap/branding/`,
-with their sources and licences.
+sign-up email. The logos, the icon and the font are in
+`deploy/zitadel/bootstrap/branding/`, with their sources and licences.
 
 The publisher welcome email has the subject `Welcome to FORA Publishers` and a
 `Set up your account` button. It explains that the account is for the FORA publisher
@@ -187,22 +187,29 @@ Admin API on fresh provisioning and reconciled on subsequent bootstrap runs.
 Developer emails use the same instructions and action labels, with `FORA Developers`
 subjects and footer and developer-account wording throughout. Their background stays light.
 
-Email styling uses the light label-policy colors, even with dark sign-in enabled.
-The wordmark renders at 180 × 40 pixels, replacing the large square symbol, and
-the body uses the same Instrument Sans font as the console. Mail clients that block
-web fonts use Zitadel's system-font fallback. Zitadel v3.4.9 does not expose an API
-to replace the email HTML template, so its centered layout, spacing and footer
-divider remain; the website's gradients belong to the browser sign-in CSS.
+Email styling uses the light label-policy colors and the light logo, even with dark
+sign-in enabled. The logo is shown 180 pixels wide with its height following the
+image, so the lockup keeps its proportions, and the body uses the same Instrument Sans
+font as the console. Mail clients that block web fonts use Zitadel's system-font
+fallback. The primary color fills the email's button, behind white text, and colors
+nothing else in it. Zitadel v3.4.9 does not expose an API to replace the email HTML
+template, so its centered layout, spacing and footer divider remain; the website's
+gradients belong to the browser sign-in CSS.
 
 The publisher login also uses `deploy/zitadel/publisher-login.css`: the website's
-gradient, blue glow, secondary text (`#a5a5b8`), link accent (`#9aaeff`) and wordmark.
-The developer login uses `deploy/zitadel/developer-login.css` for the same page
-spacing and a top-left `fora protocol` label, keeping its light theme. Both hide
-the centered logo on sign-in and registration pages. Caddy serves each stylesheet
+gradient, blue glow, secondary text (`#a5a5b8`) and link color (`#9aaeff`). The
+developer login uses `deploy/zitadel/developer-login.css` for the same page spacing
+and its own link color (`#3d58d6`), keeping its light theme. On both, a primary
+button brightens to `#4f6df5` on hover, as on the brand kit's own page. Both place
+Zitadel's own logo image, the uploaded lockup, 28 pixels tall at the top left of
+the sign-in and registration pages, where Zitadel centers it; its text alternative
+is the one Zitadel writes, "Logo". The stylesheets carry no image themselves: the
+deployed Caddyfile embeds them, and it counts toward every stack's size limits,
+while the logos travel with the bootstrap scripts. Caddy serves each stylesheet
 only on its respective hostname, at Zitadel's existing stylesheet URL. Each imports
 the original stylesheet with `?fora-original=1`; authentication HTML, scripts and
-endpoints pass through unchanged. The icon remains the FORA mark;
-emails use the wordmark. The deployed Caddyfile embeds the CSS, so no extra asset mount is needed.
+endpoints pass through unchanged. The deployed Caddyfile embeds the CSS, so no extra
+asset mount is needed.
 
 Locally, `make zitadel-up` starts the same kind of CSS route in `zitadel-login` on
 the existing port 58080. With the publisher console running, open
@@ -313,6 +320,46 @@ console's group (65532), with mode 0750 on the directory and 0640 on the two fil
 On a stack that has a `console_login_url` output,
 `deploy/terraform/scripts/bootstrap-identity.sh` creates that directory and writes the
 console's files into it, from the publishers' instance.
+
+**One client per further seat: the tenant mode.** A seat whose console answers at its
+own hostname needs its own client in the publishers' instance, because Zitadel sends
+the browser back only to a registered address. The provisioning script makes it in
+its tenant mode, `ZITADEL_INSTANCE_ROLE=tenant`, run with the publishers' instance
+address and token after the publishers side is provisioned:
+
+| Input | Meaning |
+|---|---|
+| `TENANT_ID` | The seat's tenant id. It names the client, `fora-console-<TENANT_ID>`, and the credentials file. Letters, digits, `.`, `_` and `-`, not starting with `.` |
+| `TENANT_CONSOLE_ORIGIN` | The seat's console origin, `scheme://host[:port]`, with no path |
+| `CONSOLE_OUT_DIR` | The directory of credentials files the console reads (`CONSOLE_TENANT_CREDENTIALS_DIR`). It must exist |
+| `ROTATE_CLIENT_SECRET` | `1` mints the client a new secret even when the stored one still works |
+
+The run checks that the token opens the publishers' instance and stops before any
+write when it does not (exit 2). It finds project `fora`, which it does not create,
+and creates or updates the seat's client with exactly one redirect address,
+`TENANT_CONSOLE_ORIGIN/auth/callback`, and one post-logout address,
+`TENANT_CONSOLE_ORIGIN/signed-out`. The other settings are those of the table above,
+and Development mode is on only for an `http` origin. Then it writes
+`CONSOLE_OUT_DIR/<TENANT_ID>.json` with `console_origin`, `client_id` and
+`client_secret`, owned by root with the console's group (65532), mode 0640. The file
+is written under a temporary name that starts with a dot, which the console never
+reads, and renamed over the old one, so the console never reads half a file. A run
+that changes nothing leaves the file as it was, byte for byte.
+
+The secret follows the same rule as the other clients: the one in the seat's file is
+kept while Zitadel's token endpoint accepts it. A new one is minted only when the file
+is missing, names another client, holds a refused secret, or when
+`ROTATE_CLIENT_SECRET=1`. A run stopped after the client was created and before the
+file was written leaves the client without a stored secret; the next run mints it a
+new one and writes the file.
+
+The tenant mode runs no other step: no sign-in policy, look, users or Google. It
+never changes another client. The publishers role finds its own client,
+`fora-console`, by exact name, so it never changes a seat's client either.
+
+Every request the provisioning scripts make gives up after 30 seconds. A Zitadel that
+accepts the connection and never answers fails the run (exit 2 while waiting for the
+instance, exit 1 in a later step) instead of holding it.
 
 ### Password recovery must be visible
 

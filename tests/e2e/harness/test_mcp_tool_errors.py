@@ -56,6 +56,7 @@ from .exchanges import EXCHANGE_A_DOMAIN
 from .fresh_agent import FreshAgent
 from .mcp_agents import McpAgentFactory
 from .mcp_client import mcp_session
+from .mcp_helpers import report_arguments
 from .obligation_registry import Obligation, obligation
 from .reporting import report_body
 from .stack_urls import StackURLs
@@ -102,13 +103,7 @@ async def test_a_tool_error_carries_the_exchanges_refusal_unchanged(
     agent = fresh_mcp_agent_factory()
     async with mcp_session(identity_ready, agent.bearer) as mcp:
         tool_error = await mcp.refused(
-            "fora_report",
-            {
-                "exchange": EXCHANGE_A_DOMAIN,
-                "transaction_id": unknown,
-                "idempotency_key": f"report-{uuid.uuid4().hex}",
-                "function": ["ai_input"],
-            },
+            "fora_report", report_arguments(EXCHANGE_A_DOMAIN, {"transaction_id": unknown})
         )
 
     got = _refusal_in(tool_error.structured)

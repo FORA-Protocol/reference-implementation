@@ -6,10 +6,53 @@
  * file supplies the colours, the type and the few components the website has
  * that Bootstrap does not -- the segmented control and the offer preview.
  *
- * Bootstrap's own variables are redefined rather than overridden selector by
- * selector: a component this file has never heard of still comes out in the
- * right colours, and a Bootstrap upgrade does not silently revert half a theme.
+ * Bootstrap's own variables are redefined wherever Bootstrap reads one -- at
+ * the root and on its components -- rather than the properties they feed, so
+ * every state a component draws takes the theme: hover, keyboard focus, a
+ * press, a disabled button. Bootstrap 5.3 also writes its blue straight into a
+ * few rules, which are answered rule by rule. A guard,
+ * internal/guards/console_theme_guard_test.go, fails the build when Bootstrap
+ * writes its blue into a rule whose classes the console's templates and
+ * scripts name, and no rule here on the same selector answers it. It does not
+ * see a class whose name is completed only when a page is drawn, and it counts
+ * an answer inside @media as one at every width.
+ *
+ * Where a rule here gives an element both a text colour and an opaque fill --
+ * color with background or background-color, or a button's --bs-btn-color and
+ * --bs-btn-bg -- the two have a contrast of at least 4.5:1 at rest, WCAG AA's
+ * minimum for text, and at least 3:1 on the sidebar's collapse button, which
+ * holds an icon and no text. That is why white text sits on --fora-accent-dark
+ * rather than --fora-accent. Hover, focus, a press and a disabled control are
+ * held to neither. A second guard,
+ * internal/guards/console_contrast_guard_test.go, fails the build when a pair
+ * at rest falls short.
  */
+
+/* The website's two faces, served by the console itself from static/fonts/,
+ * each beside its licence (OFL.txt). Instrument Sans is one variable font for
+ * every weight from 400 to 700; DM Mono ships the two weights code needs. */
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("fonts/instrument-sans/instrument-sans.ttf") format("truetype");
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Mono";
+  src: url("fonts/dm-mono/DMMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Mono";
+  src: url("fonts/dm-mono/DMMono-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root {
   /* The website's palette, by its own names. */
@@ -29,9 +72,8 @@
   --fora-warn: #e0a458;
   --fora-bad: #e74c3c;
 
-  /* The website's type. Both faces are loaded from the deployment itself when
-   * they are vendored; the fallbacks are what a stack without them renders,
-   * and they are chosen so the layout does not move when it falls back. */
+  /* The website's type, from the @font-face rules above. The fallbacks are
+   * what the page shows until a face has loaded. */
   --fora-sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --fora-mono: "DM Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
@@ -46,6 +88,21 @@
   --bs-link-hover-color: var(--fora-white);
   --bs-code-color: var(--fora-str);
   --bs-primary: var(--fora-accent);
+  --bs-blue: var(--fora-accent);
+  --bs-primary-text-emphasis: var(--fora-accent-text);
+  --bs-primary-bg-subtle: var(--fora-dark);
+  --bs-primary-border-subtle: var(--fora-accent-dark);
+  /* Bootstrap reads links and its primary colour helpers from red, green and
+   * blue triplets, which a hex variable cannot supply; each repeats the token
+   * named beside it. */
+  --bs-primary-rgb: 79, 109, 245; /* --fora-accent */
+  --bs-link-color-rgb: 154, 174, 255; /* --fora-accent-text */
+  --bs-link-hover-color-rgb: 245, 245, 250; /* --fora-white */
+  /* The faint accent ring around a focused field or box. */
+  --fora-focus-ring: rgba(79, 109, 245, 0.2); /* --fora-accent */
+  --bs-focus-ring-color: var(--fora-focus-ring);
+  /* A ticked native checkbox or radio fills like a primary button. */
+  accent-color: var(--fora-accent-dark);
 }
 
 body {
@@ -62,10 +119,10 @@ body {
 .text-secondary, .text-body-secondary { color: var(--fora-gray) !important; }
 
 .navbar { border-bottom: 1px solid var(--fora-mid) !important; }
-.navbar-brand { color: var(--fora-white); font-weight: 600; }
-/* Bootstrap darkens the brand on hover and focus for a light navbar, which on
- * this dark one turned it black. */
-.navbar-brand:hover, .navbar-brand:focus { color: var(--fora-white); }
+/* The top bar's logo, with the console's name on a line of its own below it. */
+.topbar-brand { display: flex; flex-direction: column; align-items: flex-start; }
+.topbar-brand .navbar-brand { margin: 0; padding: 0; }
+.brand-name { color: var(--fora-white); font-size: 0.8125rem; font-weight: 600; line-height: 1.2; }
 
 .card {
   background: var(--fora-near-black);
@@ -73,7 +130,14 @@ body {
   border-radius: 4px;
 }
 
-h1, h2, h3, h4 { color: var(--fora-white); letter-spacing: -0.01em; }
+h1, h2, h3, h4 { color: var(--fora-white); }
+/* The brand kit's headlines: weight 700, tracked tight. The classes are named
+ * too, because Bootstrap sets weight 500 on .h1 to .h6 with a selector that
+ * outranks the bare element, and most headings here are an h1 drawn as .h3. */
+h1, h2, h3, h4, .h1, .h2, .h3, .h4 { font-weight: 700; letter-spacing: -0.03em; }
+/* Buttons take the kit's UI weight, 600, as do the sidebar's section names in
+ * their own rule below. */
+.btn { --bs-btn-font-weight: 600; }
 code { font-family: var(--fora-mono); background: rgba(126, 200, 160, 0.1); padding: 0.1em 0.3em; border-radius: 3px; }
 .form-text { color: var(--fora-gray); }
 
@@ -93,7 +157,18 @@ code { font-family: var(--fora-mono); background: rgba(126, 200, 160, 0.1); padd
   background-color: var(--fora-black);
   border-color: var(--fora-accent);
   color: var(--fora-off-white);
-  box-shadow: 0 0 0 0.2rem rgba(79, 109, 245, 0.2);
+  box-shadow: 0 0 0 0.2rem var(--fora-focus-ring);
+}
+/* A ticked box fills like a primary button and a focused one rings like a
+   focused field; Bootstrap writes both in its own blue. */
+.form-check-input:checked,
+.form-check-input[type=checkbox]:indeterminate {
+  background-color: var(--fora-accent-dark);
+  border-color: var(--fora-accent-dark);
+}
+.form-check-input:focus {
+  border-color: var(--fora-accent);
+  box-shadow: 0 0 0 0.2rem var(--fora-focus-ring);
 }
 .form-control::placeholder { color: var(--fora-gray); opacity: 0.7; }
 /* Bootstrap paints a disabled field in its own light colour, which on this
@@ -137,37 +212,55 @@ code { font-family: var(--fora-mono); background: rgba(126, 200, 160, 0.1); padd
   transition: background-color 100000s ease-in-out 0s;
 }
 
+/* The primary button, every state through Bootstrap's own variables. Its white
+ * text sits on --fora-accent-dark, the brand kit's blue for small white text;
+ * hover, keyboard focus and a press brighten it to --fora-accent, as the kit's
+ * own buttons do. */
 .btn-primary {
-  background: var(--fora-accent);
-  border-color: var(--fora-accent);
-  color: var(--fora-white);
-  font-weight: 500;
+  --bs-btn-color: var(--fora-white);
+  --bs-btn-bg: var(--fora-accent-dark);
+  --bs-btn-border-color: var(--fora-accent-dark);
+  --bs-btn-hover-color: var(--fora-white);
+  --bs-btn-hover-bg: var(--fora-accent);
+  --bs-btn-hover-border-color: var(--fora-accent);
+  --bs-btn-focus-shadow-rgb: 154, 174, 255; /* --fora-accent-text */
+  --bs-btn-active-color: var(--fora-white);
+  --bs-btn-active-bg: var(--fora-accent);
+  --bs-btn-active-border-color: var(--fora-accent);
+  /* A locked Next has to look locked: drawn in the accent colour it reads as
+     a button that ignores the click. */
+  --bs-btn-disabled-color: var(--fora-white);
+  --bs-btn-disabled-bg: var(--fora-mid);
+  --bs-btn-disabled-border-color: var(--fora-mid);
+  --bs-btn-disabled-opacity: 0.6;
 }
-.btn-primary:hover, .btn-primary:focus {
-  background: var(--fora-accent-dark);
-  border-color: var(--fora-accent-dark);
-}
-/* A locked Next has to look locked: drawn in the accent colour it reads as a
-   button that ignores the click. */
-.btn-primary:disabled, .btn-primary.disabled {
-  background: var(--fora-mid);
-  border-color: var(--fora-mid);
-  color: var(--fora-white);
-  opacity: .6;
-  cursor: not-allowed;
-}
+/* The outline buttons, through the same variables, so keyboard focus shows
+ * what the pointer's hover shows. */
 .btn-outline, .btn-outline-secondary, .btn-outline-primary {
-  background: transparent;
-  border: 1px solid var(--fora-mid);
-  color: var(--fora-light-gray);
+  --bs-btn-color: var(--fora-light-gray);
+  --bs-btn-bg: transparent;
+  --bs-btn-border-color: var(--fora-mid);
+  --bs-btn-hover-color: var(--fora-white);
+  --bs-btn-hover-bg: var(--fora-dark);
+  --bs-btn-hover-border-color: var(--fora-gray);
 }
-.btn-outline:hover, .btn-outline-secondary:hover, .btn-outline-primary:hover {
-  background: var(--fora-dark);
-  border-color: var(--fora-gray);
-  color: var(--fora-white);
+/* Bootstrap draws a pressed, focused or disabled .btn-outline-primary in its
+ * own blue: here a press looks like the hover, the focus ring is the link
+ * blue, and a disabled one fades in grey. */
+.btn-outline-primary {
+  --bs-btn-focus-shadow-rgb: 154, 174, 255; /* --fora-accent-text */
+  --bs-btn-active-color: var(--fora-white);
+  --bs-btn-active-bg: var(--fora-dark);
+  --bs-btn-active-border-color: var(--fora-gray);
+  --bs-btn-disabled-color: var(--fora-gray);
+  --bs-btn-disabled-border-color: var(--fora-mid);
 }
 .btn-link { color: var(--fora-accent-text); }
 
+.list-group {
+  --bs-list-group-active-bg: var(--fora-accent-dark);
+  --bs-list-group-active-border-color: var(--fora-accent-dark);
+}
 .list-group-item {
   background: var(--fora-near-black);
   border-color: var(--fora-mid);
@@ -260,7 +353,7 @@ code { font-family: var(--fora-mono); background: rgba(126, 200, 160, 0.1); padd
   background: var(--fora-black);
   margin: 0;
 }
-.seg input:checked + label { background: var(--fora-accent); color: var(--fora-white); }
+.seg input:checked + label { background: var(--fora-accent-dark); color: var(--fora-white); }
 .seg input:focus-visible + label { outline: 2px solid var(--fora-accent-text); outline-offset: -2px; }
 
 /* The price sits under the control that turns it on, in the same column: it is
@@ -657,7 +750,9 @@ button.wiz-stack:hover .wiz-label { color: var(--fora-white); }
    colour alone, which on an amber panel is barely a difference. */
 .support-address {
   font-family: var(--fora-mono);
-  font-weight: 600;
+  /* DM Mono comes in 400 and 500 only; asking for more would be drawn as a
+     fake bold. */
+  font-weight: 500;
   color: var(--fora-white);
   background: rgba(224, 164, 88, 0.18);
   border-bottom: 1px solid var(--fora-warn);
@@ -668,9 +763,10 @@ button.wiz-stack:hover .wiz-label { color: var(--fora-white); }
 
 /* The dashboard.
  *
- * Its pages sit beside a full-height sidebar: the console's mark, the five
- * sections with their icons, and sign-out at the foot. The collapse button
- * shrinks it to the icons alone, and sidebar.js remembers that between pages.
+ * Its pages sit beside a full-height sidebar: the FORA logo with the console's
+ * name below it, the five sections with their icons, and sign-out at the foot.
+ * The collapse button shrinks it to the seal and the icons alone, and
+ * sidebar.js remembers that between pages.
  * Below the md breakpoint the sidebar is hidden and the same list opens from a
  * Menu button in a top bar: a <details> element, so it needs no script and a
  * keyboard reaches it like any other control. */
@@ -696,24 +792,24 @@ button.wiz-stack:hover .wiz-label { color: var(--fora-white); }
 .sidebar-brand {
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.25rem 0.25rem 1.5rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  /* The sides match a section link's padding, so the logo, the console's name
+     and the section icons start on one line. */
+  padding: 0.25rem 0.75rem 1.5rem;
 }
-.brand-mark {
-  display: grid;
-  place-items: center;
-  flex: 0 0 2.25rem;
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: 8px;
-  background: var(--fora-accent);
-  color: var(--fora-white);
-  font-weight: 700;
-  text-decoration: none;
-}
-.brand-mark:hover { color: var(--fora-white); background: var(--fora-accent-dark); }
-.brand-text { min-width: 0; line-height: 1.2; }
+/* The logo, and the clear space the brand kit asks for around it: a quarter of
+ * the seal's height on every side, 5.8px for the lockup 28px tall. The files
+ * carry part of it; the margins add the rest above and below -- 4px for the
+ * lockup, 6px around the seal 32px square. The lockup has no side margin and
+ * moves left by the inset its file draws the seal at, 12.44 of its 125.7
+ * units, so the seal starts where the text below it does. The space beside it,
+ * in the sidebar and in the top bar, is wider than the clear space. */
+.brand-logo { display: block; line-height: 0; }
+.brand-lockup { display: block; width: auto; height: 28px; margin: 4px 0 4px calc(-12.44 / 125.7 * 28px); }
+.brand-seal { display: none; width: 32px; height: 32px; margin: 6px; }
+.brand-text { min-width: 0; max-width: 100%; line-height: 1.2; }
 .brand-text strong { display: block; color: var(--fora-white); font-size: 0.95rem; }
 .brand-text small {
   display: block;
@@ -761,23 +857,30 @@ button.wiz-stack:hover .wiz-label { color: var(--fora-white); }
   border-radius: 8px;
   background: none;
   color: var(--fora-light-gray);
+  font-weight: 600;
   white-space: nowrap;
 }
 .sections .nav-link:hover,
 .sidebar-foot .nav-link:hover { color: var(--fora-white); background: var(--fora-dark); }
-.sections .nav-link.active { color: var(--fora-white); background: var(--fora-accent); }
+.sections .nav-link.active { color: var(--fora-white); background: var(--fora-accent-dark); }
+/* Keyboard focus on a section, as on the segmented control: Bootstrap rings
+   it in its own blue. */
+.nav-link:focus-visible { outline: 2px solid var(--fora-accent-text); outline-offset: -2px; box-shadow: none; }
 .sidebar-foot {
   margin: auto 0 0;
   padding-top: 0.75rem;
   border-top: 1px solid var(--fora-mid);
 }
 
-/* Collapsed: the icons alone, each keeping its tooltip. */
+/* Collapsed: the icons alone, each keeping its tooltip, and the seal alone in
+ * place of the lockup. */
 .sidebar-collapsed .sidebar { flex-basis: 4.5rem; width: 4.5rem; }
 .sidebar-collapsed .sidebar .brand-text,
+.sidebar-collapsed .sidebar .brand-lockup,
 .sidebar-collapsed .sidebar .nav-label { display: none; }
+.sidebar-collapsed .sidebar .brand-seal { display: block; }
 .sidebar-collapsed .sidebar .nav-link { justify-content: center; padding-inline: 0; }
-.sidebar-collapsed .sidebar .sidebar-brand { justify-content: center; padding-inline: 0; }
+.sidebar-collapsed .sidebar .sidebar-brand { align-items: center; padding-inline: 0; }
 .sidebar-collapsed .sidebar-toggle .nav-icon { transform: rotate(180deg); }
 
 .menu { position: relative; margin-right: 0.75rem; }
@@ -1049,7 +1152,7 @@ button.wiz-stack:hover .wiz-label { color: var(--fora-white); }
 }
 .daterange-day.is-edge {
   color: var(--fora-white);
-  background: var(--fora-accent);
+  background: var(--fora-accent-dark);
   border-radius: 50%;
 }
 .daterange-day.is-today:not(.is-edge) { box-shadow: inset 0 0 0 1px var(--fora-mid); }

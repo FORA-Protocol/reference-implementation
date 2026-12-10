@@ -27,13 +27,22 @@ import (
 // pushTerms pushes a single resource entry carrying one or more license terms
 // and asserts the push was accepted. It is the multi-term arrange step the
 // kept scenarios build on (pushOneTerm covers the single-term case).
-func pushTerms(t *testing.T, h *pushHarness, client foraconnect.CatalogServiceClient, callerID, path string, terms ...*forav1.LicenseTerm) {
+func pushTerms(
+	t *testing.T,
+	h *pushHarness,
+	client foraconnect.CatalogServiceClient,
+	callerID, path string,
+	terms ...*forav1.LicenseTerm,
+) {
 	t.Helper()
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-		Domain: h.publisherDom,
-		Path:   path,
-		Terms:  terms,
-	}})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+			Domain: h.publisherDom,
+			Path:   path,
+			Terms:  terms,
+		}})),
+	)
 	if err != nil {
 		t.Fatalf("push %s: %v", path, err)
 	}
@@ -47,7 +56,13 @@ func pushTerms(t *testing.T, h *pushHarness, client foraconnect.CatalogServiceCl
 // catalog. The projection assertions are about which terms project, never about
 // the price, so one shared shape suffices.
 func selectPricing() *forav1.Pricing {
-	return &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.05", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)}
+	return &forav1.Pricing{
+		Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+		Rate:              "0.05",
+		Currency:          "USD",
+		Unit:              proto.String("accesses"),
+		EstimatedQuantity: proto.Int32(1),
+	}
 }
 
 // userTypeTerm builds an ENUMERATED term carrying a single-token USER_TYPE

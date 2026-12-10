@@ -12,6 +12,7 @@ import (
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 )
 
@@ -24,7 +25,14 @@ import (
 // currency → wire amount. It fails the test on a repeated currency.
 func statusBalances(t *testing.T, ctx context.Context, client statusClient) map[string]string {
 	t.Helper()
-	resp, err := client.GetAccountStatus(ctx, connect.NewRequest(newAccountStatusRequest()))
+	return statusBalancesAt(t, ctx, client, harnessExchangeDomain)
+}
+
+// statusBalancesAt is statusBalances for a request addressed to the seat at
+// exchange.
+func statusBalancesAt(t *testing.T, ctx context.Context, client statusClient, exchange string) map[string]string {
+	t.Helper()
+	resp, err := client.GetAccountStatus(ctx, connect.NewRequest(exchangetest.AccountStatusRequest(exchange)))
 	if err != nil {
 		t.Fatalf("GetAccountStatus: %v", err)
 	}
@@ -103,7 +111,7 @@ func TestAccountStatusBalances_WelcomeCreditThenPurchase(t *testing.T) {
 // Authorize placed stays live. Everything else reaches the real adapter.
 type recordFailingAdapter struct{ billing.Adapter }
 
-func (recordFailingAdapter) Record(context.Context, string, int64, string) error {
+func (recordFailingAdapter) Record(context.Context, billing.Seat, string, int64, string) error {
 	return errors.New("injected: record failed")
 }
 
@@ -123,7 +131,7 @@ func TestAccountStatusBalances_FailedRecordKeepsHold(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 	assertOnlyBalance(t, statusBalances(t, h.ctx, agent.client), "0.05")
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "0.10") // nothing settled
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "0.10") // nothing settled
 }
 
 // TestAccountStatusBalances_FreeTierReportsNothing: the free tier keeps no
@@ -150,7 +158,12 @@ func TestAccountStatusBalances_ExactAtAssetScale(t *testing.T) {
 	// small.
 	credit := func(amount *big.Rat, key string) {
 		t.Helper()
-		if err := h.billing.Credit(h.ctx, ref, billing.Amount{Value: amount, Currency: harnessCurrency}, key); err != nil {
+		if err := h.billing.Credit(
+			h.ctx,
+			h.account(t, ref),
+			billing.Amount{Value: amount, Currency: harnessCurrency},
+			key,
+		); err != nil {
 			t.Fatalf("Credit: %v", err)
 		}
 	}
@@ -171,7 +184,7 @@ type balanceFailingAdapter struct {
 	inject error
 }
 
-func (a balanceFailingAdapter) AvailableBalance(context.Context, string, string) (billing.Amount, error) {
+func (a balanceFailingAdapter) AvailableBalance(context.Context, billing.Seat, string, string) (billing.Amount, error) {
 	return billing.Amount{}, a.inject
 }
 

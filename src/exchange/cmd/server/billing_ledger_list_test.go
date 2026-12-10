@@ -87,13 +87,13 @@ func TestBaseCurrencyIsTheFirstConfiguredLedger(t *testing.T) {
 			if err != nil {
 				t.Fatalf("billingLedgerCurrencies(%q): %v", tc.raw, err)
 			}
-			if got := (muxDeps{ledgerCurrencies: currencies}).baseCurrency(); got != tc.want {
+			if got := exchangeBaseCurrency(currencies); got != tc.want {
 				t.Errorf("advertised base_currency = %q, want %q", got, tc.want)
 			}
 		})
 	}
 	// An unwired list must not take the boot down; it publishes no base currency.
-	if got := (muxDeps{}).baseCurrency(); got != "" {
-		t.Errorf("baseCurrency() with no configured currencies = %q, want \"\"", got)
+	if got := exchangeBaseCurrency(nil); got != "" {
+		t.Errorf("exchangeBaseCurrency(nil) with no configured currencies = %q, want \"\"", got)
 	}
 }

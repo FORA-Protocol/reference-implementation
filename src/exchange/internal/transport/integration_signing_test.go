@@ -14,7 +14,7 @@ import (
 )
 
 // How a test client signs its requests. Split out of integration_helper_test.go
-// when that file crossed the 800-line test cap; these three are one topic and
+// when that file grew too long; these three are one topic and
 // are used by both harnesses in this package, so they travel together.
 
 // newSigningTransport signs as a real caller does; exchangetest.SigningTransport

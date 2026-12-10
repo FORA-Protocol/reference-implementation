@@ -51,7 +51,7 @@ Systems Manager session logging — this change does not provide it.
 | `billing_adapter` | `tigerbeetle` | Also controls whether the TigerBeetle container runs |
 | `acme_staging` | `false` | Untrusted staging CA — use while iterating on apply/destroy |
 | `exa_api_key` | null | **Sensitive.** Broker discovery |
-| `elasticsearch_search` | null | **Sensitive.** Optional catalog search through an Elasticsearch index someone else maintains, run through the index owner's search template: an object with `url` (https), `index`, exactly one of `template_id` (a template stored in the cluster) and `template` (the template's text, which the Broker sends with every search), `hit_url_path` (where each hit carries its URL), `result_limit` (1 to 256, no default), `timeout` (default `3s`), `api_key`, and optionally `ca_pem` and `filters_schema`. `filters_schema` is the JSON Schema of the `search_filters` keys the template applies, with `additionalProperties` false; without it the Broker refuses every filter. The key, the CA, the template and the schema reach the Broker as files in its key directory, never in the compose file. With a schema, the Identity Service also mounts that one file read-only and publishes it in its `fora_discover` tool, so agents see the keys the Broker applies. With the search on, the stack ships the comment-free user data: with a filter schema, the commented copy is over EC2's 16 KB limit. Excludes the model-backed catalog search. What each field must hold: `src/broker/CONFIGURATION.md` §7; an example schema: `deploy/broker/search-filters.example.json` |
+| `elasticsearch_search` | null | **Sensitive.** Optional catalog search through an Elasticsearch index someone else maintains, run through the index owner's search template: an object with `url` (https), `index`, exactly one of `template_id` (a template stored in the cluster) and `template` (the template's text, which the Broker sends with every search), `hit_url_path` (where each hit carries its URL), `result_limit` (1 to 256, no default), `timeout` (default `3s`), `api_key`, and optionally `ca_pem` and `filters_schema`. `filters_schema` is the JSON Schema of the `search_filters` keys the template applies, with `additionalProperties` false; without it the Broker refuses every filter. The key, the CA, the template and the schema reach the Broker as files in its key directory, never in the compose file. With a schema, the Identity Service also mounts that one file read-only and publishes it in its `fora_discover` tool, so agents see the keys the Broker applies. Excludes the model-backed catalog search. What each field must hold: `src/broker/CONFIGURATION.md` §7; an example schema: `deploy/broker/search-filters.example.json` |
 | `smoke_agent_subdomain` / `catalog_contributor_subdomain` | `smoke-agent`, `catalog-contributor` | Hostname labels for the smoke identities' public key directories. The full hostname IS each identity's id — `gen-keys.sh` mints the matching kids, and seeding/smoke verify they agree with the stack |
 | `resource_owner_id` | `staging-resource-owner` | Settlement payee in the publisher manifest |
 | `worker_bundle_path` | in-repo `src/edge/dist/worker.mjs` | Override for out-of-repo bundles |
@@ -161,7 +161,9 @@ Four more `modules/compose-stack` inputs select the production posture, and
 every one of them defaults to what staging and demo render today:
 `tigerbeetle_development` (`true`; `false` drops `--development` from the
 ledger's `format` and `start`), `tigerbeetle_cache_grid` (`"256MiB"`; the
-ledger's `--cache-grid`), `vault_mode` (`"dev"`; `"server"` runs Vault with
+ledger's `--cache-grid`), `vault_mode` (`"dev"`, in which Vault serves TLS under a
+CA it generates at each start and the Identity Service trusts that CA through
+`VAULT_CACERT`; `"server"` runs Vault with
 raft storage, TLS and host networking behind a Vault Proxy, and the Identity
 Service reaches the Proxy over a Unix socket with no token of its own), and
 `vault_kv_mount` (`"secret"`; the KV engine holding the agent keys — only
@@ -179,6 +181,24 @@ renders no importer service, timer or key), `importer_schedule` (the timer's
 `OnCalendar`, `hourly` by default) and the `importer_units` output (the two
 systemd units, for a stack that installs host units itself rather than
 through the module's cloud-init).
+
+Every stack has a seat directory, `/var/lib/fora/seats`, outside `/opt/fora`
+because a rollout replaces `/opt/fora`. The seat setup command writes it at
+run time: seat key folders (`tenants/`), seat proxy site files (`proxy/`),
+console credentials files (`console/`), the Broker's seat registry
+(`broker/seats.yml`) and the host script's locks (`locks/`). The bundle
+mounts `proxy/` into Caddy, which imports every `*.caddy` file in it at the
+end of the Caddyfile, `console/` into the console
+(`CONSOLE_TENANT_CREDENTIALS_DIR`) and `broker/` into the Broker
+(`BROKER_SEAT_REGISTRY_FILE`), each read-only. The `seat-setup` service, in
+the `seat-setup` profile, runs the command with the whole directory mounted
+read-write. One `modules/compose-stack` input, also exposed by the staging,
+demo and production stacks, controls the Exchange's part:
+`seat_key_folders` (`false`). With `true` the Exchange mounts `tenants/`
+read-only and gets `EXCHANGE_TENANT_DIR`; it then signs every seat with the
+keys in its folder and no longer reads the single key under `/keys`. Turn it
+on only together with copying the current seat's key file into its folder,
+or that seat becomes unavailable.
 
 Two more `modules/compose-stack` inputs set the denomination publishers'
 licensing is priced in: `exchange_terms_currency` and `exchange_terms_unit`

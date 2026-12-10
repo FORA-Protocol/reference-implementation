@@ -501,6 +501,67 @@ func AllForaSigningSchemeValues() []ForaSigningScheme {
 	}
 }
 
+type ForaTenantStatus string
+
+const (
+	ForaTenantStatusPending   ForaTenantStatus = "pending"
+	ForaTenantStatusActive    ForaTenantStatus = "active"
+	ForaTenantStatusSuspended ForaTenantStatus = "suspended"
+)
+
+func (e *ForaTenantStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ForaTenantStatus(s)
+	case string:
+		*e = ForaTenantStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ForaTenantStatus: %T", src)
+	}
+	return nil
+}
+
+type NullForaTenantStatus struct {
+	ForaTenantStatus ForaTenantStatus `json:"fora_tenant_status"`
+	Valid            bool             `json:"valid"` // Valid is true if ForaTenantStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullForaTenantStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.ForaTenantStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ForaTenantStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullForaTenantStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ForaTenantStatus), nil
+}
+
+func (e ForaTenantStatus) Valid() bool {
+	switch e {
+	case ForaTenantStatusPending,
+		ForaTenantStatusActive,
+		ForaTenantStatusSuspended:
+		return true
+	}
+	return false
+}
+
+func AllForaTenantStatusValues() []ForaTenantStatus {
+	return []ForaTenantStatus{
+		ForaTenantStatusPending,
+		ForaTenantStatusActive,
+		ForaTenantStatusSuspended,
+	}
+}
+
 type ForaTransactionEventType string
 
 const (
@@ -639,6 +700,15 @@ type ForaAgent struct {
 	AcceptedTermsDigest pgtype.Text        `json:"accepted_terms_digest"`
 }
 
+// An agent's registration on one seat: billing_ref and terms acceptance. fora.agents.billing_ref and accepted_terms_digest are copied here and unused.
+type ForaAgentRegistration struct {
+	TenantID            string             `json:"tenant_id"`
+	AgentID             string             `json:"agent_id"`
+	BillingRef          string             `json:"billing_ref"`
+	AcceptedTermsDigest pgtype.Text        `json:"accepted_terms_digest"`
+	RegisteredAt        pgtype.Timestamptz `json:"registered_at"`
+}
+
 type ForaAuditLog struct {
 	LogID      string             `json:"log_id"`
 	Actor      pgtype.Text        `json:"actor"`
@@ -665,6 +735,11 @@ type ForaCatalog struct {
 	Title           pgtype.Text        `json:"title"`
 	AutoImported    bool               `json:"auto_imported"`
 	Domain          string             `json:"domain"`
+}
+
+type ForaOneTimeStep struct {
+	Name  string             `json:"name"`
+	RanAt pgtype.Timestamptz `json:"ran_at"`
 }
 
 type ForaPublisher struct {
@@ -741,7 +816,6 @@ type ForaReportingObligation struct {
 	CreatedAt         pgtype.Timestamptz        `json:"created_at"`
 	RequiredFields    []string                  `json:"required_fields"`
 	EstimatedQuantity int64                     `json:"estimated_quantity"`
-	QuantityTolerance pgtype.Numeric            `json:"quantity_tolerance"`
 	ValidationOutcome NullForaValidationOutcome `json:"validation_outcome"`
 	ValidatedAt       pgtype.Timestamptz        `json:"validated_at"`
 	SourceReportID    pgtype.Text               `json:"source_report_id"`
@@ -769,6 +843,22 @@ type ForaTenant struct {
 	FeeRateBps                 int32              `json:"fee_rate_bps"`
 	FeeRateNotes               pgtype.Text        `json:"fee_rate_notes"`
 	ActivateNewAgentsByDefault bool               `json:"activate_new_agents_by_default"`
+	Status                     ForaTenantStatus   `json:"status"`
+	StatusReason               pgtype.Text        `json:"status_reason"`
+	StatusChangedAt            pgtype.Timestamptz `json:"status_changed_at"`
+	ConsoleHostname            pgtype.Text        `json:"console_hostname"`
+	TermsUri                   pgtype.Text        `json:"terms_uri"`
+	TermsDigest                pgtype.Text        `json:"terms_digest"`
+	DefaultAgentCredits        []byte             `json:"default_agent_credits"`
+	LedgerNamespace            pgtype.Text        `json:"ledger_namespace"`
+}
+
+type ForaTenantKey struct {
+	TenantID    string             `json:"tenant_id"`
+	KeyRef      string             `json:"key_ref"`
+	PublishedAt pgtype.Timestamptz `json:"published_at"`
+	SwitchedAt  pgtype.Timestamptz `json:"switched_at"`
+	RetiredAt   pgtype.Timestamptz `json:"retired_at"`
 }
 
 type ForaTenantResourceOwnerFee struct {
@@ -839,4 +929,5 @@ type ForaTransactionRequestClaim struct {
 	ItemsDigest     []byte             `json:"items_digest"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ResponsePayload []byte             `json:"response_payload"`
+	TenantID        pgtype.Text        `json:"tenant_id"`
 }

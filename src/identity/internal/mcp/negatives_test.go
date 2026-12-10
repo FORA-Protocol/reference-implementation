@@ -291,7 +291,7 @@ func TestReport_RequiresAnIdempotencyKey(t *testing.T) {
 // report leg's FIRST hop — the unsigned manifest fetch, which happens before the
 // host anchor gets a say.
 //
-// The endpoint resolver builds {scheme}://{exchange}/.well-known/fora.json by
+// The endpoint resolver builds https://{exchange}/.well-known/fora.json by
 // concatenation, so an `exchange` carrying a path, query or fragment makes the
 // caller the author of the whole URL this service fetches, not just of the host.
 // A fragment is the sharpest form: everything after it is discarded, so

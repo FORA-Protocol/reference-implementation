@@ -1,5 +1,11 @@
 //go:build integration
 
+// Every Exchange this suite stands up behind the production endpoint resolver
+// is an httptest TLS server, because a well-known document is only ever read
+// over https; the setting below lets the test binary trust their certificate
+// (httptesttls.TrustProcess).
+//go:debug x509usefallbackroots=1
+
 package transport_test
 
 import (
@@ -12,6 +18,7 @@ import (
 
 	sharedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/httptesttls"
 	brokerdb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/db"
 )
 
@@ -30,6 +37,7 @@ var (
 // The os.Exit is delegated to runIntegrationMain so the container-terminate
 // defers run (os.Exit would skip them).
 func TestMain(m *testing.M) {
+	httptesttls.TrustProcess()
 	os.Exit(runIntegrationMain(m))
 }
 

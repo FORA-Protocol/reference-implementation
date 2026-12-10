@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} — Publisher console</title>
+<link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/brand/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/bootstrap.min.css">
 <link rel="stylesheet" href="/static/console.css">
 {{if .Nav}}<script src="/static/sidebar.js"></script>{{end}}
@@ -13,7 +16,7 @@
 <div class="app">
   <aside class="sidebar d-none d-md-flex" aria-label="Console">
     <div class="sidebar-brand">
-      <a class="brand-mark" href="/" aria-label="Publisher console">F</a>
+      <a class="brand-logo" href="/">{{template "brand-lockup"}}{{template "brand-seal"}}</a>
       <div class="brand-text">
         <strong>Publisher console</strong>
         {{if .Session}}<small title="{{.Session.Email}}">{{.Session.Email}}</small>{{end}}
@@ -35,7 +38,7 @@
           <summary class="btn btn-sm btn-outline-secondary">Menu</summary>
           <div class="menu-panel">{{template "sections" .Nav}}</div>
         </details>
-        <a class="navbar-brand me-auto" href="/">Publisher console</a>
+        {{template "topbar-brand"}}
         {{if .Session}}
         <form method="post" action="/logout" class="m-0">
           <button class="btn btn-sm btn-outline-secondary" type="submit">Sign out</button>
@@ -52,7 +55,7 @@
 {{else}}
 <nav class="navbar navbar-expand bg-white border-bottom">
   <div class="container">
-    <a class="navbar-brand" href="/">Publisher console</a>
+    {{template "topbar-brand"}}
     {{if .Session}}
     <div class="d-flex align-items-center gap-3 ms-auto">
       <span class="text-secondary small d-none d-sm-inline">{{.Session.Email}}</span>
@@ -86,6 +89,24 @@
     <li class="nav-item"><a class="nav-link{{if .Is "domains"}} active{{end}}" {{if .Is "domains"}}aria-current="page" {{end}}href="/domains" title="My domains">{{template "icon-domains"}}<span class="nav-label">My domains</span></a></li>
   </ul>
 </nav>
+{{end}}
+
+{{/* The FORA logo as the brand kit ships it: the lockup where there is room,
+     the seal alone in the collapsed sidebar. Both are the kit's files
+     unchanged; console.css sets their size and the clear space around them.
+     The text alternative is the logo's name, as on the protocol's website. */}}
+{{define "brand-lockup"}}<img class="brand-lockup" src="/static/brand/fora-lockup-small-on-dark.svg" alt="FORA protocol" width="163" height="28">{{end}}
+{{define "brand-seal"}}<img class="brand-seal" src="/static/brand/fora-mark-small.svg" alt="FORA protocol" width="32" height="32">{{end}}
+
+{{/* The top bar's brand: the logo, linking home, with the console's name below
+     it as text of its own, because the brand kit attaches no other word to the
+     logo. Both top bars use it: the phone's, beside the sidebar layout, and the
+     one of the layout without a sidebar. */}}
+{{define "topbar-brand"}}
+<div class="topbar-brand me-auto">
+  <a class="navbar-brand" href="/">{{template "brand-lockup"}}</a>
+  <span class="brand-name">Publisher console</span>
+</div>
 {{end}}
 
 {{/* The sidebar's icons: 24-unit line drawings in the text colour, so each takes

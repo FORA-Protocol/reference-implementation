@@ -9,146 +9,25 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/evidencechain"
 )
 
 var fixedNow = time.Date(2026, 9, 17, 8, 30, 15, 0, time.UTC)
 
-// textEscaper is what html/template does to a value in text context, so a
-// test can look for a detail string containing quotes or a plus sign.
-var textEscaper = strings.NewReplacer(
-	"&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;", "'", "&#39;", "+", "&#43;")
+// reportTx is the transaction the emit tests name. Their subject is where the
+// report goes and what is printed about it, not the chain inside it, so a
+// ledger with no rows is enough; the chain itself is tested in
+// internal/evidencechain.
+const reportTx = "01JZ8QW2K3M4N5P6Q7R8S9T0V1"
 
-func renderFixtureHTML(t *testing.T, s Sources) string {
-	t.Helper()
-	var b strings.Builder
-	if err := RenderHTML(&b, BuildLedger(s), fixedNow); err != nil {
-		t.Fatalf("RenderHTML: %v", err)
-	}
-	return b.String()
-}
-
-// The HTML report carries everything the terminal shows: both identifiers,
-// every recorded step with its correlator and crypto, every assertion by name,
-// and the same one-line summary. Anything dropped here would make the saved
-// report a weaker record than the terminal output it stands in for.
-func TestRenderHTML_carriesTheWholeConsoleReport(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	l := BuildLedger(f.Sources)
-	page := renderFixtureHTML(t, f.Sources)
-
-	mustShow := func(values ...string) {
-		for _, w := range values {
-			if !strings.Contains(page, textEscaper.Replace(w)) {
-				t.Errorf("report is missing %q", w)
-			}
-		}
-	}
-	mustShow(fixtureTx, fixtureTenant, Summarize(l.Assertions), "Verified: every checked assertion holds")
-	for _, r := range l.Rows {
-		mustShow(r.Party, r.Step, r.Event, r.Correlator, r.Crypto)
-	}
-	for _, a := range l.Assertions {
-		mustShow(a.Name, a.Detail)
-	}
-	if strings.Contains(page, ">Unchecked<") || strings.Contains(page, ">Failed<") {
-		t.Error("an intact chain rendered a non-passing badge")
-	}
-}
-
-// The signed URL is a live bearer capability until it expires, and the report
-// is a file that gets attached to tickets and mailed around. Only its digest
-// may appear.
-func TestRenderHTML_neverCarriesTheSignedURL(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	html := renderFixtureHTML(t, f.Sources)
-	if strings.Contains(html, fixtureSignedURL) || strings.Contains(html, "sig=deadbeef") {
-		t.Error("the bearer signed URL leaked into the report")
-	}
-	if !strings.Contains(html, f.URLDigest[:16]) {
-		t.Error("the URL digest, which is the join key, is missing")
-	}
-}
-
-// The page must open from a file:// URL on a machine with no network: no
-// script, stylesheet, font or image may be fetched from anywhere.
-func TestRenderHTML_isSelfContained(t *testing.T) {
-	t.Parallel()
-	html := renderFixtureHTML(t, newFixture(t).Sources)
-	for _, external := range []string{"<script", "<link", "@import", "url(", "src="} {
-		if strings.Contains(html, external) {
-			t.Errorf("report references an external asset via %q", external)
-		}
-	}
-	if !strings.Contains(html, "<style>") {
-		t.Error("styling is not embedded")
-	}
-}
-
-// Every dynamic value comes from a database or a log line another party wrote,
-// so it is untrusted markup. html/template must neutralise it.
-func TestRenderHTML_escapesDynamicContent(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	l := BuildLedger(f.Sources)
-	payload := `<script>alert("x")</script>`
-	l.TransactionID = payload
-	l.Rows[0].Event = payload
-	l.Assertions[0].Detail = payload
-
-	var b strings.Builder
-	if err := RenderHTML(&b, l, fixedNow); err != nil {
-		t.Fatalf("RenderHTML: %v", err)
-	}
-	html := b.String()
-	if strings.Contains(html, payload) {
-		t.Fatal("raw markup from a dynamic value reached the page")
-	}
-	if n := strings.Count(html, "&lt;script&gt;"); n < 3 {
-		t.Errorf("expected the payload escaped at 3 sites, found %d", n)
-	}
-}
-
-// A leg that was not read is rendered as a gap with its reason, and the
-// assertions that needed it are marked unchecked, never failed. The callout at
-// the top says the report is incomplete, not that anything is wrong.
-func TestRenderHTML_incompleteEvidenceIsIncompleteNotFailed(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	s := f.Sources
-	s.Selection = nil
-	s.SelectionAbsence = "not read: no Broker database URL configured"
-	html := renderFixtureHTML(t, s)
-
-	if !strings.Contains(html, `<td class="absence" colspan="3">— not read: no Broker database URL configured</td>`) {
-		t.Error("the missing Broker leg is not rendered as a gap with its reason")
-	}
-	if !strings.Contains(html, `class="badge badge-unchecked">Unchecked<`) {
-		t.Error("an assertion that needed the missing leg is not marked unchecked")
-	}
-	if strings.Contains(html, `class="badge badge-failed"`) {
-		t.Error("a missing source was rendered as a failed check")
-	}
-	if !strings.Contains(html, `class="aside aside-caution"`) || !strings.Contains(html, "could not be checked") {
-		t.Error("the summary callout does not say the report is incomplete")
-	}
-}
-
-// A forged row produces a failed badge and a danger callout that names the
-// count; the failed assertion keeps its detail so the operator sees what did
-// not line up.
-func TestRenderHTML_failedAssertionIsMarkedAndCounted(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.Sources.Evidence.OfferSig = strings.Repeat("00", 64)
-	html := renderFixtureHTML(t, f.Sources)
-
-	if !strings.Contains(html, `class="badge badge-failed">Failed<`) {
-		t.Error("the forged signature is not marked failed")
-	}
-	if !strings.Contains(html, `class="aside aside-danger"`) || !strings.Contains(html, " FAILED") {
-		t.Error("the summary callout does not report the failure")
+func reportLedger() evidencechain.Ledger {
+	return evidencechain.Ledger{
+		TransactionID: reportTx,
+		TenantID:      "stoa-press",
+		Assertions: []evidencechain.Assertion{{
+			Name: "Exchange offer signature re-verifies offline", OK: true, Reason: "accepted",
+		}},
 	}
 }
 
@@ -157,7 +36,7 @@ func TestRenderHTML_failedAssertionIsMarkedAndCounted(t *testing.T) {
 func TestDefaultReportName_sanitizesTheTransactionID(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
-		fixtureTx:                "ledger-" + fixtureTx + "-20260917-083015-UTC.html",
+		reportTx:                 "ledger-" + reportTx + "-20260917-083015-UTC.html",
 		"../../etc/passwd":       "ledger-.._.._etc_passwd-20260917-083015-UTC.html",
 		"a b;c|d$(e)/f\\g":       "ledger-a_b_c_d_e_f_g-20260917-083015-UTC.html",
 		"":                       "ledger-tx-20260917-083015-UTC.html",
@@ -224,7 +103,7 @@ func emitHTML(t *testing.T, out Output) (stdout string, spy *browserSpy) {
 	spy = &browserSpy{err: out.openBrowser(context.Background(), t.Name())}
 	out.openBrowser, out.now = spy.open, func() time.Time { return fixedNow }
 	var b strings.Builder
-	if err := emit(context.Background(), &b, out, BuildLedger(newFixture(t).Sources)); err != nil {
+	if err := emit(context.Background(), &b, out, reportLedger()); err != nil {
 		t.Fatalf("emit: %v", err)
 	}
 	return b.String(), spy
@@ -243,7 +122,7 @@ func TestEmit_browserFailureKeepsTheReport(t *testing.T) {
 	t.Chdir(dir)
 	stdout, spy := emitHTML(t, Output{Format: formatHTML, Open: true, openBrowser: failingBrowser})
 
-	wantPath := filepath.Join(dir, "ledger-"+fixtureTx+"-20260917-083015-UTC.html")
+	wantPath := filepath.Join(dir, "ledger-"+reportTx+"-20260917-083015-UTC.html")
 	if len(spy.opened) != 1 || spy.opened[0] != wantPath {
 		t.Errorf("browser opened on %v, want [%s]", spy.opened, wantPath)
 	}
@@ -292,7 +171,7 @@ func TestEmit_honoursOpenAndOutputOverrides(t *testing.T) {
 // any source is read.
 func TestParseConfig_outputOptions(t *testing.T) {
 	t.Parallel()
-	base := []string{"-tx", fixtureTx, "-admin-url", "http://127.0.0.1:8082"}
+	base := []string{"-tx", reportTx, "-admin-url", "http://127.0.0.1:8082"}
 
 	cfg, err := parseConfig(base)
 	if err != nil {
@@ -310,10 +189,16 @@ func TestParseConfig_outputOptions(t *testing.T) {
 		t.Errorf("html options = %+v", cfg.Output)
 	}
 
-	if _, err := parseConfig(append(base, "-format", "pdf")); err == nil || !strings.Contains(err.Error(), "-format must be") {
+	if _, err := parseConfig(
+		append(base, "-format", "pdf"),
+	); err == nil ||
+		!strings.Contains(err.Error(), "-format must be") {
 		t.Errorf("an unknown format was accepted: %v", err)
 	}
-	if _, err := parseConfig(append(base, "-output", "r.html")); err == nil || !strings.Contains(err.Error(), "html only") {
+	if _, err := parseConfig(
+		append(base, "-output", "r.html"),
+	); err == nil ||
+		!strings.Contains(err.Error(), "html only") {
 		t.Errorf("-output without -format html was accepted: %v", err)
 	}
 }

@@ -104,7 +104,7 @@ func TestMapFetchError_SplitsAServedDocumentFromNoDocumentAtAll(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			origin := rwtestutil.NewTLSOrigin(nil)
+			origin := rwtestutil.NewOrigin(nil)
 			t.Cleanup(origin.Close)
 			tc.serve(origin)
 

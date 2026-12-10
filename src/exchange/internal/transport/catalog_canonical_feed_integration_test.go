@@ -67,7 +67,10 @@ func canonicalFeedFixture(t *testing.T) ([]catalogfeed.Record, []*forav1.Resourc
 // returning the signing catalog client, the contributor kid, and the owning tenant
 // id. It deliberately generates its own keypair rather than reading any committed
 // key file, so the test stands alone regardless of fixture-key churn.
-func pushCanonicalContributor(t *testing.T, h *pushHarness) (client foraconnect.CatalogServiceClient, kid, tenantID string) {
+func pushCanonicalContributor(
+	t *testing.T,
+	h *pushHarness,
+) (client foraconnect.CatalogServiceClient, kid, tenantID string) {
 	t.Helper()
 	kid = "publisher-contributor.example"
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -84,9 +87,18 @@ func pushCanonicalContributor(t *testing.T, h *pushHarness) (client foraconnect.
 // tenant via the public PushResources RPC and asserts it was accepted (1/0). It is
 // the per-entry write leg shared by every sub-test below; the entries already
 // carry their own (domain, path) from the feed.
-func pushCanonicalEntry(t *testing.T, h *pushHarness, client foraconnect.CatalogServiceClient, kid, tenantID string, entry *forav1.ResourceEntry) {
+func pushCanonicalEntry(
+	t *testing.T,
+	h *pushHarness,
+	client foraconnect.CatalogServiceClient,
+	kid, tenantID string,
+	entry *forav1.ResourceEntry,
+) {
 	t.Helper()
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(tenantID, kid, []*forav1.ResourceEntry{entry})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(tenantID, kid, []*forav1.ResourceEntry{entry})),
+	)
 	if err != nil {
 		t.Fatalf("push %s%s: %v", entry.GetDomain(), entry.GetPath(), err)
 	}

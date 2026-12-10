@@ -29,8 +29,10 @@ per currency, nothing converts between them, and balances are never added
 together — see [`CONFIGURATION.md`](CONFIGURATION.md) §4.
 
 **`billing_ref` is the agent's account number.** The Exchange creates it — a
-random UUID — when the agent registers, and stores it on the agent's row in
-PostgreSQL (ADR-021). It is **not** the agent's name and cannot be worked out
+random UUID — when the agent registers with a seat, and stores it as the agent's
+registration on that seat in PostgreSQL (`fora.agent_registrations`, ADR-021 and
+ADR-026 S2). An agent registered with two seats has two `billing_ref` values and
+two sets of accounts. It is **not** the agent's name and cannot be worked out
 from it. To act on an agent's account you must read its `billing_ref` out of the
 database first (§4.1). Owner and platform accounts are different: those two ids
 are calculated straight from ids you already have.
@@ -179,17 +181,43 @@ earned and never collected. The line carries `transaction_id` and `billing_id`;
 | Every paid transaction denied, `/healthz` still green | The ledger is down. `/healthz` does not check it (§2.1). | Restart the ledger (§4.1). Free resources keep working throughout, which makes this easy to misread as a catalog problem. |
 | `billing denied: currency mismatch` | The catalog term is priced in a currency this deployment does not bill in. | Fix the term's price currency, or add that currency to the deployment. The configured set and what it means are in [`CONFIGURATION.md`](CONFIGURATION.md) §4, and so is the procedure for adding one. |
 | `billing denied: insufficient balance` | The agent **has** an account, and it is empty — never funded, or the balance is spent. An agent cannot spend more than it has. | Fund it — §4.1. A newly registered agent always starts at zero. |
-| `agent is not registered for paid content: call Register first` | The agent **has no account**: it never called `Register`, so no `billing_ref` was ever created for it and there is nothing to charge. The Exchange refuses this before the ledger is consulted at all, so nothing reaches TigerBeetle. | The agent must call `Register` — you cannot fix this from the ledger side, and funding anything now credits an account no transaction will touch. Confirm with the query in §4.1: `billing_ref` is NULL for that agent. Free content is unaffected; only paid purchases are refused. |
+| `agent is not registered for paid content: call Register first` | The agent **has no account on this seat**: it never called `Register` on the seat's hostname, so no `billing_ref` was ever created for it there and there is nothing to charge. A registration on another seat does not count. The Exchange refuses this before the ledger is consulted at all, so nothing reaches TigerBeetle. | The agent must call `Register` on this seat — you cannot fix this from the ledger side, and funding anything now credits an account no transaction will touch. Confirm with the query in §4.1: there is no row for that agent and seat. Free content is unaffected; only paid purchases are refused. |
 | Transaction denied, log names a resource owner the publisher's manifest never named (never "attested") | The catalog row has no `resource_owner_id`, so there is nobody to pay. Refused rather than paid into a shared account. | Fill in the missing owner — §4.3. |
 | Ledger will not start after a config change: format error | `format` refuses to run against an existing data file, and the cluster/replica values written into the file at format time cannot be changed. | Do not re-format. Changing them means a new, empty ledger. Escalate. |
 
 ### 3.2 Diagnostics
 
 **Calculate an account id.** Account ids are
-`sha256(prefix + currency + ":" + business id)`, truncated to the low 16 bytes
-and read little-endian. In production nothing extra is added to the input (the
-hashing is **unsalted**), so this calculator gives the real ids. Put your own ids
-in, and note the prefix for the one who gets paid is `owner:`, not `publisher:`.
+`sha256(prefix + currency + ":" + scope + business id)`, truncated to the
+low 16 bytes and read little-endian. `scope` comes from the ledger namespace of
+the seat the account belongs to: it is empty for the empty namespace, and a NUL
+byte followed by the namespace for any other. The NUL byte keeps the ids of a
+namespaced seat apart from every id of the empty namespace: without it, owner
+`revenue:acme` on the empty namespace and owner `acme` on the namespace
+`revenue:` would be one account. In production nothing else is added to the
+input, so this calculator gives the real ids. Put your own ids in, and note the prefix
+for the one who gets paid is `owner:`, not `publisher:`.
+
+**The seat's ledger namespace is part of every id.** Every account and every
+transfer id a seat derives starts with that seat's scope, so two seats of
+one deployment never share an account or a transfer. Read it from PostgreSQL:
+
+```bash
+psql "$EXCHANGE_DSN" -c "SELECT tenant_id, ledger_namespace FROM fora.tenants"
+# Expect: one row per seat. ledger_namespace is empty, <tenant_id>: (for
+#         example "tenant-x:"), or NULL (see below).
+```
+
+- **Empty (`''`)**: the current seat of a deployment that was upgraded to
+  seat namespaces. Its ledger already had history, so it keeps the ids it had
+  before: the empty namespace derives exactly those ids.
+- **`<tenant_id>:`**: every seat created after the column existed, including the
+  current seat of a fresh deployment. The database fills this value on every
+  insert that gives none, including a hand-written `INSERT`.
+- **NULL**: the seat has no namespace yet. Only a seat row that existed before
+  the column can hold NULL. The Exchange refuses to create an
+  account or move money for it, and the operator scripts skip it. Do not
+  calculate or fund anything for such a seat.
 
 **The currency is part of the id, so ask for the one you mean.** The same agent
 on the EUR ledger and on the USD ledger has two different account ids. Using the
@@ -203,8 +231,10 @@ platform ids need no lookup.
 ```bash
 python3 - <<'PY'
 import hashlib
+NAMESPACE = ""   # the seat's ledger_namespace from the query above
+SCOPE = "\0" + NAMESPACE if NAMESPACE else ""
 def account_id(prefix, currency, business_id):
-    text = prefix + currency + ":" + business_id
+    text = prefix + currency + ":" + SCOPE + business_id
     return int.from_bytes(hashlib.sha256(text.encode()).digest()[:16], "little")
 ref = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 print("agent EUR       ", account_id("agent:", "EUR", ref))
@@ -212,12 +242,21 @@ print("agent USD       ", account_id("agent:", "USD", ref))
 print("owner EUR       ", account_id("owner:", "EUR", "revenue:acme"))
 print("platform fee EUR", account_id("platform:", "EUR", "fee"))
 PY
-# Expect:
+# Expect, with NAMESPACE = "":
 #   agent EUR        300683598873227862234078308272481577543
 #   agent USD        237161797134846634321013861757683979442
 #   owner EUR        276395377657432535366084133099668131956
 #   platform fee EUR 283923737139109635843339797573547837314
+# With NAMESPACE = "tenant-x:":
+#   agent EUR        156751011450923631776017649800371911729
+#   agent USD        266677971852368712268576325304502237834
+#   owner EUR        209863193377572215449795900737536028389
+#   platform fee EUR 22411624684467878939950315179338335288
 ```
+
+**Use the namespace of the agent's seat, not of another seat.** An id
+calculated with another seat's namespace is a valid-looking id for an account
+the agent's seat never uses.
 
 **Read the account.** `repl` is TigerBeetle's own interactive command line — you
 type ledger statements into it and it answers.
@@ -285,19 +324,28 @@ psql "$EXCHANGE_DSN" -c \
 # Expect: one row per transaction that reserved funds.
 ```
 
+The settlement and cancellation ids also start with the scope of the seat
+that took the reservation. Add `tenant_id` to the query above and look the
+namespace up for that seat.
+
 ```bash
 python3 - <<'PY'
 import hashlib
 BILLING_ID = "9f2c4d1ea7b3085c6d40f1329ab7de10"   # from the query above
+NAMESPACE = ""                                     # that seat's ledger_namespace
+SCOPE = "\0" + NAMESPACE if NAMESPACE else ""
 low16 = lambda b: int.from_bytes(hashlib.sha256(b).digest()[:16], "little")
 print("reservation ", int.from_bytes(bytes.fromhex(BILLING_ID), "little"))
-print("settlement  ", low16(("post:" + BILLING_ID).encode()))
-print("cancellation", low16(("void:" + BILLING_ID).encode()))
+print("settlement  ", low16((SCOPE + "post:" + BILLING_ID).encode()))
+print("cancellation", low16((SCOPE + "void:" + BILLING_ID).encode()))
 PY
-# Expect:
+# Expect, with NAMESPACE = "":
 #   reservation  22424061733013787014766389642956450975
 #   settlement   75084889087094951755629154175200726280
 #   cancellation 177718281729006885974919074814351343587
+# With NAMESPACE = "tenant-x:" the reservation is the same and:
+#   settlement   65401577241715073826470258853128944491
+#   cancellation 40223695079190692422377420264115617308
 ```
 
 ```
@@ -361,25 +409,36 @@ tigerbeetle start --addresses=0.0.0.0:3000 --cache-grid=12GiB \
 ```
 
 **The three account classes.** Every account is one of these; there are no
-others.
+others. `{scope}` is the scope of the seat (§3.2): empty for the empty
+namespace, and a NUL byte followed by the namespace for any other.
 
 | Class | Account name | Created | Rule |
 |---|---|---|---|
-| Agent | `agent:{currency}:{billing_ref}` | When the agent registers — one per configured currency. | Limited — an agent can never spend more than it has been given, in that currency. |
-| Resource-owner revenue | `owner:{currency}:revenue:{resource_owner_id}` | On first use — when a purchase from that owner is first authorised in that currency. | Accrues credits. |
-| Platform fee | `platform:{currency}:fee` | On first use — the first non-zero commission in that currency. | One account per currency for the whole deployment. |
-| Operator liquidity | `platform:{currency}:liquidity` | On first credit — by a funding script or the Register welcome credit. | Unlimited — goes negative by the total credit extended in that currency. |
+| Agent | `agent:{currency}:{scope}{billing_ref}` | When the agent registers — one per configured currency. | Limited — an agent can never spend more than it has been given, in that currency. |
+| Resource-owner revenue | `owner:{currency}:{scope}revenue:{resource_owner_id}` | On first use — when a purchase from that owner is first authorised in that currency. | Accrues credits. |
+| Platform fee | `platform:{currency}:{scope}fee` | On first use — the first non-zero commission in that currency. | One account per seat and currency. |
+| Operator liquidity | `platform:{currency}:{scope}liquidity` | On first credit — by a funding script or the Register welcome credit. | Unlimited — goes negative by the total credit extended in that currency. One per seat and currency. |
 
-**Each class exists once per currency.** A deployment billing in EUR and USD has
-two agent accounts per agent, two platform fee accounts, two liquidity accounts,
-and so on. Nothing moves between them.
+**Each class exists once per seat and currency.** A deployment billing in EUR
+and USD has two agent accounts per agent registration, two platform fee
+accounts per seat, two liquidity accounts per seat, and so on. Nothing moves
+between them, and nothing moves between seats.
+
+**A reservation carries the seat that took it.** Every pending transfer (a
+hold) has the token of its scope in `user_data_64`: the first 8 bytes of
+`sha256(process prefix + scope)`, read big-endian, and 0 when both are empty.
+The process prefix is empty in production; only the e2e build sets one. The
+Exchange settles, cancels or refunds a hold only for the seat and process
+prefix whose token it carries. A hold taken before seat namespaces existed has
+0, so it belongs only to the seat with the empty namespace under the empty
+process prefix: the current seat of an upgraded production deployment.
 
 **Funding an agent account.** Adding money is done outside the platform on
 purpose. Per ADR-009 D2, an operator invoices the agent however they normally
 would, then adds the matching credit into the ledger by hand. One narrow
 exception exists (the ADR-009 amendment of 2026-08-13): an Exchange with a welcome
 credit configured for a currency (`EXCHANGE_DEFAULT_AGENT_CREDIT`) grants that
-amount automatically, once, when an agent first registers — under the `service-welcome:{billing_ref}:{currency}`
+amount automatically, once, when an agent first registers — under the `{scope}service-welcome:{billing_ref}:{currency}`
 transfer id, the same slot the funding scripts' reserved `service-welcome` label
 uses, so the two can never stack. There is one such slot PER CURRENCY, so a
 registration that granted EUR and then failed before USD can be retried and
@@ -396,13 +455,18 @@ it and you cannot guess it. Everything below depends on this value:
 
 ```bash
 psql "$EXCHANGE_DSN" -c \
-  "SELECT agent_id, billing_ref FROM fora.agents WHERE agent_id = 'acme-agent'"
-# Expect: one row, billing_ref holding a UUID such as
-#         7c9e6679-7425-40de-944b-e07fc1f90ae7.
-#         A blank column is NULL — read the warning below before going further.
+  "SELECT r.tenant_id, r.billing_ref, t.ledger_namespace
+     FROM fora.agent_registrations r JOIN fora.tenants t USING (tenant_id)
+    WHERE r.agent_id = 'acme-agent'"
+# Expect: one row per seat the agent registered with, billing_ref holding a UUID
+#         such as 7c9e6679-7425-40de-944b-e07fc1f90ae7, and the seat's
+#         ledger_namespace. Fund the row of the seat the agent buys from, with
+#         that row's namespace. No row for that seat — read the warning below
+#         before going further. A NULL namespace means the seat has none yet:
+#         stop, nothing can be funded for it.
 ```
 
-> **A NULL `billing_ref` means the agent never registered.** It has no ledger
+> **No row for the seat means the agent never registered there.** It has no ledger
 > account, and every purchase it attempts is denied `billing denied: billing ref
 > required` — not `insufficient balance`. **Stop here.** Money credited now goes
 > into an account nothing will ever debit: the agent's real balance stays zero,
@@ -413,24 +477,30 @@ psql "$EXCHANGE_DSN" -c \
 money leaving one account, once as money arriving in another — so money cannot
 appear from nowhere. You need a source account to move it from.
 
-The platform's source account is `platform:{currency}:liquidity` — one per
-currency, and it must be the currency you are funding. Its id, and the agent's,
-come from the calculator in §3.2. The example below funds **EUR**; for another
-currency change the code in both lines.
+The platform's source account is `platform:{currency}:{scope}liquidity` —
+one per seat and currency. It must be the agent's seat and the currency you are
+funding. Its id, and the agent's, come from the calculator in §3.2, with the
+namespace from Step 1. The example below funds **EUR** on the seat with the
+empty namespace; for another currency change the code in both lines.
 
 ```bash
 python3 - <<'PY'
 import hashlib
+NAMESPACE = ""   # ledger_namespace from Step 1
+SCOPE = "\0" + NAMESPACE if NAMESPACE else ""
 def account_id(prefix, currency, business_id):
-    text = prefix + currency + ":" + business_id
+    text = prefix + currency + ":" + SCOPE + business_id
     return int.from_bytes(hashlib.sha256(text.encode()).digest()[:16], "little")
 print("liquidity EUR", account_id("platform:", "EUR", "liquidity"))
 print("agent     EUR", account_id("agent:", "EUR", "7c9e6679-7425-40de-944b-e07fc1f90ae7"))
 PY
-# Expect (the liquidity id is the same in every deployment for a given currency;
-# the agent's is not):
+# Expect (the liquidity id is the same in every deployment for a given currency
+# and namespace; the agent's is not):
 #   liquidity EUR 329437178540122795680299142206267258359
 #   agent     EUR 300683598873227862234078308272481577543
+# With NAMESPACE = "tenant-x:":
+#   liquidity EUR 59760601018796903276770518681510729796
+#   agent     EUR 156751011450923631776017649800371911729
 ```
 
 > **Funding the wrong currency's accounts succeeds and helps nobody.** Both ids
@@ -498,9 +568,9 @@ what the agent can now spend.
 > exactly.
 
 Calculate both account ids with the calculator in §3.2 — the agent's from
-`agent:{currency}:{billing_ref}` — and build the transfer id from something
-stable that names the top-up AND its currency, for example
-`sha256("fund:{currency}:{billing_ref}:{amount}:{label}")`. The currency belongs
+`agent:{currency}:{scope}{billing_ref}` — and build the transfer id from
+something stable that names the seat, the top-up AND its currency, for example
+`sha256("{scope}fund:{currency}:{billing_ref}:{amount}:{label}")`. The currency belongs
 in that string: without it the same top-up in two currencies derives one id, and
 the second one is rejected as a duplicate while the script still looks like it
 worked.
@@ -523,7 +593,9 @@ probes are split precisely so this stays true.
 ### 4.2 Account and funding procedures
 
 **Reading a publisher's earned revenue.** Calculate the account id for
-`owner:revenue:{resource_owner_id}` (§3.2) and look it up; `credits_posted` is
+`owner:{currency}:{scope}revenue:{resource_owner_id}` (§3.2) and look it up.
+A publisher sold by two seats has one revenue account on each, one per seat
+namespace; `credits_posted` is
 the total earned before the platform's commission, at 10⁻⁸ per currency unit.
 **There is no revenue-report RPC** (§6), so looking the account up in the
 interactive command line is the only way to read it. The same applies to the

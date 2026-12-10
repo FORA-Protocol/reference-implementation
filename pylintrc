@@ -1,0 +1,16 @@
+# pylint runs for two checks: cyclic-import, which refuses an import cycle
+# between Python modules, and too-many-lines, the Python file-length limit.
+# Every other rule is ruff's. The root Makefile passes
+# this file with --rcfile, so a pylint config anywhere else is ignored.
+[MAIN]
+# The roots the packages import from: the e2e harness, the gate package, the
+# planted fixtures and the tooling scripts. The Makefile passes the files to
+# read: the Python files in ruff's file list.
+source-roots = tests/e2e, tools/gates, tests/gatefixtures, scripts
+
+[FORMAT]
+max-module-lines = 500
+
+[MESSAGES CONTROL]
+disable = all
+enable = cyclic-import, too-many-lines

@@ -88,7 +88,7 @@ func (g *grant) redeem(ctx context.Context, req tokenRequest) (accessToken strin
 		}
 		return "", 0, err
 	}
-	if g.clk.Now().After(stored.ExpiresAt) {
+	if codeExpired(stored.ExpiresAt, g.clk.Now()) {
 		return "", 0, invalidGrant("authorization code expired")
 	}
 	if stored.ClientID != req.clientID || stored.RedirectURI != req.redirectURI {
@@ -110,4 +110,11 @@ func (g *grant) redeem(ctx context.Context, req tokenRequest) (accessToken strin
 		return "", 0, fmt.Errorf("mint access token: %w", err)
 	}
 	return access, g.tokenTTL, nil
+}
+
+// codeExpired reports whether an authorization code that expires at expiresAt
+// is refused as expired at now: a code is still good at the very instant it
+// expires and refused from the next one on.
+func codeExpired(expiresAt, now time.Time) bool {
+	return now.After(expiresAt)
 }

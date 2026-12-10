@@ -32,6 +32,12 @@ func PushRequest(exchange, tenantID, callerID string, entries []*forav1.Resource
 	}
 }
 
+// AIInput is the function token for content given to a model as input, the
+// function the suites' usage reports name. It is spelled with a hyphen, as in
+// every term vocabulary; a report that spells it another way names a function
+// no term permits.
+const AIInput = "ai-input"
+
 // UsageReport is a report against the obligation transactionID names.
 // billingID is empty for an obligation that carries none.
 func UsageReport(exchange, idempotencyKey, transactionID, billingID string, usage *forav1.Usage) *forav1.UsageReport {

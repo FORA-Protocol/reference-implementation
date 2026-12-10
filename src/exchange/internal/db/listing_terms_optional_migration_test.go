@@ -43,7 +43,9 @@ func TestListingTermsOptionalMigration(t *testing.T) {
 	ctx := context.Background()
 	dsn := sharedb.AcquireTestDSN(t, ctx, sharedPG)
 	if schemaProbe.HasColumnNotNull(t, ctx, dsn, "publisher_domain_listings", "terms") {
-		t.Fatal("after up: fora.publisher_domain_listings.terms is NOT NULL; a listing saved before its terms are chosen cannot exist")
+		t.Fatal(
+			"after up: fora.publisher_domain_listings.terms is NOT NULL; a listing saved before its terms are chosen cannot exist",
+		)
 	}
 	pool := sharedb.OpenForTest(t, ctx, dsn)
 	seat := repotest.SeedSeat(t, ctx, pool, repotest.Seat{Domain: "exchange.example"})

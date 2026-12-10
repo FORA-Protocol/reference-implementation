@@ -63,8 +63,9 @@ from .published_paths import shared_array as _shared_array
 # tier rather than this one module.
 _GATE = REPO_ROOT / "scripts" / "check-published-refs.sh"
 
-# The skip covers the container leg: scripts/ is not COPYed into the runner image
-# and not bind-mounted, so there is nothing to drive there. The host `test-fast`
+# The skip covers the container leg: the gate script is not COPYed into the
+# runner image (of scripts/ it carries only the key library) and not
+# bind-mounted, so there is nothing to drive there. The host `test-fast`
 # target runs this module on every commit, so the skip costs no coverage.
 pytestmark = guard_marks(skip_when=not _GATE.is_file())
 
@@ -124,7 +125,8 @@ _PROTOCOL_VERSIONED_VIOLATION = (
 # this tree. The two cases that need it read it from the shared definition
 # inside their own bodies, and both halves of that matter: transcribing the name
 # would keep the cases passing after the entry had been renamed, and reading it
-# at module scope would fail at import wherever scripts/ is absent, which pytest
+# at module scope would fail at import wherever the shared definition is absent
+# (the runner image carries scripts/lib/ed25519_keys.py and no other script), which pytest
 # answers by aborting the whole session.
 #
 # The gate also subtracts INHERIT_FROM_MAIN when deriving bare basenames, so a

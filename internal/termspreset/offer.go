@@ -51,7 +51,10 @@ func BuildOffers(in OfferInput) ([]*forav1.Offer, error) {
 	}
 	offers := make([]*forav1.Offer, 0, len(in.Terms))
 	for i, term := range in.Terms {
-		pricing, err := foraoffer.PricingFromTerm(term)
+		// The preview reads one page and holds no catalog entry, so it has no
+		// resource-level estimate to pass: 0 states none, and only an estimate a
+		// term states itself reaches the sample offer.
+		pricing, err := foraoffer.PricingFromTerm(term, 0)
 		if err != nil {
 			return nil, publicerr.Wrap(publicerr.KindInternal, fmt.Errorf("term %d pricing: %w", i, err),
 				"the offer could not be priced from these terms")

@@ -96,18 +96,10 @@ type Config struct {
 	Cards         directory.CardReader
 	Revocations   directory.RevocationReader
 	Registrations Registrations
-	// WellKnownScheme is the URL scheme used to build the per-subdomain
-	// revocation_url advertised in each agent's directory
-	// (<scheme>://<subdomain>/.well-known/fora-key-revocations.json). It is
-	// deploy-aware — "https" in production, "http" for a local/compose e2e stack —
-	// and defaults to "https". The advertised URL is always same-host with the
-	// directory, because a consumer host-anchors it and skips a cross-host one; a
-	// single shared URL would therefore leave every other agent's list unpolled.
-	WellKnownScheme string
-	TTL             time.Duration
-	NegativeTTL     time.Duration
-	BuildTimeout    time.Duration
-	Clock           clock.Clock
+	TTL           time.Duration
+	NegativeTTL   time.Duration
+	BuildTimeout  time.Duration
+	Clock         clock.Clock
 }
 
 // Service builds, caches, and serves an agent's documents by subdomain.
@@ -117,7 +109,6 @@ type Service struct {
 	cards         directory.CardReader
 	revocations   directory.RevocationReader
 	registrations Registrations
-	scheme        string // URL scheme for each agent's advertised, host-anchored revocation_url
 	ttl           time.Duration
 	clock         clock.Clock
 
@@ -165,10 +156,6 @@ func New(cfg Config) (*Service, error) {
 	if clk == nil {
 		clk = clock.System{}
 	}
-	scheme := cfg.WellKnownScheme
-	if scheme == "" {
-		scheme = "https"
-	}
 	return &Service{
 		keys:          cfg.Keys,
 		signers:       cfg.Signers,
@@ -176,7 +163,6 @@ func New(cfg Config) (*Service, error) {
 		revocations:   cfg.Revocations,
 		registrations: cfg.Registrations,
 
-		scheme:       scheme,
 		ttl:          ttl,
 		clock:        clk,
 		buildTimeout: buildTimeout,
@@ -377,10 +363,11 @@ func (s *Service) buildWBA(ctx context.Context, subdomain string, ds *docSet) (b
 		if len(active) == 0 {
 			return false, nil // no currently-valid key — the directory is absent (404)
 		}
-		// Advertise this agent's OWN revocation list, on its own host. The consumer
-		// host-anchors revocation_url to the directory host and skips a cross-host
-		// one, so the URL must be derived per subdomain, never a shared static value.
-		revURL, urlErr := forawellknown.RevocationURL(subdomain, s.scheme, "")
+		// Advertise this agent's OWN revocation list, on its own host, over https.
+		// The consumer host-anchors revocation_url to the directory host and skips a
+		// cross-host one, so the URL must be derived per subdomain, never a shared
+		// static value.
+		revURL, urlErr := forawellknown.RevocationURL(subdomain)
 		if urlErr != nil {
 			return false, fmt.Errorf("publisher: revocation url for %q: %w", subdomain, urlErr)
 		}
@@ -449,22 +436,14 @@ func (s *Service) buildRevocation(ctx context.Context, subdomain string, ds *doc
 	return false, nil
 }
 
-// activeKeys keeps the keys whose validity window covers now, in the input's
-// newest-first order, capped at maxDirectoryKeys. Presence in the directory is the
+// activeKeys keeps the keys keystore.ActiveKeys reports active at the publisher's
+// clock, in the input's newest-first order, capped at maxDirectoryKeys. The window
+// rule is keystore's; this method only caps. Presence in the directory is the
 // validity statement a generic WBA verifier reads, so an out-of-window key must not
-// be published; the store returns every held key, so the window filter lives here.
+// be published, and the store returns every held key, so the filter runs here.
 func (s *Service) activeKeys(keys []keystore.Key) []keystore.Key {
-	now := s.clock.Now()
-	active := make([]keystore.Key, 0, len(keys))
-	for _, k := range keys {
-		if !now.Before(k.Window.NotBefore) && now.Before(k.Window.NotAfter) {
-			active = append(active, k)
-			if len(active) == maxDirectoryKeys {
-				break
-			}
-		}
-	}
-	return active
+	active := keystore.ActiveKeys(keys, s.clock.Now())
+	return active[:min(len(active), maxDirectoryKeys)]
 }
 
 // earliestNotAfter returns the soonest NotAfter among keys, which must be non-empty.

@@ -25,6 +25,11 @@ var refPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}$`)
 // Exchange's EXCHANGE_DOMAIN, a lower-case hostname with an optional port.
 var seatDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 
+// consoleHostnamePattern is the shape of a seat's console hostname: a
+// lower-case hostname with no port. The console names its hostname without a
+// port when it looks the seat up.
+var consoleHostnamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+
 // maxDisplayNameBytes bounds a publisher's display name.
 const maxDisplayNameBytes = 200
 
@@ -32,6 +37,7 @@ func checkSeats(in []fileSeat) ([]Seat, error) {
 	out := make([]Seat, 0, len(in))
 	ids := map[string]bool{}
 	domains := map[string]bool{}
+	consoles := map[string]bool{}
 	for i, s := range in {
 		at := fmt.Sprintf("seats[%d]", i)
 		seat, err := checkSeat(at, s)
@@ -44,7 +50,11 @@ func checkSeats(in []fileSeat) ([]Seat, error) {
 		if domains[seat.Domain] {
 			return nil, fmt.Errorf("%s.domain: %q is the domain of two seats", at, seat.Domain)
 		}
-		ids[seat.TenantID], domains[seat.Domain] = true, true
+		if seat.ConsoleHostname != "" && consoles[seat.ConsoleHostname] {
+			return nil, fmt.Errorf("%s.console_hostname: %q is the console hostname of two seats",
+				at, seat.ConsoleHostname)
+		}
+		ids[seat.TenantID], domains[seat.Domain], consoles[seat.ConsoleHostname] = true, true, true
 		out = append(out, seat)
 	}
 	return out, nil
@@ -63,6 +73,10 @@ func checkSeat(at string, s fileSeat) (Seat, error) {
 	if s.RSAKeyRef != "" && !refPattern.MatchString(s.RSAKeyRef) {
 		return Seat{}, fmt.Errorf("%s.rsa_key_ref: %q is not a key reference", at, s.RSAKeyRef)
 	}
+	if s.ConsoleHostname != "" && !consoleHostnamePattern.MatchString(s.ConsoleHostname) {
+		return Seat{}, fmt.Errorf("%s.console_hostname: %q must be a lower-case hostname with no port",
+			at, s.ConsoleHostname)
+	}
 	if s.AllowBrokerRelay == nil {
 		return Seat{}, fmt.Errorf("%s.allow_broker_relay is required", at)
 	}
@@ -76,6 +90,7 @@ func checkSeat(at string, s fileSeat) (Seat, error) {
 		RSAKeyRef:                  s.RSAKeyRef,
 		AllowBrokerRelay:           *s.AllowBrokerRelay,
 		ActivateNewAgentsByDefault: *s.ActivateNewAgentsByDefault,
+		ConsoleHostname:            s.ConsoleHostname,
 	}, nil
 }
 

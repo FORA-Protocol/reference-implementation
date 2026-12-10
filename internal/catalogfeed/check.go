@@ -121,7 +121,7 @@ func Check(feed io.Reader) (CheckReport, error) {
 	}
 	report := CheckReport{Records: len(entries)}
 	for i, entry := range entries {
-		uri := entry.GetDomain() + entry.GetPath()
+		uri := ResourceKey(entry.GetDomain(), entry.GetPath())
 		verdict := helpers.ValidateResourceEntry(entry)
 		for _, v := range verdict.Violations {
 			report.Findings = append(report.Findings, Finding{

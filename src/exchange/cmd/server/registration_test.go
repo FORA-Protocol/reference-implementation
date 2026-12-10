@@ -79,7 +79,11 @@ func TestWhitespaceOnlyTermsValuesReadAsUnset(t *testing.T) {
 	_, doc := servedManifest(t)
 	for _, member := range []string{"terms_uri", "terms_digest"} {
 		if got, ok := doc[member]; ok {
-			t.Errorf("%s = %v in the served manifest, want absent — a whitespace-only value is not a configured one", member, got)
+			t.Errorf(
+				"%s = %v in the served manifest, want absent — a whitespace-only value is not a configured one",
+				member,
+				got,
+			)
 		}
 	}
 }
@@ -110,7 +114,7 @@ func TestTermsDigestRefusalsStopTheBootFromTheEnvironment(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadRegistrationConfig: %v", err)
 			}
-			_, _, err = buildMux(completeMuxDeps(t, muxDeps{registration: registration}))
+			_, err = buildMux(completeMuxDeps(t, muxDeps{registration: registration}))
 			if err == nil {
 				t.Fatal("the mux built with a terms pair the protocol refuses")
 			}

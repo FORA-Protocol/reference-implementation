@@ -6,6 +6,8 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
@@ -33,6 +35,12 @@ type Querier interface {
 	// Returns the audit trail for a tenant, most recent first. Read path for admin
 	// change reconstruction and the integration tests' side-effect assertions.
 	AuditLogByTenant(ctx context.Context, tenantID string) ([]ForaAuditLog, error)
+	// Copies every registration an older deployment stored on fora.agents to the
+	// seat tenant_id, keeping billing_ref and the accepted terms digest. The time
+	// is the agent's first Register audit row on that seat where one exists, and
+	// otherwise the agent row's registered_at, its first sighting. The agent rows
+	// are not changed.
+	CopyAgentRegistrationsToTenant(ctx context.Context, tenantID string) (int64, error)
 	// The reporting-compliance fact table for one (tenant_id, agent_id): how many
 	// obligations sit in each state, split by whether their deadline had already
 	// passed at as_of. It returns at most four rows (two states x two dueness
@@ -137,6 +145,8 @@ type Querier interface {
 	// the first changes nothing that a product surface or an operator set since. A
 	// conflict on either key returns no row; the caller reads the seat back by its
 	// id to tell a seat that is already stored from a domain another seat holds.
+	// The seat's ledger namespace is its tenant id and a colon, set by the insert
+	// trigger of migration 000057.
 	CreateTenantIfAbsent(ctx context.Context, arg CreateTenantIfAbsentParams) (ForaTenant, error)
 	// Writes the full transaction row. The handler MUST await this commit before
 	// returning the signed URL to the caller (write-before-sign invariant).
@@ -159,9 +169,18 @@ type Querier interface {
 	// empty report_id, and never re-validate -- the obligation would stay PENDING
 	// while the agent believed it had reported. issued_report_id is written only on
 	// acceptance, so it already means exactly "there is a result to replay".
+	//
+	// The join to transaction_log carries the tenant filter: an accepted report of
+	// one tenant's transaction is not replayed at another tenant, which answers
+	// not found instead.
 	FindAcceptedObligationBySourceReportID(ctx context.Context, arg FindAcceptedObligationBySourceReportIDParams) (ForaReportingObligation, error)
 	GetAgent(ctx context.Context, agentID string) (ForaAgent, error)
-	GetCatalogEntry(ctx context.Context, resourceID string) (ForaCatalog, error)
+	// The agent row and its registration on one seat, in one read: the paid path
+	// and the account RPCs need both and read them together (ADR-026 S2). The
+	// registration columns are NULL when the agent has not registered on that seat.
+	GetAgentOnTenant(ctx context.Context, arg GetAgentOnTenantParams) (GetAgentOnTenantRow, error)
+	GetAgentRegistration(ctx context.Context, arg GetAgentRegistrationParams) (ForaAgentRegistration, error)
+	GetCatalogEntry(ctx context.Context, arg GetCatalogEntryParams) (ForaCatalog, error)
 	// Reads one tenant's evidence row. This is the DEFAULT read: transaction_id is
 	// globally unique, but the tenant predicate keeps Architecture Rule 4 structural
 	// rather than a checked-by-convention property of every future call site. The
@@ -175,20 +194,27 @@ type Querier interface {
 	// GetEvidenceByTenantAndTransactionID; the returned row carries tenant_id so a
 	// caller here can still assert the binding.
 	GetEvidenceByTransactionIDCrossTenant(ctx context.Context, transactionID string) (ForaTransactionEvidence, error)
-	GetObligationByTransaction(ctx context.Context, transactionID string) (ForaReportingObligation, error)
+	// The publisher's evidence read. reporting_obligations has no tenant column,
+	// so the tenant filter is on the joined transaction_log row. A transaction of
+	// another tenant matches no row, the same answer as a transaction that does
+	// not exist.
+	GetObligationByTenantAndTransaction(ctx context.Context, arg GetObligationByTenantAndTransactionParams) (ForaReportingObligation, error)
+	// admin:cross_tenant: the operator plane's evidence read. The operator holds a
+	// transaction id and no tenant id, so this read has no tenant filter. Every
+	// other obligation read reaches the tenant through the transaction row.
+	GetObligationByTransactionCrossTenant(ctx context.Context, transactionID string) (ForaReportingObligation, error)
 	// Loads the most-recent obligation for a transaction together with the
-	// transaction + tenant fields required for protocol validation AND for the
-	// caller-identity / broker-relay authorization checks. Single round-trip
-	// for ReportUsage's pre-persist validation; the *ForUpdate variant below
-	// locks the obligation row so concurrent reports cannot race the state
-	// transition.
-	GetObligationWithTransaction(ctx context.Context, transactionID string) (GetObligationWithTransactionRow, error)
-	// Same join as GetObligationWithTransaction but locks the obligation row for
-	// the duration of the surrounding transaction. ReportUsage uses this inside
-	// pgx.BeginFunc so the load/validate/write happens atomically against a held
-	// row. The transaction_log + tenants rows are read-only
-	// on this path and need no lock.
-	GetObligationWithTransactionForUpdate(ctx context.Context, transactionID string) (GetObligationWithTransactionForUpdateRow, error)
+	// transaction and tenant fields required for protocol validation AND for the
+	// caller-identity / broker-relay authorization checks, and locks the
+	// obligation row for the duration of the surrounding transaction. ReportUsage
+	// uses this inside its transaction so the load/validate/write happens
+	// atomically against a held row. The transaction_log + tenants rows are
+	// read-only on this path and need no lock.
+	//
+	// reporting_obligations has no tenant column, so the tenant filter is on the
+	// joined transaction_log row: a report at one tenant for another tenant's
+	// transaction matches no row and is answered as not found.
+	GetObligationWithTransactionForUpdate(ctx context.Context, arg GetObligationWithTransactionForUpdateParams) (GetObligationWithTransactionForUpdateRow, error)
 	// Resolves one payee by its minted id. Deployment-wide by design: the id groups
 	// an owner's sites across every seat that sells them, so there is no tenant_id
 	// to filter on here.
@@ -211,24 +237,45 @@ type Querier interface {
 	// The read the delegation verifier makes: the record that owns this scope in
 	// this seat, ended or not. An ended record still answers with its keys.
 	GetSubscriptionRecordByTenantAndScope(ctx context.Context, arg GetSubscriptionRecordByTenantAndScopeParams) (ForaSubscriptionRecord, error)
+	// The seat whose publisher console answers on the hostname given, compared
+	// without case. The console's seat lookup is its one caller: that request names
+	// the console hostname instead of selecting a seat by its Host, so this read is
+	// not filtered by tenant_id.
+	GetTenantByConsoleHostname(ctx context.Context, consoleHostname string) (ForaTenant, error)
 	GetTenantByDomain(ctx context.Context, domain string) (ForaTenant, error)
 	GetTenantByID(ctx context.Context, tenantID string) (ForaTenant, error)
 	// Read a transaction by its public transaction_id (the value the resolve /
-	// ExecuteTransaction response returns). Unique-key audit read: like
-	// GetTransactionByIdempotencyKey it is keyed on a globally-unique id and is not
-	// tenant-filtered; the returned row carries tenant_id so callers scope/assert
+	// ExecuteTransaction response returns). Unique-key audit read: it is keyed on
+	// a globally-unique id and is not tenant-filtered; the returned row carries tenant_id so callers scope/assert
 	// the tenant binding themselves.
 	GetTransactionByID(ctx context.Context, transactionID string) (ForaTransactionLog, error)
-	// Idempotency lookup: return a prior transaction for the same idempotency_key.
-	GetTransactionByIdempotencyKey(ctx context.Context, idempotencyKey string) (ForaTransactionLog, error)
 	// Reads one tenant's transaction. A caller that reads on behalf of a tenant
 	// uses this rather than GetTransactionByID, so the tenant predicate is part of
 	// the query and not a check every such caller has to remember.
 	GetTransactionByTenantAndID(ctx context.Context, arg GetTransactionByTenantAndIDParams) (ForaTransactionLog, error)
+	// Idempotency lookup: return the tenant's prior transaction for the same
+	// derived idempotency_key. The replay probe reads through this, so a retry at
+	// one tenant is never answered from another tenant's row.
+	GetTransactionByTenantAndIdempotencyKey(ctx context.Context, arg GetTransactionByTenantAndIdempotencyKeyParams) (ForaTransactionLog, error)
 	GetTransactionRequestClaim(ctx context.Context, arg GetTransactionRequestClaimParams) (ForaTransactionRequestClaim, error)
 	// Answers the question every console request asks before it touches anything:
 	// may this person act for this payee on this seat? Tenant-scoped.
 	HasPublisherGrant(ctx context.Context, arg HasPublisherGrantParams) (bool, error)
+	// Stores an agent's registration on one seat, first write wins. A second
+	// registration for the same (seat, agent) does NOTHING and returns zero rows
+	// (pgx.ErrNoRows), so a stored billing_ref and terms acceptance are never
+	// overwritten (ADR-021 D4).
+	//
+	// The conflict has no target on purpose. Two concurrent first registrations of
+	// one agent on one seat carry the same billing_ref (the system of record
+	// returns its stored one to both), so the second insert collides on the
+	// billing_ref index as well as on the primary key, and Postgres may report
+	// either one first. A targeted ON CONFLICT would turn the billing_ref collision
+	// into an error; without a target both resolve to DO NOTHING, and the caller's
+	// re-read by (seat, agent) finds the winner's row. Both are written by this one statement, so an
+	// account can never carry the billing_ref of one registration and the digest
+	// of another.
+	InsertAgentRegistrationIfAbsent(ctx context.Context, arg InsertAgentRegistrationIfAbsentParams) (ForaAgentRegistration, error)
 	InsertCatalogEntry(ctx context.Context, arg InsertCatalogEntryParams) (ForaCatalog, error)
 	// Creates the trust record of one subscription scope under one seat. Fixture and
 	// test path; the UNIQUE (tenant_id, scope) refuses a second record for the scope.
@@ -237,15 +284,17 @@ type Querier interface {
 	// the value EXCHANGE_DOMAIN carries -- not a publisher's site. The signing
 	// scheme and the CloudFront key-pair id are NOT here: those describe one site
 	// and live on fora.publisher_domains. What the seat holds is the private-key
-	// side, ed25519_key_ref and rsa_key_ref.
+	// side, ed25519_key_ref and rsa_key_ref. The seat's ledger namespace is its
+	// tenant id and a colon, set by the insert trigger of migration 000057.
 	InsertTenant(ctx context.Context, arg InsertTenantParams) (ForaTenant, error)
 	InsertTransactionRequestClaim(ctx context.Context, arg InsertTransactionRequestClaimParams) (int64, error)
 	ListAllCatalog(ctx context.Context) ([]ForaCatalog, error)
 	ListCatalogByTenant(ctx context.Context, tenantID string) ([]ForaCatalog, error)
-	// The rows the URI-ownership gate checks one push against: every row that holds
-	// one of the pushed URIs or one of the pushed resource ids. Both columns are
-	// indexed (UNIQUE(uri), PRIMARY KEY), so the read costs the size of the push,
-	// not of the catalog. admin:cross_tenant — ownership is a global property.
+	// The rows the URI-ownership gate checks one push against: every row of the
+	// pushing tenant that holds one of the pushed URIs or one of the pushed
+	// resource ids. Both columns are indexed (UNIQUE (tenant_id, uri), PRIMARY
+	// KEY), so the read is as large as the push, not as large as the catalog.
+	// Tenant-scoped.
 	ListCatalogOwnership(ctx context.Context, arg ListCatalogOwnershipParams) ([]ListCatalogOwnershipRow, error)
 	// The rows the automatic import compares a site's pages with: every row of one
 	// seat pushed under one domain, whatever scheme its URI was built with. The
@@ -312,6 +361,23 @@ type Querier interface {
 	// stay the forward query's word for word, which the console-read tests hold
 	// by walking every filtered list forward and back and comparing the pages.
 	ListPublisherTransactionsPageBefore(ctx context.Context, arg ListPublisherTransactionsPageBeforeParams) ([]ListPublisherTransactionsPageBeforeRow, error)
+	// The agents an older deployment registered on a seat other than tenant_id,
+	// by the Register audit rows that record it. The one-time step that moves the
+	// older registrations to the current seat refuses to run while any exist: the
+	// registration columns on fora.agents carry no seat, so such an agent's
+	// account cannot be placed on a seat with certainty.
+	//
+	// admin:cross_tenant — DELIBERATELY reads the audit rows of every tenant except
+	// tenant_id. The step exists to find registrations on other tenants, so a
+	// tenant filter here would hide exactly what it looks for.
+	ListRegisterAuditOnOtherTenants(ctx context.Context, tenantID string) ([]ListRegisterAuditOnOtherTenantsRow, error)
+	// The seat's key history, oldest publication first.
+	ListTenantKeys(ctx context.Context, tenantID string) ([]ForaTenantKey, error)
+	// Every seat of the deployment, for the seat map the Exchange selects a seat
+	// from by the request Host. Deliberately not filtered by tenant_id: the map is
+	// the one place that knows every seat, and it is read before any seat is
+	// selected.
+	ListTenants(ctx context.Context) ([]ForaTenant, error)
 	// Takes the payee's row lock for the rest of the transaction, so registrations
 	// for one payee that count what it already holds run one after another rather
 	// than each counting before the other has written. FOR NO KEY UPDATE rather
@@ -320,6 +386,13 @@ type Querier interface {
 	// that only reference the payee -- a site, a grant -- are not held up by it.
 	// Deployment-wide for the reason GetPublisher gives.
 	LockPublisher(ctx context.Context, publisherID string) (string, error)
+	// Takes the transaction's advisory lock on one hostname, compared without
+	// case. Creating a seat and setting a seat's console hostname take it on every
+	// hostname they write, in sorted order, before they check who holds the
+	// hostname: two seats then cannot claim one hostname in different columns at
+	// the same time, which the two unique indexes alone cannot refuse. The first
+	// key is a constant that names this lock class.
+	LockTenantHostname(ctx context.Context, hostname string) error
 	// Records the rejection outcome for an obligation that is still PENDING. An
 	// audit row is written for every rejection against a PENDING obligation, so
 	// disputes have a trail; a report against an obligation that has already
@@ -373,25 +446,27 @@ type Querier interface {
 	// Tenant-scoped, and only the named row: a run for one seat's listing can
 	// never touch another seat's listing of the same site.
 	RecordListingImportOutcome(ctx context.Context, arg RecordListingImportOutcomeParams) (int64, error)
+	// Records that the step has run. Zero rows means it had run already; the caller
+	// runs the step only when this returns one, in the same transaction.
+	RecordOneTimeStep(ctx context.Context, name string) (int64, error)
 	// Records a manifest check that did NOT pass. Only last_checked_at moves; the
 	// state and verified_at are left alone deliberately, so the row keeps saying
 	// when the site last proved itself. The proof is continuous and the push path is
 	// what stops a site whose manifest has gone stale, so a failed check does not
 	// revoke an active listing from here. Tenant-scoped.
 	RecordPublisherDomainListingCheck(ctx context.Context, arg RecordPublisherDomainListingCheckParams) (int64, error)
-	// Stores the billing account id for an agent, plus the digest of the licensing
-	// terms the registration accepted, first write wins. The billing_ref IS NULL
-	// guard makes a repeat call a no-op (zero rows → pgx.ErrNoRows), so a stored ref
-	// is never overwritten (ADR-021 D4).
-	//
-	// Both columns are written by this ONE guarded statement, so first-write-wins
-	// covers them together and the account can never end up carrying a billing_ref
-	// from one registration and an accepted digest from another. The digest is NULL
-	// when the Exchange published none at the time.
-	//
-	// Neither column appears in UpsertAgent's update list: a key rotation re-upsert
-	// must leave both intact (ADR-021 D3).
-	SetAgentBillingRef(ctx context.Context, arg SetAgentBillingRefParams) (ForaAgent, error)
+	// Records that the key's file was added to the seat's key folder. Zero rows
+	// means the key was recorded already; its times are left as they are.
+	RecordTenantKeyPublished(ctx context.Context, arg RecordTenantKeyPublishedParams) (int64, error)
+	// Records that the key's file was deleted. A key with no row gets one, dated at
+	// that moment. Zero rows means the key was retired already.
+	RecordTenantKeyRetired(ctx context.Context, arg RecordTenantKeyRetiredParams) (int64, error)
+	// Gives the key that signed before the seat's first rotation its row when it
+	// stops signing, with both times at that moment. A key with a row keeps it.
+	RecordTenantKeyStoppedSigning(ctx context.Context, arg RecordTenantKeyStoppedSigningParams) error
+	// Records that the key began to sign. Only a key that has never signed and is
+	// not retired matches, so zero rows means there is no such next key.
+	RecordTenantKeySwitched(ctx context.Context, arg RecordTenantKeySwitchedParams) (int64, error)
 	// Sets the terms of a listing that is not verified yet: the licensing, the
 	// sitemap and the import's take-over answer, which are chosen together on the
 	// console's licensing step. The state is in the WHERE clause rather than only
@@ -431,18 +506,45 @@ type Querier interface {
 	// Returns rows-affected so a call for a missing tenant is a detectable no-op
 	// rather than a silent success.
 	SetTenantAllowBrokerRelay(ctx context.Context, arg SetTenantAllowBrokerRelayParams) (int64, error)
+	// Sets the hostname of the seat's publisher console; NULL clears it. Returns
+	// rows-affected, so a call for a missing seat is a detectable no-op.
+	SetTenantConsoleHostname(ctx context.Context, arg SetTenantConsoleHostnameParams) (int64, error)
+	// Names the key file in the seat's key folder that signs its offers and
+	// delivery URLs. Key rotation is the writer: it switches the reference once the
+	// next key has been published for the lead time. Returns rows-affected, so a
+	// call for a missing seat is a detectable no-op.
+	SetTenantEd25519KeyRef(ctx context.Context, arg SetTenantEd25519KeyRefParams) (int64, error)
 	// Replaces the tenant-level default commission rate (basis points) and the
 	// operator note in one write. The admin SetTenantFeeRate RPC write path (also a
 	// fixture mutator). Full replace: fee_rate_notes is set to $3, which is NULL
 	// when the operator omits it. Returns rows-affected so a call for a missing
 	// tenant is a detectable no-op rather than a silent success.
 	SetTenantFeeRateBps(ctx context.Context, arg SetTenantFeeRateBpsParams) (int64, error)
+	// Sets the seat's ledger namespace when it has none. The one-time step that
+	// gives the current seat of an upgraded deployment the empty namespace is the
+	// one writer. A namespace already set is never changed: the seat's ledger ids
+	// are derived from it. Returns rows-affected, so a seat that already has a
+	// namespace, or a missing seat, is a detectable no-op.
+	SetTenantLedgerNamespaceIfUnassigned(ctx context.Context, arg SetTenantLedgerNamespaceIfUnassignedParams) (int64, error)
 	// Replaces the reporting_policy JSONB for a tenant. The admin SetReportingPolicy
-	// RPC write path (also used by fixtures to seed required_fields,
-	// quantity_tolerance, or window_seconds without bypassing the repo layer).
+	// RPC write path (also used by fixtures to seed required_fields or
+	// window_seconds without bypassing the repo layer).
 	// Returns rows-affected so the caller can tell a real update from a no-op on a
 	// missing tenant.
 	SetTenantReportingPolicy(ctx context.Context, arg SetTenantReportingPolicyParams) (int64, error)
+	// Moves a seat to another lifecycle state with the reason the operator gave,
+	// and records when. The setup command's activation, suspend and resume are the
+	// writers. Returns rows-affected, so a call for a missing seat is a detectable
+	// no-op rather than a silent success.
+	SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error)
+	// Gives every claim written before the claims carried a seat to the current
+	// seat. Only the one-time step current_seat_request_claims writes this.
+	SetTransactionRequestClaimsTenantIfUnassigned(ctx context.Context, tenantID pgtype.Text) (int64, error)
+	// The seats other than the one named that hold any of the hostnames as their
+	// domain or as their console hostname, compared without case. Deliberately not
+	// filtered by tenant_id: a hostname belongs to one seat in the whole
+	// deployment.
+	TenantsHoldingHostnames(ctx context.Context, arg TenantsHoldingHostnamesParams) ([]string, error)
 	UpsertAgent(ctx context.Context, arg UpsertAgentParams) (ForaAgent, error)
 	UpsertCatalogEntry(ctx context.Context, arg UpsertCatalogEntryParams) (ForaCatalog, error)
 	// Sets the override commission for one resource owner under one tenant. Admin /

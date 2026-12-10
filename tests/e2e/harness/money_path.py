@@ -35,12 +35,21 @@ from .broker_purchase import (
     resource_query,
 )
 from .e2e_catalog import (
+    DEMO_ANNEX_DOMAIN,
     DEMO_ARCHIVE_DOMAIN,
+    DEMO_GALLERY_DOMAIN,
     DEMO_MUSIC_DOMAIN,
     DEMO_PHILOSOPHY_DOMAIN,
     DEMO_SFX_DOMAIN,
 )
-from .exchanges import EXCHANGE_A_DOMAIN, EXCHANGE_B_DOMAIN, EXCHANGE_C_DOMAIN, EXCHANGE_D_DOMAIN
+from .exchanges import (
+    EXCHANGE_A_DOMAIN,
+    EXCHANGE_B_DOMAIN,
+    EXCHANGE_C_DOMAIN,
+    EXCHANGE_D_DOMAIN,
+    SECOND_SEAT_OF_EXCHANGE_A_DOMAIN,
+    THIRD_SEAT_OF_EXCHANGE_A_DOMAIN,
+)
 from .fresh_agent import FreshAgent
 from .ledger import BILLED_CURRENCIES, Balances
 from .malformed import Request, SeamHTTP
@@ -48,16 +57,24 @@ from .sdk_client import BeforeSign
 
 # Flat-priced and free resources, at least one per Exchange. A cost is always read
 # from the answer; the comment says what the catalog prices it at.
-ARISTOTLE = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/aristotle.txt"  # a, 7.5 EUR
+ARISTOTLE = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/aristotle.txt"  # a, 7.5 EUR
 THALES = (
-    f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/thales-of-miletus.txt"  # a, 9.99 EUR
+    f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/thales-of-miletus.txt"  # a, 9.99 EUR
 )
-HERACLITUS = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/heraclitus.txt"  # a, FREE
-PAPER_SATELLITES = f"http://{DEMO_MUSIC_DOMAIN}/lyrics/paper-satellites.txt"  # b, 3.5 USD
-TITANS = f"http://{DEMO_MUSIC_DOMAIN}/tracks/strength-of-the-titans.mp3"  # b, 29 EUR, metering NONE
-SCI_FI_DOOR = f"http://{DEMO_SFX_DOMAIN}/sfx/sci-fi-door-whoosh.json"  # c, 12 USD
-RAIN = f"http://{DEMO_SFX_DOMAIN}/sfx/rain-on-tin-roof.json"  # c, FREE USD
-LECTURE_NOTES = f"http://{DEMO_ARCHIVE_DOMAIN}/archive/lyceum-lecture-notes.txt"  # d, 0.5 USD
+HERACLITUS = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/heraclitus.txt"  # a, FREE
+PAPER_SATELLITES = f"https://{DEMO_MUSIC_DOMAIN}/lyrics/paper-satellites.txt"  # b, 3.5 USD
+TITANS = (
+    f"https://{DEMO_MUSIC_DOMAIN}/tracks/strength-of-the-titans.mp3"  # b, 29 EUR, metering NONE
+)
+SCI_FI_DOOR = f"https://{DEMO_SFX_DOMAIN}/sfx/sci-fi-door-whoosh.json"  # c, 12 USD
+RAIN = f"https://{DEMO_SFX_DOMAIN}/sfx/rain-on-tin-roof.json"  # c, FREE USD
+LECTURE_NOTES = f"https://{DEMO_ARCHIVE_DOMAIN}/archive/lyceum-lecture-notes.txt"  # d, 0.5 USD
+READING_LIST = (
+    f"https://{DEMO_ANNEX_DOMAIN}/annex/stoa-reading-list.txt"  # a's second seat, 0.5 EUR
+)
+PROGRAMME = (
+    f"https://{DEMO_GALLERY_DOMAIN}/gallery/harmonia-programme.txt"  # a's third seat, 0.5 EUR
+)
 
 #: The Exchange that sells each resource above.
 ISSUER = {
@@ -69,6 +86,8 @@ ISSUER = {
     SCI_FI_DOOR: EXCHANGE_C_DOMAIN,
     RAIN: EXCHANGE_C_DOMAIN,
     LECTURE_NOTES: EXCHANGE_D_DOMAIN,
+    READING_LIST: SECOND_SEAT_OF_EXCHANGE_A_DOMAIN,
+    PROGRAMME: THIRD_SEAT_OF_EXCHANGE_A_DOMAIN,
 }
 
 SIGNATURE_INVALID = "DENIAL_REASON_SIGNATURE_INVALID"
@@ -195,6 +214,27 @@ def only_item(
     items = response.items or []
     assert len(items) == 1, f"{leg}: one offer bought, {len(items)} items answered: {response}"
     return items[0]
+
+
+def broker_buy(agent: FreshAgent, offer: VerifiedOffer, leg: str) -> TransactionResultItem | str:
+    """Buy ``offer`` through the Broker: the bought item, or why it was not bought.
+
+    The Broker refuses an offer of an Exchange it does not route to as a whole
+    call, ``failed_precondition``; an Exchange that refuses the purchase answers
+    in the item. Either refusal is returned as text, for a test that waits for a
+    seat to stop or start selling.
+    """
+    try:
+        item = only_item(agent.broker.execute([offer]), leg)
+    except CallError as refused:
+        assert refused.code == "failed_precondition", (
+            f"{leg}: refused as {refused.code!r}: {refused}"
+        )
+        return str(refused)
+    if item.refusal is not None or item.denial_reason is not None:
+        return f"{leg}: {item.refusal or item.denial_reason}"
+    assert_bought(item, leg)
+    return item
 
 
 def assert_moved(

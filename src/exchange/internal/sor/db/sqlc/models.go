@@ -23,4 +23,5 @@ type SorAgentAccount struct {
 	AddressPostalCode       pgtype.Text `json:"address_postal_code"`
 	AddressCountry          pgtype.Text `json:"address_country"`
 	Extra                   []byte      `json:"extra"`
+	TenantID                pgtype.Text `json:"tenant_id"`
 }

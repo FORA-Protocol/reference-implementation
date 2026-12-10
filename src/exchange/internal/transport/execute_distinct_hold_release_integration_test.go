@@ -122,10 +122,11 @@ func TestExecuteTransaction_ConcurrentDuplicateLoserReleasesDistinctHold(t *test
 		t.Fatalf("winner and loser received different responses:\n win=%v\n los=%v", winner.resp.Msg, loserResp.Msg)
 	}
 	assertLoserReleasedDistinctHold(t, h, rec, offer)
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey("tx-distinct-hold-release", offer)); err != nil {
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey("tx-distinct-hold-release", offer)); err != nil {
 		t.Fatalf("exactly one persisted transaction expected: %v", err)
 	}
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}
@@ -150,7 +151,8 @@ func assertLoserReleasedDistinctHold(t *testing.T, h *testHarness, rec *recordin
 	}
 	// The one release was the loser's distinct hold, not the winner's settled one.
 	if rel, ok := rec.lastReleaseCall(); ok {
-		if committed, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey("tx-distinct-hold-release", offer)); err == nil {
+		if committed, err := repo.NewTransactionRepo(h.queries).
+			ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey("tx-distinct-hold-release", offer)); err == nil {
 			if rel.BillingID == committed.BillingID {
 				t.Errorf("released the winner's settled hold %q; want the loser's distinct hold", rel.BillingID)
 			}

@@ -47,7 +47,7 @@ func TestForaManifest_PublishesConfiguredRegistrationSchema(t *testing.T) {
 	_, priv := newKeyPair(t)
 	cfg := exchangeConfig(priv)
 	cfg.RegistrationDataSchema = loadSchema(t, testutil.RegistrationSchemaJSON)
-	srv, _ := serveConfig(t, cfg)
+	srv := serveConfig(t, cfg)
 
 	m, _ := fetchManifest(t, srv.URL)
 	testutil.AssertServedDataSchema(t, m.GetAccountRegistration().GetDataSchema(), testutil.RegistrationSchemaJSON)
@@ -60,7 +60,7 @@ func TestForaManifest_PublishesConfiguredTerms(t *testing.T) {
 	_, priv := newKeyPair(t)
 	cfg := exchangeConfig(priv)
 	cfg.TermsURI, cfg.TermsDigest = testutil.TermsURI, testutil.TermsDigest
-	srv, _ := serveConfig(t, cfg)
+	srv := serveConfig(t, cfg)
 
 	m, _ := fetchManifest(t, srv.URL)
 	if got := m.GetTermsUri(); got != testutil.TermsURI {
@@ -81,7 +81,7 @@ func TestForaManifest_TermsDigestSitsBesideTermsURI(t *testing.T) {
 	cfg := exchangeConfig(priv)
 	cfg.TermsURI, cfg.TermsDigest = testutil.TermsURI, testutil.TermsDigest
 	cfg.RegistrationDataSchema = loadSchema(t, testutil.RegistrationSchemaJSON)
-	srv, _ := serveConfig(t, cfg)
+	srv := serveConfig(t, cfg)
 
 	_, raw := fetchManifest(t, srv.URL)
 	var doc map[string]any
@@ -108,7 +108,7 @@ func TestForaManifest_TermsDigestSitsBesideTermsURI(t *testing.T) {
 // a promise to enforce something.
 func TestForaManifest_OmitsBlockWithoutSchema(t *testing.T) {
 	_, priv := newKeyPair(t)
-	srv, _ := serveConfig(t, exchangeConfig(priv))
+	srv := serveConfig(t, exchangeConfig(priv))
 
 	m, raw := fetchManifest(t, srv.URL)
 	if m.GetAccountRegistration() != nil {
@@ -133,7 +133,7 @@ func TestForaManifest_RefusesUnusableTermsPair(t *testing.T) {
 			_, priv := newKeyPair(t)
 			cfg := exchangeConfig(priv)
 			cfg.TermsURI, cfg.TermsDigest = tc.URI, tc.Digest
-			if _, err := wellknown.New(cfg); err == nil {
+			if _, err := wellknown.New(cfg.Config); err == nil {
 				t.Errorf("wellknown.New accepted terms_uri %q with terms_digest %q", tc.URI, tc.Digest)
 			}
 		})

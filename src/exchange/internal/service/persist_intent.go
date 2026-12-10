@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"time"
 
@@ -25,8 +26,8 @@ import (
 // the window the caller already planned — so persistTransaction reduces to
 // "build, run tx, call the repos".
 //
-// The obligation's shape (window, required fields, tolerance, and whether one is
-// owed at all) arrives on persistInput.plan rather than being derived here. The
+// The obligation's shape (window, required fields, and whether one is owed at
+// all) arrives on persistInput.plan rather than being derived here. The
 // agent was handed those same values in its result item before this ran, and a
 // second derivation is a second chance to disagree with them.
 //
@@ -64,7 +65,6 @@ func (s *ExchangeService) buildPersistIntent(in persistInput) (repo.PersistTxInt
 		Deadline:          s.clk.Now().Add(time.Duration(in.plan.WindowSeconds) * time.Second),
 		RequiredFields:    in.plan.RequiredFields,
 		EstimatedQuantity: int64(in.pricing.EstQty),
-		QuantityTolerance: in.plan.QuantityTolerance,
 	}, evidence, nil
 }
 
@@ -106,7 +106,7 @@ func (s *ExchangeService) offerEvidence(in persistInput) (repo.EvidenceRecord, e
 		OfferCanonicalBytes:               in.offerCanonicalBytes,
 		OfferSignature:                    offer.GetSignature(),
 		OfferSignatureAlgorithm:           signing.SignatureAlgorithm,
-		ExchangeSigningPublicKey:          s.offerSigner.PublicKey(),
+		ExchangeSigningPublicKey:          in.offerKey,
 		AgentAcceptanceSignature:          in.item.GetAgentAcceptance().GetSignature(),
 		AgentAcceptanceCanonicalBytes:     in.acceptanceCanonicalBytes,
 		AgentAcceptanceSignatureAlgorithm: helpers.AcceptanceSignatureAlgorithm,
@@ -232,6 +232,9 @@ type persistInput struct {
 	// dispute — in a row that can never be corrected.
 	offerCanonicalBytes      []byte
 	acceptanceCanonicalBytes []byte
+	// offerKey is the seat key that verified the offer's signature: the current
+	// key, or a previous key still in the seat's key folder.
+	offerKey ed25519.PublicKey
 	// correlation is the request id + provenance pair written to the evidence
 	// row, resolved once at the service boundary and carried like every other
 	// persisted value rather than read from the context down here.
@@ -285,7 +288,7 @@ func (s *ExchangeService) persistTransaction(ctx context.Context, in persistInpu
 // renamed only the COLUMN (to idempotency_key), NOT the constraint — so the name
 // still reads tx_request_id. A match scoped to "idempotency_key" would never
 // fire, and a bare-SQLSTATE match would wrongly classify an unrelated UNIQUE
-// (e.g. catalog_uri_key) as an idempotency replay.
+// (e.g. catalog_tenant_uri_key) as an idempotency replay.
 const idempotencyUniqueConstraint = "transaction_log_tx_request_id_key"
 
 // pgUniqueViolation is SQLSTATE 23505 (unique_violation).

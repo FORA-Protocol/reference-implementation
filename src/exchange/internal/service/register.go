@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -13,9 +12,11 @@ import (
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // BillingRefGen mints a fresh candidate billing_ref (ADR-021 D2). Production
@@ -24,9 +25,9 @@ import (
 // billing_ref is an account id the ledger only consumes, never generates.
 type BillingRefGen func() string
 
-// Register creates (or idempotently returns) the calling agent's account: a SoR
-// record, a ledger account, and a billing_ref saved on the agent's fora.agents
-// row. Identity comes only from the verified request signature (ADR-017 D6); the
+// Register creates (or idempotently returns) the calling agent's account on the
+// seat the request selected: a SoR record, a ledger account, and the agent's
+// registration on that seat (ADR-026 S2). Identity comes only from the verified request signature (ADR-017 D6); the
 // request body is never trusted for it.
 func (s *ExchangeService) Register(
 	ctx context.Context,
@@ -37,12 +38,12 @@ func (s *ExchangeService) Register(
 	if err != nil {
 		return nil, err
 	}
-	// Fast path (ADR-021 D4): a row that already carries a billing_ref is already
-	// registered — return the stored id plus the current active flag and change
-	// nothing. An empty billing_ref means "not registered yet", never a real ref,
-	// so a non-empty check guards it before it is trusted.
-	if agent.BillingRef != "" {
-		return s.registeredResponse(ctx, agent.BillingRef)
+	// Fast path (ADR-021 D4): an agent that already has a registration on this
+	// seat is already registered here — return the stored id plus the current
+	// active flag and change nothing. A registration on another seat does not
+	// count: the agent registers with each seat separately.
+	if ref := agent.BillingRef(); ref != "" {
+		return s.registeredResponse(ctx, ref)
 	}
 	return s.firstRegister(ctx, agent.ID, req, sourceAddr)
 }
@@ -50,32 +51,36 @@ func (s *ExchangeService) Register(
 // resolveAccountAgent runs the identity-and-guard prologue both account RPCs
 // (Register, GetAccountStatus) open with: verify the request signature, refuse a
 // service with no SoR wired, reject a non-agent caller, and load the caller's
-// agents row. Keeping it in one place means the auth guards can never drift
+// agents row with its registration on the selected seat. Keeping it in one place means the auth guards can never drift
 // between the two RPCs. The action phrase (e.g. "register its own account",
 // "read its own account status") is woven into the caller-facing messages so
 // each RPC still names what the caller was trying to do. Identity comes only
 // from the verified request signature (ADR-017 D6); the request body is never
 // trusted for it.
-func (s *ExchangeService) resolveAccountAgent(ctx context.Context, action string) (repo.Agent, error) {
+func (s *ExchangeService) resolveAccountAgent(ctx context.Context, action string) (repo.AgentOnTenant, error) {
 	caller, err := s.resolveCaller(ctx)
 	if err != nil {
-		return repo.Agent{}, err
+		return repo.AgentOnTenant{}, err
 	}
 	if s.sor == nil {
 		// Defensive, mirroring resolveCaller's nil-agents guard: a service built
 		// without a SoR cannot serve account RPCs, so refuse rather than nil-panic.
-		return repo.Agent{}, exchange.Newf(exchange.KindInternal, "service has no SoR adapter wired")
+		return repo.AgentOnTenant{}, exchange.Newf(exchange.KindInternal, "service has no SoR adapter wired")
 	}
 	if caller.Kind != CallerAgent {
 		// The account is the CALLER's own, keyed on its verified directory
 		// identity. A broker carries no agent identity of its own (caller.AgentID
 		// is empty), so it has no account to act on here.
-		return repo.Agent{}, exchange.Newf(exchange.KindPermissionDenied,
+		return repo.AgentOnTenant{}, exchange.Newf(exchange.KindPermissionDenied,
 			"only an agent may %s", action)
 	}
-	agent, err := s.agents.ByID(ctx, caller.AgentID)
+	tenant, serr := selectedTenant(ctx)
+	if serr != nil {
+		return repo.AgentOnTenant{}, serr
+	}
+	agent, err := s.agents.ByIDOnTenant(ctx, tenant.ID, caller.AgentID)
 	if err != nil {
-		return repo.Agent{}, exchange.Wrap(exchange.KindInternal, err, "load agent to "+action)
+		return repo.AgentOnTenant{}, exchange.Wrap(exchange.KindInternal, err, "load agent to "+action)
 	}
 	return agent, nil
 }
@@ -94,46 +99,67 @@ func (s *ExchangeService) registeredResponse(
 	return &forav1.RegisterResponse{Ver: helpers.ProtocolVersion, BillingRef: billingRef, Active: active}, nil
 }
 
-// firstRegister runs the first-registration flow for an agent whose row has no
-// billing_ref yet (ADR-021 §5).
+// firstRegister runs the first-registration flow for an agent that has no
+// registration on the selected seat yet (ADR-021 §5).
 //
 // The writes below touch three separate backends — the SoR pool, the
 // TigerBeetle ledger, and the main Postgres — that cannot share one transaction,
 // so there is deliberately NO db.WithTx around them. They run in a fixed order
-// and each one is safe to run again: OnRegister is idempotent on the subdomain,
-// EnsureAgentAccount on the effective billing_ref, the welcome credit on its
-// key-derived ledger transfer id, and SetBillingRef is guarded so it never
-// overwrites. If the process dies between any two steps, a later Register
-// simply replays the steps that did not finish — and once SetBillingRef has
-// landed, the fast path in Register takes over and does nothing.
+// and each one is safe to run again: OnRegister is idempotent on (seat,
+// subdomain), EnsureAgentAccount on the effective billing_ref, the welcome
+// credit on its key-derived ledger transfer id, and the registration insert is
+// first-write-wins so it never overwrites. If the process dies between any two
+// steps, a later Register on the same seat simply replays the steps that did
+// not finish — and once the registration has landed, the fast path in Register
+// takes over and does nothing.
 func (s *ExchangeService) firstRegister(
 	ctx context.Context,
 	agentID string,
 	req *forav1.RegisterRequest,
 	sourceAddr string,
 ) (*forav1.RegisterResponse, error) {
-	tenant, err := s.tenants.ByDomain(ctx, s.cfg.DefaultTenantDomain)
-	if err != nil {
-		if errors.Is(err, repo.ErrTenantNotFound) {
-			// The configured default tenant has not been seeded yet. That is an
-			// operator setup precondition the caller cannot act on, not a server
-			// fault, so surface it as FailedPrecondition with a plain message
-			// rather than an opaque Internal.
-			return nil, exchange.Wrap(exchange.KindFailedPrecondition, err,
-				fmt.Sprintf("default tenant %q is not seeded", s.cfg.DefaultTenantDomain))
-		}
-		return nil, exchange.Wrap(exchange.KindInternal, err, "resolve default tenant")
+	// The agent registers on the seat the request selected. A first
+	// registration is new business.
+	tenant, serr := selectedTenant(ctx)
+	if serr != nil {
+		return nil, serr
 	}
-	digest, err := s.gateRegistration(req)
+	if err := tenantmap.AdmitNewBusiness(ctx); err != nil {
+		return nil, err
+	}
+	// The terms and the welcome credit are the seat's own where its row sets
+	// them. The seat map has already checked them, so a failure here is a
+	// wiring fault.
+	settings := s.tenantSettings()
+	credits, err := settings.Credits(tenant)
+	if err != nil {
+		return nil, exchange.Wrap(exchange.KindInternal, err, "seat welcome credit")
+	}
+	_, termsDigest := settings.Terms(tenant)
+	digest, err := s.gateRegistration(req, termsDigest)
 	if err != nil {
 		return nil, err
+	}
+	// The activation policy is read from the stored row, not the seat map: the
+	// operator turns it off to hold new agents for review, and an agent that
+	// registers in the minutes before the next reread must already be held.
+	stored, err := s.tenants.ByID(ctx, tenant.ID)
+	if err != nil {
+		return nil, exchange.Wrap(exchange.KindInternal, err, "read seat activation policy")
+	}
+	// The ledger seat is built from the same stored row, before anything is
+	// written: a seat with no ledger namespace yet registers nothing.
+	seat, serr := ledgerSeat(stored)
+	if serr != nil {
+		return nil, serr
 	}
 	data := structToMap(req.GetRegistrationData())
 	candidate := s.billingRefGen()
 	acct, err := s.sor.OnRegister(ctx, sor.OnRegisterRequest{
+		TenantID:         tenant.ID,
 		BillingRef:       candidate,
 		Subdomain:        agentID,
-		Active:           tenant.ActivateNewAgentsByDefault,
+		Active:           stored.ActivateNewAgentsByDefault,
 		RegistrationData: data,
 	})
 	if err != nil {
@@ -141,11 +167,13 @@ func (s *ExchangeService) firstRegister(
 	}
 	// The SoR returns the id that actually gets used — the candidate for a new
 	// account, or the already-stored id when this subdomain was registered before
-	// (ADR-021 D4, "the stored id wins"). Everything downstream keys on acct.BillingRef.
-	if err := s.billing.EnsureAgentAccount(ctx, acct.BillingRef); err != nil {
+	// (ADR-021 D4, "the stored id wins"). Everything downstream keys on acct.BillingRef,
+	// and the ledger receives it with the seat it belongs to.
+	seatAcct := billing.AgentAccount{Seat: seat, BillingRef: acct.BillingRef}
+	if err := s.billing.EnsureAgentAccount(ctx, seatAcct); err != nil {
 		return nil, exchange.Wrap(billingErrorKind(err), err, "create ledger account")
 	}
-	if err := s.grantWelcomeCredits(ctx, acct); err != nil {
+	if err := s.grantWelcomeCredits(ctx, seatAcct, acct.Active, credits); err != nil {
 		return nil, err
 	}
 	if err := s.recordRegistration(ctx, registrationRecord{
@@ -166,8 +194,9 @@ func (s *ExchangeService) firstRegister(
 
 // gateRegistration applies the checks a first registration must pass before
 // anything is written: the payload bounds, then the terms digest, then the
-// published schema. It reports the digest this registration accepted, which is
-// nil when the Exchange publishes none.
+// published schema. termsDigest is the digest the selected seat publishes. It
+// reports the digest this registration accepted, which is nil when the seat
+// publishes none.
 //
 // The whole order is the PROTOCOL's, and none of it is this Exchange's choice.
 // The four payload checks — top-level member count, nesting depth, whether the
@@ -185,7 +214,7 @@ func (s *ExchangeService) firstRegister(
 // from the stored record by Register's fast path and runs none of it.
 //
 // Every refusal here happens before the first write, so nothing is persisted.
-func (s *ExchangeService) gateRegistration(req *forav1.RegisterRequest) (*string, error) {
+func (s *ExchangeService) gateRegistration(req *forav1.RegisterRequest, termsDigest string) (*string, error) {
 	if err := registrationDataBounds(req.GetRegistrationData()); err != nil {
 		return nil, err
 	}
@@ -197,7 +226,7 @@ func (s *ExchangeService) gateRegistration(req *forav1.RegisterRequest) (*string
 	// the bounds because the bounds are what make it safe: an over-deep payload is
 	// refused before AsMap walks it.
 	payload := req.GetRegistrationData().AsMap()
-	digest, err := s.acceptedTermsDigest(req.GetTermsDigest())
+	digest, err := acceptedTermsDigest(termsDigest, req.GetTermsDigest())
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +239,7 @@ func (s *ExchangeService) gateRegistration(req *forav1.RegisterRequest) (*string
 }
 
 // registrationRecord is what the final step of a registration writes: the
-// account link on the agent's row, and the audit row that dates it.
+// agent's registration on the seat, and the audit row that dates it.
 type registrationRecord struct {
 	agentID    string
 	billingRef string
@@ -236,13 +265,13 @@ type registrationAudit struct {
 	AcceptedTermsDigest *string `json:"accepted_terms_digest"`
 }
 
-// recordRegistration writes the account link and its audit row in ONE
+// recordRegistration writes the registration and its audit row in ONE
 // transaction. These are the only two statements in the whole registration flow
 // that share a database, so they are the only two that can share a commit: the
 // SoR pool, the ledger and this Postgres are three separate backends, which is
 // why firstRegister has no outer transaction around the rest.
 //
-// The audit row is appended only when the guarded UPDATE actually won. A losing
+// The audit row is appended only when the registration insert actually won. A losing
 // caller — a second concurrent first registration for the same agent — gets the
 // stored account back and returns the same response, but it did not register
 // anything, so recording a second registration for one account would be false.
@@ -266,9 +295,14 @@ func (s *ExchangeService) recordRegistration(ctx context.Context, rec registrati
 	// transport as KindInternal, including a callback error that carried a kind
 	// of its own — errors.As stops at this wrapper, not at what it wraps.
 	if err := s.tx.WithTx(ctx, func(tx pgx.Tx) error {
-		_, won, err := s.agents.SetBillingRef(ctx, tx, rec.agentID, rec.billingRef, rec.digest)
+		_, won, err := s.agents.CreateRegistrationIfAbsent(ctx, tx, repo.AgentRegistration{
+			TenantID:            rec.tenantID,
+			AgentID:             rec.agentID,
+			BillingRef:          rec.billingRef,
+			AcceptedTermsDigest: rec.digest,
+		})
 		if err != nil {
-			return exchange.Wrap(exchange.KindInternal, err, "store billing ref")
+			return exchange.Wrap(exchange.KindInternal, err, "store registration")
 		}
 		if !won {
 			return nil
@@ -391,78 +425,12 @@ func boundsMessage(verdict helpers.RegistrationDataVerdict, payload *structpb.St
 // billing_ref through Register's fast path and accepts nothing a second time,
 // which is what keeps a published terms revision from breaking the replay
 // RegisterRequest documents.
-func (s *ExchangeService) acceptedTermsDigest(presented string) (*string, error) {
-	if s.cfg.TermsDigest == "" {
+func acceptedTermsDigest(published, presented string) (*string, error) {
+	if published == "" {
 		return nil, nil
 	}
-	if presented != s.cfg.TermsDigest {
-		return nil, termsDigestStale(s.cfg.TermsDigest)
+	if presented != published {
+		return nil, termsDigestStale(published)
 	}
-	accepted := s.cfg.TermsDigest
-	return &accepted, nil
-}
-
-// GetAccountStatus reports the calling agent's account state (ADR-021). It
-// resolves identity from the verified request signature the same way Register
-// does, reads the billing_ref stored on the agent's fora.agents row, and returns
-// {billing_ref, active, terms_digest, balances}. An identity with no stored billing_ref is
-// not registered for paid content yet and surfaces NotFound; an account that
-// exists but is switched off is active=false, never NotFound.
-//
-// terms_digest is the read side of the acceptance this Exchange recorded at
-// registration. The protocol requires an Exchange holding one to return it, and
-// gives absence exactly one meaning: no acceptance is recorded. Two situations
-// produce that — this Exchange publishes no digest, so nothing was ever accepted,
-// or the account predates the one it publishes now. Withholding a digest we hold
-// would make the field say something untrue, so the stored column is returned
-// whatever it holds and nothing is ever synthesised into it.
-//
-// The value is what was ACCEPTED, never what is published now. The two diverge
-// the moment the operator revises its terms, and that divergence is the point: an
-// agent compares this against a freshly fetched manifest digest to discover the
-// terms moved under an account it already holds. A repeat Register will not tell
-// it — a repeat is answered from the stored record and runs no gate.
-//
-// The contract also carries a message rule joining the digest to the account
-// handle it hangs on: terms_digest may be present only when billing_ref is. This
-// method satisfies it structurally rather than by a branch — the empty-ref case
-// above has already returned NotFound, so every response that reaches the return
-// below carries a billing_ref. The same holds for balances, which the contract
-// also allows only beside a billing_ref. An inactive account still reports its
-// balances: switching an account off does not change what it holds.
-func (s *ExchangeService) GetAccountStatus(
-	ctx context.Context,
-	_ *forav1.GetAccountStatusRequest,
-) (*forav1.GetAccountStatusResponse, error) {
-	agent, err := s.resolveAccountAgent(ctx, "read its own account status")
-	if err != nil {
-		return nil, err
-	}
-	if agent.BillingRef == "" {
-		// No billing_ref on the row means the identity was never registered for paid
-		// content. That is NotFound, distinct from a registered-but-inactive account
-		// (handled below), which is a real account reporting active=false.
-		return nil, exchange.Newf(exchange.KindNotFound,
-			"agent has no account: not registered for paid content yet")
-	}
-	active, err := s.sor.IsActive(ctx, agent.BillingRef)
-	if err != nil {
-		// sorErrorKind maps sor.ErrAccountNotFound → KindNotFound defensively: once
-		// the row carries a billing_ref the SoR should know the account, so a
-		// not-found here can only be a store inconsistency, never a normal inactive
-		// account. Surfacing NotFound (not a panic or a false "inactive") keeps the
-		// two states honestly distinct.
-		return nil, exchange.Wrap(sorErrorKind(err), err, "read account status")
-	}
-	balances, err := s.accountBalances(ctx, agent.BillingRef)
-	if err != nil {
-		return nil, err
-	}
-	return &forav1.GetAccountStatusResponse{
-		Ver:         helpers.ProtocolVersion,
-		BillingRef:  agent.BillingRef,
-		Active:      active,
-		TermsDigest: agent.AcceptedTermsDigest,
-		Balances:    balances,
-	}, nil
+	return &published, nil
 }

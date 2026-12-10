@@ -149,3 +149,5 @@ acme_email = "ops@example.com"
 # be enabled for the account in aws_region.
 # query_discovery_enabled = true
 # query_discovery_model   = "amazon.nova-lite-v1:0"
+# The most tracks one search returns, best first (1 to 256).
+# query_discovery_result_limit = 20

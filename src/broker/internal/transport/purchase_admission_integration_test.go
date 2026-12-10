@@ -117,7 +117,7 @@ func TestPurchase_ADownExchangeIsRefusedAndNotDialled(t *testing.T) {
 func TestPurchase_AnExchangeWhoseManifestIsRefusedIsNotDialled(t *testing.T) {
 	env := newPurchaseTestEnv(t)
 	refused := startExchangeSinkWithManifest(t, func(host string) []byte {
-		return rwtestutil.ExchangeManifestAtVersion(host, "http://"+host, "9.9")
+		return rwtestutil.ExchangeManifestAtVersion(host, "https://"+host, "9.9")
 	})
 	dom := env.addWireExchange(t, refused)
 

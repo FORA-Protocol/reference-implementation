@@ -17,11 +17,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	sharedtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // E2E for the configured default agent credit: a freshly registered agent is
@@ -62,8 +64,8 @@ func creditsOf(t *testing.T, amounts map[string]string) map[string]*big.Rat {
 	return credits
 }
 
-// setTenantActivationDefault arranges whether the tenant starts newly
-// registered agents active, through repo.NewTenantWriteRepo(...).
+// holdNewAgentsForReview arranges that the tenant starts newly registered
+// agents inactive, through repo.NewTenantWriteRepo(...).
 // SetActivateNewAgentsByDefault inside one transaction.
 //
 // This is a repository-level arrange, one tier below the public RPC surface,
@@ -71,11 +73,11 @@ func creditsOf(t *testing.T, amounts map[string]string) map[string]*big.Rat {
 // surface is filed as its own task. The repository port is still the highest
 // surface that reaches this column, so the arrange runs through the same writer
 // production would use rather than reaching past it with raw sqlc.
-func setTenantActivationDefault(t *testing.T, a tenantArrange, active bool) {
+func holdNewAgentsForReview(t *testing.T, a tenantArrange) {
 	t.Helper()
 	writer := repo.NewTenantWriteRepo(a.queries)
 	err := db.WithTx(a.ctx, a.pool, func(tx pgx.Tx) error {
-		n, err := writer.SetActivateNewAgentsByDefault(a.ctx, tx, a.tenantID, active)
+		n, err := writer.SetActivateNewAgentsByDefault(a.ctx, tx, a.tenantID, false)
 		if err != nil {
 			return err
 		}
@@ -127,7 +129,10 @@ func (h *pushHarness) newAgent(t *testing.T, agentID string) *registerAgent {
 // discoverOffersForAgent fetches signed offers for uris as the agent.
 func discoverOffersForAgent(t *testing.T, h *pushHarness, agentID string, uris ...string) []*forav1.Offer {
 	t.Helper()
-	resp, err := h.exchange.DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester(agentID, agentID), uris)))
+	resp, err := h.exchange.DiscoverResources(
+		h.ctx,
+		connect.NewRequest(newResourceQuery(newRequester(agentID, agentID), uris)),
+	)
 	if err != nil {
 		t.Fatalf("DiscoverResources: %v", err)
 	}
@@ -144,9 +149,16 @@ func discoverOffersForAgent(t *testing.T, h *pushHarness, agentID string, uris .
 // Testing-Doctrine §9 tier-2 fallback: the adapter port is the highest read
 // surface that exists for it. Shared by the in-memory and TigerBeetle
 // default-credit flows.
-func assertBalanceThrough(t *testing.T, ctx context.Context, bill billing.Adapter, ref, want string) {
+func assertBalanceThrough(
+	t *testing.T,
+	ctx context.Context,
+	bill billing.Adapter,
+	acct billing.AgentAccount,
+	want string,
+) {
 	t.Helper()
-	bal, err := bill.GetBalance(ctx, ref, harnessCurrency)
+	ref := acct.BillingRef
+	bal, err := bill.GetBalance(ctx, acct.Seat, ref, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(%q): %v", ref, err)
 	}
@@ -193,7 +205,7 @@ func TestRegisterDefaultCredit_GrantedOnceAndSpendable(t *testing.T) {
 	}
 	// The welcome credit is on the ledger account right after Register,
 	// observed through the adapter surface production reads balances from.
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "0.10")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "0.10")
 	// Ordering, directly observed: the account is created before it is
 	// credited, each exactly once, and the credit carries the welcome slot key.
 	events := rec.accountEventLog()
@@ -223,7 +235,7 @@ func TestRegisterDefaultCredit_GrantedOnceAndSpendable(t *testing.T) {
 	if again := registerCaller(t, h.ctx, agent.client); again != ref {
 		t.Fatalf("repeat Register billing_ref = %q, want %q", again, ref)
 	}
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "0.05")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "0.05")
 	if events := rec.accountEventLog(); len(events) != 2 {
 		t.Fatalf("account events after repeat Register = %d, want 2 (fast path makes no billing calls)", len(events))
 	}
@@ -242,7 +254,7 @@ func TestRegisterDefaultCredit_GrantedOnceAndSpendable(t *testing.T) {
 	// have been authorized — the denial is what proves single-grant semantics.
 	resp, err = executeAsAgent(t, h, agent, offers[2])
 	assertItemDenied(t, resp, err, forav1.DenialReason_DENIAL_REASON_INSUFFICIENT_BALANCE)
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "0.00")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "0.00")
 }
 
 // TestRegisterDefaultCredit_ZeroDefaultUnchanged pins the default-off contract:
@@ -255,7 +267,7 @@ func TestRegisterDefaultCredit_ZeroDefaultUnchanged(t *testing.T) {
 
 	agent := h.newAgent(t, "broke-agent.example")
 	ref := registerCaller(t, h.ctx, agent.client)
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "0")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "0")
 
 	offers := discoverOffersForAgent(t, h, agent.id, uris[0])
 	resp, err := executeAsAgent(t, h, agent, offers[0])
@@ -272,7 +284,7 @@ func TestRegisterDefaultCredit_ZeroDefaultUnchanged(t *testing.T) {
 func TestRegisterDefaultCredit_InactiveAccountNotGranted(t *testing.T) {
 	rec := newRecordingAdapter(billing.NewInMemoryAdapter(billing.InMemoryOptions{}))
 	h := newPushHarnessWith(t, pushHarnessOptions{billing: rec, defaultAgentCredits: harnessCredit(t, "0.10")})
-	setTenantActivationDefault(t, h.arrange(), false)
+	holdNewAgentsForReview(t, h.arrange())
 
 	agent := h.newAgent(t, "held-agent.example")
 	resp, err := agent.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(nil)))
@@ -283,7 +295,7 @@ func TestRegisterDefaultCredit_InactiveAccountNotGranted(t *testing.T) {
 		t.Fatal("active = true, want false (tenant holds new agents for review)")
 	}
 	ref := resp.Msg.GetBillingRef()
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "0")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "0")
 	events := rec.accountEventLog()
 	if len(events) != 1 || events[0].Method != "EnsureAgentAccount" {
 		t.Fatalf("account events = %+v, want exactly [EnsureAgentAccount] (no Credit for an inactive account)", events)
@@ -297,17 +309,25 @@ type creditFailingAdapter struct {
 	billing.Adapter
 	failures atomic.Int32
 	inject   error
+	// afterCredit lets a failing Credit reach the wrapped adapter first, so
+	// the grant lands and only its answer is lost. Set it before failures.
+	afterCredit bool
 }
 
 var errLedgerDown = errors.New("injected: ledger failure during credit")
 
 func (a *creditFailingAdapter) Credit(
-	ctx context.Context, billingRef string, amount billing.Amount, idempotencyKey string,
+	ctx context.Context, acct billing.AgentAccount, amount billing.Amount, idempotencyKey string,
 ) error {
 	if a.failures.Add(-1) >= 0 {
+		if a.afterCredit {
+			if err := a.Adapter.Credit(ctx, acct, amount, idempotencyKey); err != nil {
+				return err
+			}
+		}
 		return a.inject
 	}
-	return a.Adapter.Credit(ctx, billingRef, amount, idempotencyKey)
+	return a.Adapter.Credit(ctx, acct, amount, idempotencyKey)
 }
 
 // TestRegisterDefaultCredit_CreditFailureFailsRegister drives the negative
@@ -342,7 +362,7 @@ func TestRegisterDefaultCredit_CreditFailureFailsRegister(t *testing.T) {
 		t.Fatalf("Register retry: %v", err)
 	}
 	ref := resp.Msg.GetBillingRef()
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "0.10")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "0.10")
 }
 
 // TestRegisterDefaultCredit_CreditOutageMapsUnavailable drives the outage
@@ -368,5 +388,32 @@ func TestRegisterDefaultCredit_CreditOutageMapsUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register retry after outage: %v", err)
 	}
-	assertBalanceThrough(t, h.ctx, h.billing, resp.Msg.GetBillingRef(), "0.10")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, resp.Msg.GetBillingRef()), "0.10")
+}
+
+// The operator holds new agents for review by turning the policy off, and an
+// agent that registers before the seat map is next reread is held too:
+// Register reads the policy from the stored seat, not from the map. The map
+// here is loaded once and never reread, so it still holds the old policy.
+func TestRegister_AHoldSetSinceTheLastSeatReadIsAlreadyApplied(t *testing.T) {
+	h := newTestHarnessWith(t, harnessOptions{
+		tenants: func(t *testing.T, pool *pgxpool.Pool) *tenantmap.Map {
+			t.Helper()
+			tenants := tenantmap.New(repo.NewTenantListRepo(sqlc.New(pool)), clock.System{}, sharedtestutil.DiscardLogger())
+			if err := tenants.Load(context.Background()); err != nil {
+				t.Fatalf("load seats: %v", err)
+			}
+			return tenants
+		},
+	})
+	holdNewAgentsForReview(t, tenantArrange{ctx: h.ctx, pool: h.pool, queries: h.queries, tenantID: h.tenantID})
+
+	client := h.addCaller(t, "held-before-reread.example", "AGENT")
+	resp, err := client.Register(h.ctx, connect.NewRequest(newRegisterRequest(nil)))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if resp.Msg.GetActive() {
+		t.Fatal("active = true, want false: the seat holds new agents since before this registration")
+	}
 }

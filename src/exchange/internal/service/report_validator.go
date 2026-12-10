@@ -10,13 +10,6 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 )
 
-// defaultQuantityTolerance is the protocol-suggested fractional tolerance for
-// the ±20% consumed-vs-estimated comparison. The same value is the column
-// DEFAULT in migration 000008 and the fallback the service uses when the
-// tenant's reporting policy does not pin a tighter / looser tolerance
-// (one named const, not three magic literals).
-const defaultQuantityTolerance = 0.20
-
 // timestampSkewFuture caps how far in the future a UsageReport.timestamp may
 // drift before we treat it as broken-clock / clock-shift abuse. Matches the
 // five minutes the inbound signature gate already tolerates for a signature's
@@ -29,10 +22,6 @@ const timestampSkewFuture = 5 * time.Minute
 // older claims mean the report's wall-clock either lies about consumption
 // time or comes from an unrelated transaction reused by the caller.
 const timestampSkewPast = 5 * time.Second
-
-// toleranceScale is the integer multiplier for fixed-point tolerance
-// arithmetic. Six decimal places of precision; no float comparison.
-const toleranceScale = 1_000_000
 
 // ReportInput carries every input ValidateUsageReport consumes. Pure data; no DB access.
 //
@@ -53,11 +42,19 @@ type ReportInput struct {
 	Now time.Time
 }
 
-// ValidateUsageReport runs the FORA §3.2 #4 checks in protocol order: required
-// fields, quantity tolerance, billing_id and timestamp. Whether the
-// report names this Exchange is not among them — see ReportInput above for where
-// that is decided and why it cannot be decided here. Returns (repo.ValidationOutcomeValidated, nil) on success and
+// ValidateUsageReport runs the report checks in order: required fields,
+// billing_id and timestamp. Whether the report names this Exchange is not among
+// them — see ReportInput above for where that is decided and why it cannot be
+// decided here. Returns (repo.ValidationOutcomeValidated, nil) on success and
 // (outcome, *exchange.Error) on the first failing check.
+//
+// The consumed quantity is deliberately NOT among the checks. A usage report is
+// a record of the quantity consumed, and the pinned protocol says the reported
+// quantity is unrestricted: no check on it refuses a report (UsageReport). So no
+// value is refused — above or below the estimate, against an offer that states
+// no estimate, zero or negative. The charge was final at purchase, so nothing
+// reads the number to move money, and a refusal would leave the obligation
+// PENDING: the lockout the window rule below exists to avoid.
 //
 // The reporting window is deliberately NOT among the checks. Rejecting a report
 // for arriving after its deadline left the obligation PENDING, and a PENDING
@@ -72,9 +69,6 @@ type ReportInput struct {
 // drive it without constructing a fixture.
 func ValidateUsageReport(in ReportInput) (repo.ValidationOutcome, *exchange.Error) {
 	if out, err := validateRequiredFields(in); err != nil {
-		return out, err
-	}
-	if out, err := validateTolerance(in); err != nil {
 		return out, err
 	}
 	if out, err := validateBillingID(in); err != nil {
@@ -94,53 +88,6 @@ func validateRequiredFields(in ReportInput) (repo.ValidationOutcome, *exchange.E
 				"required field %q missing or empty", field,
 			).WithField(field)
 		}
-	}
-	return repo.ValidationOutcomeValidated, nil
-}
-
-func validateTolerance(in ReportInput) (repo.ValidationOutcome, *exchange.Error) {
-	consumed := int64(in.Report.GetUsage().GetConsumedQuantity())
-	if consumed < 0 {
-		return repo.ValidationOutcomeRejectedTolerance, exchange.Newf(
-			exchange.KindInvalidRequest,
-			"consumed_quantity %d is negative", consumed,
-		).WithField("consumed_quantity")
-	}
-	estimated := in.Obligation.EstimatedQuantity
-	if estimated == 0 {
-		// Zero-estimate obligation. Per the implementation-plan Q2 decision,
-		// this is the strict-reject branch: with no estimate to compare
-		// against, any non-zero consumption is rejected. Reporting zero
-		// consumption against a zero-estimate obligation passes.
-		if consumed != 0 {
-			return repo.ValidationOutcomeRejectedTolerance, exchange.Newf(
-				exchange.KindInvalidRequest,
-				"consumed quantity %d reported against zero-estimate obligation",
-				consumed,
-			).WithField("consumed_quantity")
-		}
-		return repo.ValidationOutcomeValidated, nil
-	}
-	diff := consumed - estimated
-	if diff < 0 {
-		diff = -diff
-	}
-	tol := in.Obligation.QuantityTolerance
-	// A stamped 0 is an explicit exact-match policy, not "unset": planObligation
-	// resolves a nil policy to defaultQuantityTolerance before persisting, so a 0
-	// reaching the validator can only be a deliberate zero-tolerance. Only the
-	// impossible negative falls back to the default.
-	if tol < 0 {
-		tol = defaultQuantityTolerance
-	}
-	// Integer arithmetic: diff*toleranceScale > tol*toleranceScale*estimated
-	// avoids any float comparison.
-	tolPPM := int64(tol * float64(toleranceScale))
-	if diff*toleranceScale > tolPPM*estimated {
-		return repo.ValidationOutcomeRejectedTolerance, exchange.Newf(
-			exchange.KindInvalidRequest,
-			"consumed quantity outside ±%.0f%% of estimate", tol*100,
-		).WithField("consumed_quantity")
 	}
 	return repo.ValidationOutcomeValidated, nil
 }

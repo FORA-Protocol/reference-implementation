@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
@@ -18,17 +17,13 @@ import (
 // in the read service could drift from this one, and the drift would show up as
 // one publisher reading another's revenue.
 type PublisherGate struct {
-	grants         repo.PublisherGrantReadRepo
-	seats          repo.TenantReadRepo
-	exchangeDomain string
+	grants repo.PublisherGrantReadRepo
 }
 
-// NewPublisherGate builds the gate over the grant and seat reads. exchangeDomain
-// is the hostname that identifies this deployment's single seat.
-func NewPublisherGate(
-	grants repo.PublisherGrantReadRepo, seats repo.TenantReadRepo, exchangeDomain string,
-) *PublisherGate {
-	return &PublisherGate{grants: grants, seats: seats, exchangeDomain: exchangeDomain}
+// NewPublisherGate builds the gate over the grant reads. The seat is the one
+// the request selected by its Host.
+func NewPublisherGate(grants repo.PublisherGrantReadRepo) *PublisherGate {
+	return &PublisherGate{grants: grants}
 }
 
 // RequireGrant is the authorization gate every publisher-scoped operation
@@ -75,30 +70,12 @@ func (g *PublisherGate) ActingPublisher(ctx context.Context, seat string, a Acto
 	return ids[0], nil
 }
 
-// SeatID resolves this deployment's single seat: the fora.tenants row whose
-// domain is the Exchange's own. Every grant, listing and publisher read is
-// scoped to it.
-//
-// It is read per request rather than cached at boot for the reason the boot
-// probe only warns: a deployment may seed its seat after the process starts, so
-// a value captured at boot would be empty for the lifetime of a process that
-// started first. One indexed lookup is not what makes a console call slow.
-//
-// A missing seat is an operator-fixable deployment state and says so, in a
-// message written for the operator's log. It is not a caller fault: no console
-// call could succeed under it, and telling a publisher their form was wrong
-// would send them to fix the wrong thing. So it is KindUnavailable, which the
-// transport answers as a server-side outage and logs at error level, and its
-// text never reaches the publisher.
+// SeatID returns the seat the console request selected by its Host. Every
+// grant, listing and publisher read is scoped to it.
 func (g *PublisherGate) SeatID(ctx context.Context) (string, error) {
-	seat, err := g.seats.ByDomain(ctx, g.exchangeDomain)
-	if err != nil {
-		if errors.Is(err, repo.ErrTenantNotFound) {
-			return "", exchange.Newf(exchange.KindUnavailable,
-				"this Exchange has no seat registered for its own domain %q; "+
-					"seed it before accepting console calls", g.exchangeDomain)
-		}
-		return "", exchange.Wrap(exchange.KindInternal, err, "resolve exchange seat")
+	seat, serr := selectedTenant(ctx)
+	if serr != nil {
+		return "", serr
 	}
 	return seat.ID, nil
 }

@@ -16,8 +16,9 @@ opt-in ``docker-compose.e2e.ports.yml``.
    and reaches every service by name. A developer who wants a host port adds
    ``docker-compose.e2e.ports.yml``, which no gate loads.
 2. No address is written out. ``scripts/e2e-stack.sh`` creates each stack's
-   network on a /24 that Docker picks, so a fixed address, or a fixed subnet, can
-   belong to one stack at most. Loopback addresses and ``0.0.0.0`` are not
+   network on a /24 it picks from public address space (its ``STACK_BLOCK``), and
+   Docker refuses an overlapping subnet, so a fixed address, or a fixed subnet,
+   can belong to one stack at most. Loopback addresses and ``0.0.0.0`` are not
    addresses on that network, and are allowed.
 3. Every fixed address is written ``${FORA_E2E_NET}.<n>``, with n from 128 to
    254. The script hands the stack's prefix to compose as FORA_E2E_NET, and it

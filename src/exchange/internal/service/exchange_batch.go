@@ -31,7 +31,6 @@ import (
 	protobuf "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foracost"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/transactionkey"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
@@ -64,13 +63,18 @@ func (s *ExchangeService) executeBatch(
 	if err != nil {
 		return nil, err
 	}
+	if agent, err = s.withSeatRelayVerdict(ctx, agent); err != nil {
+		return nil, err
+	}
 	// Request-level admission: prove possession of the requester identity,
-	// apply the broker-relay policy, then claim (agent, idempotency_key) for
+	// apply the broker-relay policy, then claim (seat, agent, idempotency_key) for
 	// THIS item set — all before any side effect — and answer replays. An
 	// exact retry is served the finalized stored response (denials included);
 	// the loser of a concurrent duplicate waits for the winner's response; a
 	// reuse of the key with a different item set is refused; a fresh request
-	// falls through to execution. See admitBatchRequest for the outcome table.
+	// falls through to execution. A relay the seat refuses takes no claim and
+	// is served nothing stored; its items are denied below, in the body. See
+	// admitBatchRequest for the outcome table.
 	adm, err := s.admitBatchRequest(ctx, req, agent)
 	if err != nil {
 		return nil, err
@@ -78,7 +82,7 @@ func (s *ExchangeService) executeBatch(
 	if adm.done {
 		return adm.resp, nil
 	}
-	outcome, err := s.runBatchItems(ctx, req, agent, adm.binding)
+	outcome, err := s.runBatchItems(ctx, req, agent, adm)
 	if err != nil {
 		return nil, err
 	}
@@ -103,11 +107,12 @@ func (s *ExchangeService) executeBatch(
 	// returning — the durable original an exact retry or concurrent-duplicate
 	// loser is served verbatim. Only when this request holds the claim: a
 	// possession-unproven request deliberately stores nothing (its all-denied
-	// result must not become a durable response under someone else's identity).
+	// result must not become a durable response under someone else's identity),
+	// and neither does a relay the seat refuses, which no stored state answers.
 	if !adm.claimed {
 		return resp, nil
 	}
-	return s.finalizeBatchResponse(ctx, req, agent.id, resp)
+	return s.finalizeBatchResponse(ctx, req, adm.claim, resp)
 }
 
 // batchOutcome carries the item loop's results back to executeBatch: the
@@ -128,8 +133,9 @@ type batchOutcome struct {
 // source of KindIdempotent past admission), and any other failure aborts the
 // whole batch.
 func (s *ExchangeService) runBatchItems(
-	ctx context.Context, req *forav1.TransactionRequest, agent resolvedAgent, binding agentBinding,
+	ctx context.Context, req *forav1.TransactionRequest, agent resolvedAgent, adm admission,
 ) (batchOutcome, error) {
+	binding := adm.binding
 	// The correlation id + provenance are request-scoped, so they are resolved
 	// ONCE here at the service boundary and carried to persistence as data. No
 	// layer below reaches into the context for a value it writes.
@@ -162,7 +168,7 @@ func (s *ExchangeService) runBatchItems(
 			// winner committed at least one. served=false with no error leaves
 			// execErr to surface as the safe idempotency refusal, which touches
 			// neither the winner's rows nor its hold.
-			resp, served, rerr := s.serveLostClaim(ctx, req, agent.id, binding)
+			resp, served, rerr := s.serveLostClaim(ctx, req, adm.claim, binding)
 			if rerr != nil {
 				return batchOutcome{}, rerr
 			}
@@ -209,9 +215,9 @@ func (s *ExchangeService) executeBatchItem(
 	// VerifyOfferAcceptance binds the request-level key the agent signed.
 	// Billing + persistence use the DERIVED per-item key.
 	itemReq := itemRequest(req, item)
-	resolved, err := s.resolveOfferForTx(itemReq)
+	resolved, err := s.resolveOfferForTx(ctx, itemReq)
 	if err != nil {
-		return nil, "", s.attributeUnresolved(item.GetOffer(), err)
+		return nil, "", s.attributeUnresolved(ctx, item.GetOffer(), err)
 	}
 	result, thumbprint, err := s.executeResolvedItem(ctx, resolvedItem{
 		itemReq: itemReq, item: item, agent: agent, correlation: correlation, resolved: resolved,
@@ -351,10 +357,17 @@ func (s *ExchangeService) runBatchItemBilling(
 	// settling adapter freezes the revenue/fee split at Authorize.
 	free := in.resolved.pricing.IsFree()
 	var auth billing.AuthorizeResult
+	// The seat is built on the paid path only: the free path calls no adapter,
+	// and its empty billing id makes every release below a no-op.
+	var seat billing.Seat
 	if !free {
+		var serr *exchange.Error
+		if seat, serr = ledgerSeat(in.tenant); serr != nil {
+			return nil, serr
+		}
 		var bErr error
 		auth, bErr = s.resolveBilling(ctx, billingResolution{
-			tenantID: in.tenant.ID, billingRef: in.billingRef,
+			seat: seat, billingRef: in.billingRef,
 			pricing: in.resolved.pricing, idempotencyKey: in.derivedKey,
 			resourceOwnerID: in.resourceOwnerID, feeRateBps: in.feeRateBps,
 		})
@@ -364,7 +377,7 @@ func (s *ExchangeService) runBatchItemBilling(
 	}
 	signed, err := s.mintSignedURL(ctx, in.tenant, in.resolved.entry, in.binding.thumbprint)
 	if err != nil {
-		s.releaseHold(ctx, auth.BillingID, in.derivedKey, "url sign failed")
+		s.releaseHold(ctx, seat, auth.BillingID, in.derivedKey, "url sign failed")
 		return nil, err
 	}
 	// Mint the transaction_id and build the result item BEFORE the INSERT so the
@@ -380,7 +393,7 @@ func (s *ExchangeService) runBatchItemBilling(
 	})
 	payload, err := protobuf.Marshal(result)
 	if err != nil {
-		s.releaseHold(ctx, auth.BillingID, in.derivedKey, "marshal result failed")
+		s.releaseHold(ctx, seat, auth.BillingID, in.derivedKey, "marshal result failed")
 		return nil, exchange.Wrap(exchange.KindInternal, err, "marshal transaction result")
 	}
 	rec, err := s.persistTransaction(ctx, persistInput{
@@ -388,7 +401,7 @@ func (s *ExchangeService) runBatchItemBilling(
 		req: in.itemReq, item: in.item, agentID: in.agentID, auth: auth, signed: signed,
 		agentHash: in.binding.digest, agentPublicKey: in.binding.pub,
 		agentDiscoveryURL: in.binding.discoveryURL, idempotencyKey: in.derivedKey,
-		offerCanonicalBytes:      in.resolved.offerCanonicalBytes,
+		offerCanonicalBytes: in.resolved.offerCanonicalBytes, offerKey: in.resolved.offerKey,
 		acceptanceCanonicalBytes: in.binding.acceptanceBytes,
 		correlation:              in.correlation,
 		transactionID:            txID, resultPayload: payload,
@@ -399,9 +412,9 @@ func (s *ExchangeService) runBatchItemBilling(
 		// on whether the winner had settled when we authorized — see
 		// releaseDuplicateLossHold. Every other persist failure still releases.
 		if isIdempotentReplay(err) {
-			s.releaseDuplicateLossHold(ctx, auth.BillingID, in.derivedKey)
+			s.releaseDuplicateLossHold(ctx, seat, auth.BillingID, in.derivedKey)
 		} else {
-			s.releaseHold(ctx, auth.BillingID, in.derivedKey, "persist failed")
+			s.releaseHold(ctx, seat, auth.BillingID, in.derivedKey, "persist failed")
 		}
 		return nil, err
 	}
@@ -415,7 +428,8 @@ func (s *ExchangeService) runBatchItemBilling(
 	// `free` predicate as Authorize (ADR-009 D2): the free path never authorized, so
 	// there is nothing to confirm.
 	if !free {
-		if rErr := s.billing.Record(ctx, auth.BillingID, int64(in.resolved.pricing.EstQty), in.derivedKey); rErr != nil {
+		rErr := s.billing.Record(ctx, seat, auth.BillingID, int64(in.resolved.pricing.EstQty), in.derivedKey)
+		if rErr != nil {
 			s.logBillingRecordFailed(ctx, rec.TransactionID, auth.BillingID, rErr)
 		}
 	}
@@ -474,27 +488,4 @@ type batchResultItem struct {
 	signed        helpers.SignedURL
 	pricing       PricingDoc
 	plan          obligationPlan
-}
-
-// buildBatchTxResponse assembles the wire TransactionResponse for a batch:
-// items[] in original order, the SHARED agent_identity_hash set ONCE (requester
-// is request-scoped, so all items bind to one thumbprint), and the aggregate
-// total_cost computed per-currency over the authoritative per-item costs
-// (foracost.BatchTotal — the SAME primitive the broker fan-out uses). A
-// single-currency batch carries the exact sum; a mixed-currency batch carries no
-// scalar (rely on items[].cost); a batch where every item was denied carries no
-// thumbprint and no total — all correct zero-value shapes.
-func buildBatchTxResponse(
-	items []*forav1.TransactionResultItem, agentThumbprint string,
-) (*forav1.TransactionResponse, error) {
-	total, err := foracost.BatchTotal(items)
-	if err != nil {
-		return nil, exchange.Wrap(exchange.KindInternal, err, "aggregate batch total_cost")
-	}
-	return &forav1.TransactionResponse{
-		Ver:               helpers.ProtocolVersion,
-		Items:             items,
-		AgentIdentityHash: agentThumbprint,
-		TotalCost:         total,
-	}, nil
 }

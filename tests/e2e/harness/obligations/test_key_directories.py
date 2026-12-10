@@ -13,9 +13,10 @@ The contract is the key directory and revocation channel of the pinned module
 * that list SHOULD be served with a short or zero freshness lifetime, so the
   300-second revocation poll is not defeated by an intermediary cache.
 
-The participants are the four Exchanges, the Broker, the publisher console and an
-agent whose key the identity service holds, each at the origin a verifier reads
-it from. Every directory and every revocation list is read through the SDK's
+The participants are the four Exchanges, both Brokers (the second runs the
+elasticsearch catalog search under an identity of its own), the publisher console
+and an agent whose key the identity service holds, each at the origin a verifier
+reads it from. Every directory and every revocation list is read through the SDK's
 readers (``read_wba_directory``, ``read_revocation_list``), which refuse a
 directory not served as ``application/http-message-signatures-directory+json`` and
 apply the published strict schema. That schema admits no member ``JsonWebKey`` does not define, so a
@@ -23,9 +24,11 @@ key carrying a ``kid`` fails the read itself. The one thing those readers do not
 report is a document's ``Cache-Control``, read by
 ``protocol_documents.served_freshness``.
 
-The Broker's revocation list is shared state another suite writes, so it is only
-read here. The agent lives on the identity service, which is reachable only
-inside the compose network, and so is every advertised ``revocation_url``.
+The first Broker's revocation list is shared state another suite writes, so it is
+only read here; the second Broker's is its nothing-revoked baseline. The second
+Broker publishes no host port, so a host run skips it. The agent lives on the
+identity service, which is reachable only inside the compose network, and so is
+every advertised ``revocation_url``.
 
 The reader also refuses a directory whose response its listed keys did not sign.
 So the key-shape test drives KEYS-001 for these participants, and a test of its
@@ -38,7 +41,6 @@ FORA's: ``use`` and ``alg`` required, and no ``kid`` at all.
 
 from __future__ import annotations
 
-import os
 import re
 from datetime import UTC, datetime
 
@@ -60,6 +62,7 @@ from ..exchanges import (
     EXCHANGE_D_DOMAIN,
     exchange_url,
 )
+from ..in_network import in_network
 from ..obligation_registry import Obligation, obligation
 from ..protocol_documents import served_freshness, wba_directory_at
 from ..stack_urls import StackURLs
@@ -73,9 +76,10 @@ _EXCHANGES = {
     "exchange-d": EXCHANGE_D_DOMAIN,
 }
 
-#: Every participant whose directory this module reads. "agent" is an agent the
-#: identity service signed up for this session; its host is known only at run time.
-_PARTICIPANTS = [*_EXCHANGES, "broker", "console", "agent"]
+#: Every participant whose directory this module reads. "broker-es" is the Broker
+#: on the elasticsearch catalog search. "agent" is an agent the identity service
+#: signed up for this session; its host is known only at run time.
+_PARTICIPANTS = [*_EXCHANGES, "broker", "broker-es", "console", "agent"]
 
 #: The publishing edges, each read at the https origin a verifier reads it from.
 _PUBLISHING_EDGES = [DEMO_PHILOSOPHY_DOMAIN, DEMO_MUSIC_DOMAIN, DEMO_SFX_DOMAIN]
@@ -96,12 +100,18 @@ def _origin(participant: str, request: pytest.FixtureRequest) -> str:
         return exchange_url(stack, _EXCHANGES[participant])
     if participant == "broker":
         return stack.broker
+    if participant == "broker-es":
+        if not stack.broker_es:
+            pytest.skip(
+                "broker-es publishes no host port; its directory is read inside the compose network"
+            )
+        return stack.broker_es
     if participant == "console":
         assert stack.console, "this stack runs no publisher console"
         return stack.console
     # The identity service answers each agent's well-known documents on the agent's
-    # own host, on port 80, over the scheme this stack runs it with.
-    return f"http://{request.getfixturevalue('mcp_agent')}"
+    # own host, over https, as a deployment does.
+    return f"https://{request.getfixturevalue('mcp_agent')}"
 
 
 def _directory(participant: str, request: pytest.FixtureRequest) -> WBAFile:
@@ -113,7 +123,7 @@ def _advertised_revocation_url(participant: str, request: pytest.FixtureRequest)
 
     Read only inside the compose network, where every advertised URL resolves.
     """
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1":
+    if not in_network():
         pytest.skip("an advertised revocation_url resolves only inside the compose network")
     url = _directory(participant, request).revocation_url
     if not url:
@@ -161,7 +171,7 @@ def test_every_directory_key_is_an_ed25519_signing_key(
 @pytest.mark.parametrize("host", _PUBLISHING_EDGES)
 def test_every_publishing_edge_serves_its_key_directory(host: str) -> None:
     """The SDK's reader accepts the key directory each publishing edge serves."""
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1":
+    if not in_network():
         pytest.skip("an edge's https origin is served by the capture proxy, inside the network")
     assert wba_directory_at(f"https://{host}").message.keys, f"{host} serves no key"
 
@@ -202,6 +212,7 @@ def test_every_advertised_revocation_list_is_a_snapshot_of_thumbprints(
 #: advertise none; the KEYS-011 test above skips them and says so.
 _FRESHNESS_DEFECTS: dict[str, Defect] = {
     "broker": BROKER_REVOCATION_LIST_STATES_NO_LIFETIME,
+    "broker-es": BROKER_REVOCATION_LIST_STATES_NO_LIFETIME,
     "agent": IDENTITY_REVOCATION_LIST_CACHED_TOO_LONG,
 }
 

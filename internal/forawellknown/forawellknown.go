@@ -22,8 +22,8 @@
 //   - NewDirectoryFetcher: how this repository reads a WBA directory it does not
 //     serve, the SDK's directory fetcher over the caller's client, clock and
 //     time limit.
-//   - ParseWBA / ParseManifest / Validate*: the schema checks for documents a
-//     producer builds or a test round-trips.
+//   - ParseWBA / ParseManifest / ParseRevocation / Validate*: the schema checks
+//     for documents a producer builds or a test round-trips.
 //   - NewKey / Thumbprint / PublicKey: key encoding and decoding over a
 //     WBAFile's key set.
 //   - server.Handler / server.WBAHandler (subpackage): builds + serves the
@@ -60,19 +60,25 @@ const Version = helpers.WellKnownManifestVersion
 const WBAMediaType = resolvers.WBADirectoryMediaType
 
 // Path is the fixed request path every FORA participant serves the commercial
-// overlay manifest at.
-const Path = "/.well-known/fora.json"
+// overlay manifest at. It is the SDK's WellKnownPath, the one owner of the value.
+const Path = helpers.WellKnownPath
 
 // WBAPath is the fixed request path every FORA participant serves its pure Web
-// Bot Auth directory (WBAFile) at. It is the standard WBA directory location,
-// readable by any off-the-shelf WBA verifier.
-const WBAPath = "/.well-known/http-message-signatures-directory"
+// Bot Auth directory (WBAFile) at. It is the SDK's WBADirectoryPath, the one owner
+// of the value: the standard WBA directory location, which any off-the-shelf WBA
+// verifier reads.
+const WBAPath = resolvers.WBADirectoryPath
 
-// RevocationPath is the conventional request path a participant serves its
-// KeyRevocationList at, advertised to peers via WBAFile.revocation_url.
-// Producers that serve a revocation channel mount it here; routing both the WBA
-// directory and the revocation route off these constants keeps a path typo a
-// compile error rather than an E2E-only failure.
+// RevocationPath is the request path this deployment serves a KeyRevocationList
+// at, advertised to peers in WBAFile.revocation_url. The protocol names no path
+// for the list: fora.proto (module github.com/FORA-Protocol/protocol) fixes paths
+// only for the discovery document and the key directory. So the SDK exports none,
+// and this value is this deployment's choice. A verifier never builds the URL
+// from a path: it reads revocation_url from the directory and polls it only when
+// that URL is anchored to the directory's host (see RevocationURL). Producers
+// that serve a revocation channel mount it here; routing both the WBA directory
+// and the revocation route off these constants keeps a path typo a compile error
+// rather than an E2E-only failure.
 const RevocationPath = "/.well-known/fora-key-revocations.json"
 
 // Manifest is the FORA commercial overlay document. Alias (not a fresh type) so
@@ -102,10 +108,13 @@ const (
 	RolePublisher   = forav1.Role_ROLE_PUBLISHER
 )
 
+// wellKnownScheme is the only scheme a well-known document is fetched over.
+const wellKnownScheme = "https"
+
 // ManifestURL builds the absolute /.well-known/fora.json (commercial overlay)
 // URL for a host. See wellKnownURL for the host-parsing contract.
-func ManifestURL(host, scheme, port string) (string, error) {
-	return wellKnownURL(host, scheme, port, Path)
+func ManifestURL(host string) (string, error) {
+	return wellKnownURL(host, Path)
 }
 
 // RevocationURL builds the absolute /.well-known/fora-key-revocations.json
@@ -114,16 +123,30 @@ func ManifestURL(host, scheme, port string) (string, error) {
 // advertised URL to the directory's own host and skips a cross-host one, so a producer serving a
 // wildcard zone of per-agent hosts MUST derive this per host, not share one value.
 // See wellKnownURL for the host-parsing contract.
-func RevocationURL(host, scheme, port string) (string, error) {
-	return wellKnownURL(host, scheme, port, RevocationPath)
+func RevocationURL(host string) (string, error) {
+	return wellKnownURL(host, RevocationPath)
 }
 
-// wellKnownURL builds the absolute URL for a fixed well-known path on a host.
-// host may be a bare domain ("publisher.example"), a host:port, or a full origin
-// ("https://publisher.example"). scheme defaults to "https" when host carries
-// no scheme; port, when non-empty, is appended to a bare host (local/compose
-// stacks serve on a non-default port).
-func wellKnownURL(host, scheme, port, path string) (string, error) {
+// wellKnownURL builds the absolute https URL for a fixed well-known path on a
+// host. See originURL for the accepted forms. A full origin under any scheme but
+// https is refused with ErrInvalidHost: a well-known document is read over https
+// only, so an http origin is never fetched in plaintext.
+func wellKnownURL(host, path string) (string, error) {
+	u, err := originURL(host, path)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(u, wellKnownScheme+"://") {
+		return "", fmt.Errorf("%w: %q: a well-known document is read over https only", ErrInvalidHost, host)
+	}
+	return u, nil
+}
+
+// originURL builds the absolute URL for path on host, with no scheme rule. host
+// may be a bare domain ("publisher.example"), a host:port, or a full origin
+// ("https://publisher.example"), which keeps the scheme it names. A bare host
+// is https, on the port it names or on https's own.
+func originURL(host, path string) (string, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return "", fmt.Errorf("%w: empty host", ErrInvalidHost)
@@ -140,12 +163,5 @@ func wellKnownURL(host, scheme, port, path string) (string, error) {
 		u.RawQuery = ""
 		return u.String(), nil
 	}
-	if scheme == "" {
-		scheme = "https"
-	}
-	authority := host
-	if port != "" && !strings.Contains(host, ":") {
-		authority = host + ":" + port
-	}
-	return scheme + "://" + authority + path, nil
+	return wellKnownScheme + "://" + host + path, nil
 }

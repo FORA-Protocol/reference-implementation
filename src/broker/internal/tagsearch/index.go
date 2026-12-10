@@ -3,26 +3,26 @@
 // the flat `music.<field>` keys of each record's `ext`.
 //
 // A tag is "facet:value", for example "mood:calm". The vocabulary is every tag
-// present in the loaded feed except ISRC tags, which only search filters match,
-// plus the fixed tempo and vocals tags, so the index needs no separate
-// vocabulary file. A missing metadata field is unknown, never
-// a default: it contributes no include match and fails any exclusion or range
-// that constrains it.
+// present in the loaded feed except the identifier, record label and parental
+// warning tags, which only search filters match, plus the fixed tempo, vocals
+// and AI-content tags, so the index needs no separate vocabulary file. A
+// missing metadata field is unknown, never a default: it contributes no include
+// match and fails any exclusion, range or filter that constrains it.
 package tagsearch
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/FORA-Protocol/protocol/sdk/go/profiles/music"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/catalogfeed"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/configuredfile"
 )
 
 // Facet names. The `use` facet is read from the `suitable_for` field.
@@ -34,14 +34,25 @@ const (
 	facetVocals     = "vocals"
 	facetUse        = "use"
 	facetTempo      = "tempo"
-	// facetISRC holds the track's ISRC. Only search filters match it: its tags
-	// stay out of the vocabulary, so the query model never sees or produces them.
-	facetISRC = "isrc"
+	facetSubgenre   = "subgenre"
+	facetTheme      = "theme"
+	facetContainsAI = "contains_ai"
+	// The facets below hold values only search filters match: their tags stay
+	// out of the vocabulary, so the query model never sees or produces them.
+	facetISRC    = "isrc"
+	facetUPC     = "upc"
+	facetGRid    = "grid"
+	facetISWC    = "iswc"
+	facetWarning = "parental_warning"
+	// facetLabel holds the record label's name in lower case, so a filter on it
+	// matches case-insensitively.
+	facetLabel = "label"
 )
 
-// isrcPattern is the fora-music-v1 ISRC format, the same pattern as the
-// schema: 12 characters, no hyphens, upper case.
-var isrcPattern = regexp.MustCompile(`^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$`)
+// filterOnly are the facets kept out of the vocabulary.
+var filterOnly = map[string]bool{
+	facetISRC: true, facetUPC: true, facetGRid: true, facetISWC: true, facetWarning: true, facetLabel: true,
+}
 
 // Tempo bucket bounds in BPM: slow < 90, medium 90–119, fast >= 120.
 const (
@@ -54,6 +65,7 @@ const (
 var fixedTags = []string{
 	"tempo:slow", "tempo:medium", "tempo:fast",
 	"vocals:true", "vocals:false",
+	"contains_ai:true", "contains_ai:false",
 }
 
 // Track is one indexed resource.
@@ -63,6 +75,14 @@ type Track struct {
 	tags     map[string]map[string]bool
 	bpm      *int
 	duration *float64
+	// title and artist are lower case; empty is unknown. title is music.title,
+	// or the record's title when the track has none.
+	title, artist string
+	// language is the BCP 47 tag in lower case; empty is unknown.
+	language string
+	// releaseFirst and releaseLast are the first and last day of the release
+	// date's period, as YYYY-MM-DD; empty is unknown.
+	releaseFirst, releaseLast string
 }
 
 // Index is the loaded catalog. It is read-only after Load and safe for
@@ -75,15 +95,13 @@ type Index struct {
 // musicPrefix starts every fora-music-v1 key in `ext`.
 const musicPrefix = "music."
 
-// LoadFile loads the index from a JSONL catalog feed file. scheme is the URI
-// scheme of the indexed resources, as in Load.
-func LoadFile(path, scheme string) (*Index, error) {
-	f, err := os.Open(path) //nolint:gosec // operator-configured path
+// LoadFile loads the index from a JSONL catalog feed file, as Load does.
+func LoadFile(path string) (*Index, error) {
+	raw, err := configuredfile.Read(path)
 	if err != nil {
 		return nil, fmt.Errorf("tagsearch: open %s: %w", path, err)
 	}
-	defer func() { _ = f.Close() }()
-	ix, err := Load(f, scheme)
+	ix, err := Load(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -91,18 +109,19 @@ func LoadFile(path, scheme string) (*Index, error) {
 }
 
 // Load builds the index from a JSONL catalog feed. A resource URI is
-// scheme://domain/path, which must be the URI the Exchange catalog stores for
+// catalogfeed.ResourceURI, https://domain/path, the URI the Exchange catalog stores for
 // the same record. Records without any `music.<field>` key are skipped. A malformed feed,
-// an invalid matching field, or a feed with no indexed track is an error
-// naming the record and field.
-func Load(r io.Reader, scheme string) (*Index, error) {
+// an invalid matching field, two tracks with one URI, or a feed with no indexed
+// track is an error naming the record and field.
+func Load(r io.Reader) (*Index, error) {
 	records, err := catalogfeed.ParseJSONL(r)
 	if err != nil {
 		return nil, fmt.Errorf("tagsearch: %w", err)
 	}
 	ix := &Index{vocab: map[string]bool{}}
+	seen := map[string]bool{}
 	for _, rec := range records {
-		uri := scheme + "://" + rec.Domain + rec.Path
+		uri := catalogfeed.ResourceURI(rec.Domain, rec.Path)
 		meta, ok, err := musicOf(rec.Ext)
 		if err != nil {
 			return nil, fmt.Errorf("tagsearch: record %s: %w", uri, err)
@@ -110,19 +129,15 @@ func Load(r io.Reader, scheme string) (*Index, error) {
 		if !ok {
 			continue
 		}
-		tr, err := trackFrom(uri, meta)
+		if seen[uri] {
+			return nil, fmt.Errorf("tagsearch: record %s: a second track with this URI", uri)
+		}
+		seen[uri] = true
+		tr, err := trackFrom(uri, rec.Title, meta)
 		if err != nil {
 			return nil, fmt.Errorf("tagsearch: record %s: %w", uri, err)
 		}
-		for facet, values := range tr.tags {
-			if facet == facetISRC {
-				continue
-			}
-			for v := range values {
-				ix.vocab[facet+":"+v] = true
-			}
-		}
-		ix.tracks = append(ix.tracks, tr)
+		ix.add(tr)
 	}
 	if len(ix.tracks) == 0 || len(ix.vocab) == 0 {
 		return nil, errors.New("tagsearch: feed has no record with music.* matching metadata")
@@ -131,6 +146,20 @@ func Load(r io.Reader, scheme string) (*Index, error) {
 		ix.vocab[t] = true
 	}
 	return ix, nil
+}
+
+// add indexes the track and puts its tags in the vocabulary, except the ones
+// only filters match.
+func (ix *Index) add(tr Track) {
+	for facet, values := range tr.tags {
+		if filterOnly[facet] {
+			continue
+		}
+		for v := range values {
+			ix.vocab[facet+":"+v] = true
+		}
+	}
+	ix.tracks = append(ix.tracks, tr)
 }
 
 // Vocabulary returns every known tag, sorted.
@@ -166,13 +195,16 @@ func musicOf(ext json.RawMessage) (music.Music, bool, error) {
 	return meta, false, nil
 }
 
-func trackFrom(uri string, m music.Music) (Track, error) {
-	tr := Track{URI: uri, tags: map[string]map[string]bool{}}
-	if m.ISRC != nil {
-		if !isrcPattern.MatchString(*m.ISRC) {
-			return tr, fmt.Errorf("ext music.isrc: %q is not a 12-character upper-case ISRC without hyphens", *m.ISRC)
-		}
-		tr.tags[facetISRC] = map[string]bool{*m.ISRC: true}
+func trackFrom(uri, recordTitle string, m music.Music) (Track, error) {
+	tr := Track{URI: uri, tags: map[string]map[string]bool{}, title: strings.ToLower(recordTitle)}
+	if m.Title != nil {
+		tr.title = strings.ToLower(*m.Title)
+	}
+	if m.Artist != nil {
+		tr.artist = strings.ToLower(*m.Artist)
+	}
+	if err := tr.addIdentifiers(m); err != nil {
+		return tr, err
 	}
 	if m.Genre != nil {
 		if err := tr.add(facetGenre, "genre", []string{*m.Genre}); err != nil {
@@ -186,6 +218,8 @@ func trackFrom(uri string, m music.Music) (Track, error) {
 		{facetMood, "mood", m.Mood},
 		{facetInstrument, "instruments", m.Instruments},
 		{facetUse, "suitable_for", m.SuitableFor},
+		{facetSubgenre, "subgenres", m.Subgenres},
+		{facetTheme, "themes", m.Themes},
 	} {
 		if f.values != nil {
 			if err := tr.add(f.facet, f.field, f.values); err != nil {
@@ -193,11 +227,65 @@ func trackFrom(uri string, m music.Music) (Track, error) {
 			}
 		}
 	}
-	err := tr.addScalars(m)
+	if err := tr.addScalars(m); err != nil {
+		return tr, err
+	}
+	err := tr.addRelease(m)
 	return tr, err
 }
 
-// addScalars records energy, vocals, bpm (with its tempo) and duration.
+// addIdentifiers records the exact-match fields, the record label and the
+// language.
+func (tr *Track) addIdentifiers(m music.Music) error {
+	for _, f := range []struct {
+		key   string
+		value *string
+	}{
+		{"music.isrc", m.ISRC},
+		{"music.upc", m.UPC},
+		{"music.grid", m.GRid},
+		{"music.iswc", m.ISWC},
+		{"music.parental_warning", m.ParentalWarning},
+	} {
+		if f.value == nil {
+			continue
+		}
+		id := identifierKeys[f.key]
+		if !id.pattern.MatchString(*f.value) {
+			return fmt.Errorf("ext %s: %q is not %s", f.key, *f.value, id.what)
+		}
+		tr.tags[id.facet] = map[string]bool{*f.value: true}
+	}
+	if m.Label != nil {
+		if *m.Label == "" {
+			return errors.New("ext music.label: must not be empty")
+		}
+		tr.tags[facetLabel] = map[string]bool{strings.ToLower(*m.Label): true}
+	}
+	if m.Language != nil {
+		if !languagePattern.MatchString(*m.Language) {
+			return fmt.Errorf("ext music.language: %q is not a BCP 47 tag", *m.Language)
+		}
+		tr.language = strings.ToLower(*m.Language)
+	}
+	return nil
+}
+
+// addRelease records the period of the release date.
+func (tr *Track) addRelease(m music.Music) error {
+	if m.ReleaseDate == nil {
+		return nil
+	}
+	first, last, ok := period(*m.ReleaseDate)
+	if !ok {
+		return fmt.Errorf("ext music.release_date: %q is not a date in the form YYYY, YYYY-MM or YYYY-MM-DD", *m.ReleaseDate)
+	}
+	tr.releaseFirst, tr.releaseLast = first, last
+	return nil
+}
+
+// addScalars records energy, vocals, AI content, bpm (with its tempo) and
+// duration.
 func (tr *Track) addScalars(m music.Music) error {
 	if m.Energy != nil {
 		if e := *m.Energy; !validEnergy(e) {
@@ -207,6 +295,9 @@ func (tr *Track) addScalars(m music.Music) error {
 	}
 	if m.Vocals != nil {
 		tr.tags[facetVocals] = map[string]bool{fmt.Sprint(*m.Vocals): true}
+	}
+	if m.ContainsAI != nil {
+		tr.tags[facetContainsAI] = map[string]bool{fmt.Sprint(*m.ContainsAI): true}
 	}
 	if m.BPM != nil {
 		bpm := *m.BPM

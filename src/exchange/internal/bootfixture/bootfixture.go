@@ -59,6 +59,10 @@ type Seat struct {
 	RSAKeyRef                  string
 	AllowBrokerRelay           bool
 	ActivateNewAgentsByDefault bool
+	// ConsoleHostname is the hostname the seat's publisher console answers on,
+	// without a port. Empty when the file names none: the seat is created with
+	// no console hostname.
+	ConsoleHostname string
 }
 
 // Publisher is one payee, a fora.publishers row, and the sites it owns.
@@ -106,6 +110,7 @@ type fileSeat struct {
 	RSAKeyRef                  string `yaml:"rsa_key_ref"`
 	AllowBrokerRelay           *bool  `yaml:"allow_broker_relay"`
 	ActivateNewAgentsByDefault *bool  `yaml:"activate_new_agents_by_default"`
+	ConsoleHostname            string `yaml:"console_hostname"`
 }
 
 type filePublisher struct {

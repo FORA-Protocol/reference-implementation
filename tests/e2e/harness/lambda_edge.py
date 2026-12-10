@@ -29,10 +29,9 @@ of ``{"key", "value"}`` pairs; :meth:`ViewerResult.header` reads it so tests do
 not repeat the shape.
 
 Delivery URLs for this runtime are minted here, not through Broker and Exchange.
-CloudFront terminates TLS, so a Lambda@Edge function only ever sees an https
-request, while the compose stack's Exchanges mint their delivery URLs on http.
-The signature covers the scheme, so an Exchange-minted URL could only prove a
-mismatch here. :func:`load_exchange_delivery_key` loads exchange-a's own
+No Exchange in the stack sells the Lambda publisher's site, so no purchase can
+issue a URL for it, and the expired-URL refusal needs a URL no Exchange would
+issue. :func:`load_exchange_delivery_key` loads exchange-a's own
 delivery-URL key and refuses to go on unless that Exchange publishes it, and
 :func:`mint_delivery_url` signs with it through the SDK's signed-URL helper. The
 proof of possession a bound URL needs is minted by the SDK's own delivery-proof
@@ -62,6 +61,7 @@ from fora_sdk.window import clock_window
 from .edge_fetch import media_type_of, refusal_reason
 from .poll import poll_until
 from .protocol_documents import wba_directory_at
+from .script_lib import key_library
 from .sdk_client import agent_signer
 
 # The emulator's one route. The path is fixed by the Lambda runtime API and is
@@ -243,7 +243,7 @@ def invoke(base_url: str, event: Mapping[str, Any], *, timeout: float = 30.0) ->
 
 @dataclass(frozen=True)
 class ExchangeDeliveryKey:
-    """exchange-a's Ed25519 delivery-URL signing key.
+    """An Exchange's Ed25519 delivery-URL signing key: exchange-a's, or one of a seat's.
 
     ``kid`` is the RFC 7638 thumbprint of the public half, which is both the
     keyid the Exchange stamps on a delivery URL and the name the key is
@@ -272,17 +272,33 @@ def load_exchange_delivery_key(exchange_origin: str) -> ExchangeDeliveryKey:
             "read-only, so run this through `make test-e2e` (or `docker compose "
             "--profile test run --rm runner`), not a bare pytest."
         )
-    private = load_pem_private_key(Path(pem_path).read_bytes(), password=None)
-    assert isinstance(private, Ed25519PrivateKey), (
-        f"{pem_path} holds a {type(private).__name__}, want an Ed25519 private key"
-    )
-    kid = ed25519_thumbprint(private.public_key().public_bytes_raw())
+    key = delivery_key_from_pem(Path(pem_path))
     keys = wba_directory_at(exchange_origin).message.keys or []
     published = [ed25519_thumbprint(b64url_decode(k.x or "")) for k in keys]
-    assert kid in published, (
-        f"the Exchange publishes {published} in its Web Bot Auth directory, not {kid}: "
+    assert key.kid in published, (
+        f"the Exchange publishes {published} in its Web Bot Auth directory, not {key.kid}: "
         "the key the harness signs delivery URLs with is no longer the key the edge resolves"
     )
+    return key
+
+
+def delivery_key_from_pem(path: Path) -> ExchangeDeliveryKey:
+    """The delivery-URL key in the PKCS#8 PEM file at ``path``, named by its thumbprint.
+
+    The Exchange's own key file and a seat's key files share this format, so a
+    test can sign the URLs a seat's key would, without asking the Exchange. Both
+    are service keys (root's, read by the Exchanges' group at 0640), and the file
+    is read through ``read_kept_key``, which refuses one at another mode or owner,
+    a link or an empty file before it is signed with.
+    """
+    kept = key_library.read_kept_key(path, key_library.KeyKind.SERVICE)
+    if kept is None:
+        raise FileNotFoundError(f"no delivery key at {path}")
+    private = load_pem_private_key(kept.encode(), password=None)
+    assert isinstance(private, Ed25519PrivateKey), (
+        f"{path} holds a {type(private).__name__}, want an Ed25519 private key"
+    )
+    kid = ed25519_thumbprint(private.public_key().public_bytes_raw())
     return ExchangeDeliveryKey(seed=private.private_bytes_raw(), kid=kid)
 
 

@@ -56,6 +56,9 @@ type RefundEntry struct {
 // InMemoryAdapter is a thread-safe prepaid-balance implementation suitable
 // for scrappy-demo and unit tests.
 //
+// Seats: the adapter takes the Seat on every call and ignores its namespace.
+// A billing_ref is unique per seat, so the balances stay keyed by billing_ref.
+//
 // Balance semantics: the actual balance only decreases when Record is called.
 // Authorize checks whether the available balance (actual balance minus all
 // pending reservations for the same account and currency) covers the requested
@@ -163,19 +166,19 @@ func (a *InMemoryAdapter) markOpDone(billingID, op, key string) {
 	a.opSeen[seenKey(billingID, op, boundKey(key))] = struct{}{}
 }
 
-// EnsureAgentAccount creates a zero-balance account entry under billingRef so
+// EnsureAgentAccount creates a zero-balance account entry under the billing_ref so
 // the freshly registered agent exists for subsequent balance reads. A repeat
 // call — or a ref that already holds a (possibly funded) balance — is a no-op
 // success: the existing balance is never reset. The zero balance is denominated
 // in DemoCurrency, this tier's currency.
-func (a *InMemoryAdapter) EnsureAgentAccount(_ context.Context, billingRef string) error {
-	if billingRef == "" {
-		return errEmptyBillingRef
+func (a *InMemoryAdapter) EnsureAgentAccount(_ context.Context, acct AgentAccount) error {
+	if err := acct.validate(); err != nil {
+		return err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, ok := a.balances[billingRef]; !ok {
-		a.balances[billingRef] = Amount{Value: new(big.Rat), Currency: DemoCurrency}
+	if _, ok := a.balances[acct.BillingRef]; !ok {
+		a.balances[acct.BillingRef] = Amount{Value: new(big.Rat), Currency: DemoCurrency}
 	}
 	return nil
 }
@@ -193,9 +196,9 @@ func (a *InMemoryAdapter) EnsureAgentAccount(_ context.Context, billingRef strin
 // directly. Without the second check a USD grant would pass the gate and be
 // added into a EUR balance, leaving a total whose currency label is a lie.
 func (a *InMemoryAdapter) Credit(
-	_ context.Context, billingRef string, amount Amount, idempotencyKey string,
+	_ context.Context, acct AgentAccount, amount Amount, idempotencyKey string,
 ) error {
-	if err := validateCreditArgs(billingRef, amount, idempotencyKey, demoCurrencies); err != nil {
+	if err := validateCreditArgs(acct, amount, idempotencyKey, demoCurrencies); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -203,7 +206,7 @@ func (a *InMemoryAdapter) Credit(
 	if _, done := a.creditSeen[boundKey(idempotencyKey)]; done {
 		return nil
 	}
-	bal, ok := a.balances[billingRef]
+	bal, ok := a.balances[acct.BillingRef]
 	if !ok {
 		bal = Amount{Value: new(big.Rat), Currency: amount.Currency}
 	}
@@ -217,7 +220,7 @@ func (a *InMemoryAdapter) Credit(
 			bal.Currency, amount.Currency)
 	}
 	bal.Value.Add(bal.Value, amount.Value)
-	a.balances[billingRef] = bal
+	a.balances[acct.BillingRef] = bal
 	a.creditSeen[boundKey(idempotencyKey)] = struct{}{}
 	return nil
 }
@@ -318,7 +321,7 @@ func (a *InMemoryAdapter) reserve(req AuthorizeRequest, charge *big.Rat) Authori
 // argument is advisory. A replay with the same idempotencyKey is a no-op
 // success; otherwise an absent reservation (already recorded or released)
 // returns ErrUnknownBillingID.
-func (a *InMemoryAdapter) Record(_ context.Context, billingID string, _ int64, idempotencyKey string) error {
+func (a *InMemoryAdapter) Record(_ context.Context, _ Seat, billingID string, _ int64, idempotencyKey string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -349,7 +352,7 @@ func (a *InMemoryAdapter) Record(_ context.Context, billingID string, _ int64, i
 // live-hold dedup key (so a retry under the same key re-authorizes fresh). A
 // replay with the same idempotencyKey is a no-op success; an absent reservation
 // returns ErrUnknownBillingID, which callers treat as a successful no-op.
-func (a *InMemoryAdapter) Release(_ context.Context, billingID string, idempotencyKey string) error {
+func (a *InMemoryAdapter) Release(_ context.Context, _ Seat, billingID string, idempotencyKey string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -374,7 +377,7 @@ func (a *InMemoryAdapter) Release(_ context.Context, billingID string, idempoten
 // capped at the recorded amount net of prior refunds, and persists the reason
 // memo. Idempotent on (billingID, idempotencyKey).
 func (a *InMemoryAdapter) Refund(
-	_ context.Context, billingID string, amount Amount, reason string, idempotencyKey string,
+	_ context.Context, _ Seat, billingID string, amount Amount, reason, idempotencyKey string,
 ) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

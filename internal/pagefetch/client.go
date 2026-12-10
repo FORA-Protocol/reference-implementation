@@ -101,9 +101,6 @@ func NewClient(opts ClientOptions) *http.Client {
 
 // Limits bound what this service will read from a site.
 type Limits struct {
-	// Scheme is how addresses built from a bare domain are addressed. It is
-	// https everywhere but a local stack, where the origin speaks plain http.
-	Scheme string
 	// MaxPageBytes caps an article.
 	MaxPageBytes int64
 	// MaxDocBytes caps the small documents: robots.txt, a sitemap, an RSL
@@ -111,20 +108,15 @@ type Limits struct {
 	MaxDocBytes int64
 }
 
+// siteScheme is the only scheme a site is read over.
+const siteScheme = "https"
+
 // Default caps. A page is the largest thing read, and the small documents are
 // small by definition.
 const (
-	defaultScheme       = "https"
 	defaultMaxPageBytes = 2 << 20
 	defaultMaxDocBytes  = 1 << 20
 )
-
-func (l Limits) scheme() string {
-	if l.Scheme == "" {
-		return defaultScheme
-	}
-	return l.Scheme
-}
 
 func (l Limits) pageBytes() int64 {
 	if l.MaxPageBytes <= 0 {

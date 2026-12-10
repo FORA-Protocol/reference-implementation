@@ -76,7 +76,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 )
 
 // licenseTermCorpusPath is the repo-root copy, relative to this package.
@@ -126,13 +125,6 @@ func (c *corpusHarness) push(entry *forav1.ResourceEntry) (*connect.Response[for
 	}
 	req := newPushRequest(tenantID, c.callerID, []*forav1.ResourceEntry{entry})
 	return c.client.PushResources(c.ctx, connect.NewRequest(req))
-}
-
-// corpusURI is the catalog URI the Exchange materializes for an entry — the
-// harness's scheme, the domain and the path — and so the URI the read leg
-// probes. For a refused entry it is the URI that must resolve to no offer.
-func corpusURI(entry *forav1.ResourceEntry) string {
-	return "https://" + entry.GetDomain() + entry.GetPath()
 }
 
 func decodeCorpusEntry(t *testing.T, name string, raw []byte) *forav1.ResourceEntry {
@@ -207,37 +199,6 @@ func acceptedPush(t *testing.T, resp *connect.Response[forav1.PushResourcesRespo
 	return resp.Msg.GetWarnings()
 }
 
-// assertNoIngestReason checks that a refusal did not come from the ingest tier:
-// the Exchange stops at the first tier that fails, so a wire-tier refusal never
-// carries the ingest tier's reason.
-func assertNoIngestReason(t *testing.T, err error) {
-	t.Helper()
-	if strings.Contains(err.Error(), service.RejectionReasonInvalidTerms) {
-		t.Fatalf("a wire-tier refusal carries the ingest-tier reason %q, so the ingest tier ran: %v",
-			service.RejectionReasonInvalidTerms, err)
-	}
-}
-
-// wireRefusal names why the wire tier refuses a term-list vector and one
-// violation the validate interceptor must attach for it — the field path as
-// testutil.ViolationFieldPath renders it and protovalidate's rule id — so the
-// test proves WHICH tier refused, not only that something did.
-type wireRefusal struct {
-	field, rule, why string
-}
-
-// assertWireRefusal checks a wire-tier refusal through the RPC: InvalidArgument,
-// the named violation in the Violations detail, no ingest-tier reason in the
-// message, and no offer for the URI.
-func assertWireRefusal(t *testing.T, c *corpusHarness, uri string, err error, want wireRefusal) {
-	t.Helper()
-	t.Logf("wire tier refuses this vector: %s", want.why)
-	assertConnectCode(t, err, connect.CodeInvalidArgument)
-	assertWireViolation(t, err, want.field, want.rule)
-	assertNoIngestReason(t, err)
-	assertOfferCount(t, c.pushHarness, uri, 0)
-}
-
 // assertIngestTierRefusal checks an ingest-tier refusal through the RPC: no
 // Violations detail (the wire tier admitted the request), InvalidArgument with
 // the SDK's message behind the invalid_license_terms reason for the entry's URI
@@ -258,7 +219,7 @@ func assertIngestTierRefusal(
 	}
 	assertIngestRefusal(t, c.pushHarness, entry.GetPath(), err,
 		ingestRefusal{rule: want.Rule, path: want.Path, token: want.Token, detail: want.Message})
-	assertOfferCount(t, c.pushHarness, corpusURI(entry), 0)
+	assertOfferCount(t, c.pushHarness, catalogURIOf(entry), 0)
 }
 
 // TestPushResources_CorpusEntry replays the entry list: the composed verdict,
@@ -295,7 +256,7 @@ func assertEntryStored(t *testing.T, c *corpusHarness, entry *forav1.ResourceEnt
 	if len(entry.GetTerms()) == 0 {
 		return
 	}
-	uri := corpusURI(entry)
+	uri := catalogURIOf(entry)
 	// One offer per stored term: the entry's terms are all public in the corpus.
 	assertOfferCount(t, c.pushHarness, uri, len(entry.GetTerms()))
 	if name != aliasResolvedVector {
@@ -344,7 +305,7 @@ func assertEntryRefused(
 		// order — the order the SDK's entry face records them in.
 		assertIngestTierRefusal(t, c, entry, err, v.TermRules[0])
 	}
-	assertOfferCount(t, c.pushHarness, corpusURI(entry), 0)
+	assertOfferCount(t, c.pushHarness, catalogURIOf(entry), 0)
 }
 
 // assertEntryWireTier attributes a refusal to the wire tier by classifying the
@@ -376,7 +337,13 @@ func assertEntryWireTier(t *testing.T, err error, v testutil.LicenseTermEntryVec
 		t.Errorf("%s: cross-field rule ids on the wire = %v, want %v (err=%v)", v.Name, gotCEL, wantCEL, err)
 	}
 	if structural != v.Structural {
-		t.Errorf("%s: structural (a field-level wire violation) = %v, want %v (err=%v)", v.Name, structural, v.Structural, err)
+		t.Errorf(
+			"%s: structural (a field-level wire violation) = %v, want %v (err=%v)",
+			v.Name,
+			structural,
+			v.Structural,
+			err,
+		)
 	}
 	assertNoIngestReason(t, err)
 }
@@ -404,7 +371,8 @@ var normalizeWireRefused = map[string]wireRefusal{
 		why: "the KELVIN SIGN is outside the ASCII token alphabet; the NBSP-padded second token is refused too",
 	},
 	"empty_term": {
-		field: "entries[0]", rule: "resource_entry.terms.pricing_required",
+		field: "entries[0]",
+		rule:  "resource_entry.terms.pricing_required",
 		why: "a term without pricing (and with unspecified semantics) never reaches the fold, which has nothing to touch in it; " +
 			"the pinned protocol states the pricing requirement on the entry, not the term",
 	},
@@ -426,14 +394,14 @@ func TestPushResources_CorpusNormalize(t *testing.T) {
 			entry := termEntry("normalize", v.Name, decodeCorpusTerm(t, v.Name, v.Term))
 			resp, err := c.push(entry)
 			if refusal, ok := normalizeWireRefused[v.Name]; ok {
-				assertWireRefusal(t, c, corpusURI(entry), err, refusal)
+				assertWireRefusal(t, c.pushHarness, catalogURIOf(entry), err, refusal)
 				return
 			}
 			acceptedPush(t, resp, err)
 			want := decodeCorpusTerm(t, v.Name, v.Normalized)
 			// One offer, selling the normalized term: its term copy is the
 			// normalized term without pricing, and its own price is the term's.
-			got := discoverOffersAs(t, c.pushHarness, corpusURI(entry), requesterWithScopes("agent-discover", "*"))
+			got := discoverOffersAs(t, c.pushHarness, catalogURIOf(entry), requesterWithScopes("agent-discover", "*"))
 			if len(got) != 1 {
 				t.Fatalf("discovered %d offers, want the one selling the normalized term %v", len(got), want)
 			}
@@ -447,8 +415,9 @@ func TestPushResources_CorpusNormalize(t *testing.T) {
 // membership; through the RPC the validate interceptor runs first.
 var validateWireRefused = map[string]wireRefusal{
 	"pricing_unit_uppercase_rejected": {
-		field: "entries[0].terms[0].pricing.unit", rule: "string.pattern",
-		why: `"TOKENS" fails the bare-unit pattern, which admits lower case only; the membership check the corpus records never runs`,
+		field: "entries[0].terms[0].pricing.unit",
+		rule:  "string.pattern",
+		why:   `"TOKENS" fails the bare-unit pattern, which admits lower case only; the membership check the corpus records never runs`,
 	},
 	"empty_term_accepted": {
 		field: "entries[0]", rule: "resource_entry.terms.pricing_required",
@@ -456,16 +425,19 @@ var validateWireRefused = map[string]wireRefusal{
 			"term of an entry, stated as the entry's rule, and a specified semantics",
 	},
 	"unregistered_token_without_kind_names_the_unset_enum": {
-		field: "entries[0].terms[0].restrictions[0].kind", rule: "enum.not_in",
-		why: "the restriction names no axis, so kind is the unspecified zero; the per-term face still membership-checks the token and warns, while the wire refuses an unset axis outright",
+		field: "entries[0].terms[0].restrictions[0].kind",
+		rule:  "enum.not_in",
+		why:   "the restriction names no axis, so kind is the unspecified zero; the per-term face still membership-checks the token and warns, while the wire refuses an unset axis outright",
 	},
 	"restriction_padded_token_collides_after_trim_rejected": {
-		field: "entries[0].terms[0].restrictions[0].permitted[0]", rule: "string.pattern",
-		why: `" crawl " carries whitespace, which the restriction token pattern does not admit, so the wire refuses it before the fold could trim it into the collision the per-term face records`,
+		field: "entries[0].terms[0].restrictions[0].permitted[0]",
+		rule:  "string.pattern",
+		why:   `" crawl " carries whitespace, which the restriction token pattern does not admit, so the wire refuses it before the fold could trim it into the collision the per-term face records`,
 	},
 	"restriction_other_axis_exact_duplicate_rejected": {
-		field: "entries[0].terms[0].restrictions[0]", rule: "restriction.permitted_prohibited_disjoint",
-		why: `"custom-use" is written identically in both lists, so the wire tier's own disjointness rule — which compares the tokens as received — catches it first; the per-term face records the same collision read on the canonical tokens`,
+		field: "entries[0].terms[0].restrictions[0]",
+		rule:  "restriction.permitted_prohibited_disjoint",
+		why:   `"custom-use" is written identically in both lists, so the wire tier's own disjointness rule — which compares the tokens as received — catches it first; the per-term face records the same collision read on the canonical tokens`,
 	},
 }
 
@@ -520,7 +492,7 @@ func TestPushResources_CorpusValidate(t *testing.T) {
 			entry := termEntry("validate", v.Name, decodeCorpusTerm(t, v.Name, v.Term))
 			resp, err := c.push(entry)
 			if refusal, ok := validateWireRefused[v.Name]; ok {
-				assertWireRefusal(t, c, corpusURI(entry), err, refusal)
+				assertWireRefusal(t, c.pushHarness, catalogURIOf(entry), err, refusal)
 				return
 			}
 			if v.Violation != nil {
@@ -532,7 +504,7 @@ func TestPushResources_CorpusValidate(t *testing.T) {
 				return
 			}
 			assertStrs(t, "warnings", acceptedPush(t, resp, err), warningsThroughExchange(t, v))
-			assertOfferCount(t, c.pushHarness, corpusURI(entry), 1)
+			assertOfferCount(t, c.pushHarness, catalogURIOf(entry), 1)
 		})
 	}
 }

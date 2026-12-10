@@ -70,12 +70,11 @@ REVOKE_PRIV_FILE="${KEYS_DIR}/${BUYER_NAME}-revocation-key.json"
     "$VERIFY_PRIV_FILE" "$REVOKE_PRIV_FILE" "$JWKS_FILE" \
     "$BUYER_VERIFY_KID" "$BUYER_REVOKE_KID" <<'PY'
 import json
-import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
-from ed25519_keys import generate_seed_pub_b64
+from ed25519_keys import KeyKind, generate_seed_pub_b64, write_kept_key, write_public_file
 
 verify_priv_path, revoke_priv_path, jwks_path, verify_kid, revoke_kid = sys.argv[2:7]
 
@@ -94,23 +93,23 @@ def jwk_entry(kid: str, pub_b64: str, use: str) -> dict:
 verify_seed, verify_pub = generate_seed_pub_b64()
 revoke_seed, revoke_pub = generate_seed_pub_b64()
 
-Path(verify_priv_path).write_text(json.dumps({
+# Each private key file is written as a private key, created 0600 and renamed
+# into place (write_kept_key), so it is never readable by anyone else.
+write_kept_key(verify_priv_path, json.dumps({
     "kid": verify_kid,
     "alg": "EdDSA",
     "use": "verify",
     "seed": verify_seed,
     "public": verify_pub,
-}, indent=2) + "\n")
-os.chmod(verify_priv_path, 0o600)
+}, indent=2) + "\n", KeyKind.PRIVATE)
 
-Path(revoke_priv_path).write_text(json.dumps({
+write_kept_key(revoke_priv_path, json.dumps({
     "kid": revoke_kid,
     "alg": "EdDSA",
     "use": "revoke",
     "seed": revoke_seed,
     "public": revoke_pub,
-}, indent=2) + "\n")
-os.chmod(revoke_priv_path, 0o600)
+}, indent=2) + "\n", KeyKind.PRIVATE)
 
 existing: dict = {"keys": []}
 jwks = Path(jwks_path)
@@ -125,7 +124,7 @@ existing["keys"] = keep + [
     jwk_entry(verify_kid, verify_pub, "verify"),
     jwk_entry(revoke_kid, revoke_pub, "revoke"),
 ]
-jwks.write_text(json.dumps(existing, indent=2, sort_keys=True) + "\n")
+write_public_file(jwks, json.dumps(existing, indent=2, sort_keys=True) + "\n")
 
 print(f"  wrote {verify_priv_path}  (use=verify, kid={verify_kid})")
 print(f"  wrote {revoke_priv_path}  (use=revoke, kid={revoke_kid})")

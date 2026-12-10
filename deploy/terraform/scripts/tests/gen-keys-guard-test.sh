@@ -177,6 +177,68 @@ cmp -s "${prod_keys}/contributor-key.json" "${work}/contributor-key.before" || f
 cmp -s "${console_key}" "${work}/console-signing-key.before" || fail "the production-aws rerun rotated console-signing-key.pem"
 expect_files production-aws "${prod_keys}" "${service_keys[@]}" "${contributor_files[@]}" "${console_files[@]}"
 
+# A file an interrupted run left at the console key's old temporary name, at
+# 0644, does not lend its mode to the next key: the next run writes the key
+# owner-only. openssl keeps the mode of a file it overwrites, so a run that
+# wrote into that name made a 0644 key.
+rm "${console_key}"
+: > "${prod_keys}/console-signing-key.pem.tmp"
+chmod 0644 "${prod_keys}/console-signing-key.pem.tmp"
+run_script production-aws || fail "production-aws run after an interrupted one exited $?: ${out}"
+[ "$(mode "${console_key}")" = 600 ] || fail "after a leftover 0644 temporary file the console key's mode is $(mode "${console_key}"), not 600"
+rm "${prod_keys}/console-signing-key.pem.tmp"
+expect_files production-aws "${prod_keys}" "${service_keys[@]}" "${contributor_files[@]}" "${console_files[@]}"
+
+# A file at a PEM key's path that is not a non-empty 0600 key stops the run with
+# what to do, and is left as it was: a 0644 key some run left readable by others,
+# an empty file, and a link to another file. The 0600 key put back afterwards is
+# kept byte for byte.
+pem_key="${prod_keys}/ed25519-private.pem"
+cp -p "${pem_key}" "${work}/ed25519-private.before"
+for form in readable empty link; do
+    rm -f "${pem_key}" "${work}/elsewhere.pem"
+    case "${form}" in
+        readable) printf 'an earlier run key\n' > "${pem_key}" && chmod 0644 "${pem_key}" ;;
+        empty) : > "${pem_key}" ;;
+        link) : > "${work}/elsewhere.pem" && ln -s "${work}/elsewhere.pem" "${pem_key}" ;;
+    esac
+    if run_script production-aws; then fail "production-aws kept a ${form} ed25519-private.pem"; fi
+    grep -q 'run again' <<<"${out}" || fail "the ${form} ed25519-private.pem refusal says nothing to do: ${out}"
+    case "${form}" in
+        readable) [ "$(cat "${pem_key}")" = 'an earlier run key' ] && [ "$(mode "${pem_key}")" = 644 ] \
+            || fail "the refused 0644 ed25519-private.pem was changed" ;;
+        empty) [ -f "${pem_key}" ] && [ ! -s "${pem_key}" ] || fail "the refused empty ed25519-private.pem was changed" ;;
+        link) [ -L "${pem_key}" ] && [ ! -s "${work}/elsewhere.pem" ] || fail "a key was written through the link" ;;
+    esac
+done
+rm -f "${pem_key}" "${work}/elsewhere.pem"
+cp -p "${work}/ed25519-private.before" "${pem_key}"
+run_script production-aws || fail "production-aws run with the 0600 key put back exited $?: ${out}"
+cmp -s "${pem_key}" "${work}/ed25519-private.before" || fail "the production-aws run rotated a 0600 ed25519-private.pem"
+
+# The Broker identity is derived from its seed and checked against its PEM only
+# when both halves can be kept: a seed left readable by others stops the run
+# before either half is used, and both are left as they were. With the seed lost,
+# it is derived again only from a PEM that can be kept, and the seed derived
+# again is the lost one, at 0600.
+seed="${prod_keys}/broker-identity-seed"
+identity_pem="${prod_keys}/broker-identity-key.pem"
+cp -p "${seed}" "${work}/seed.kept"
+cp -p "${identity_pem}" "${work}/identity-pem.kept"
+chmod 0644 "${seed}"
+if run_script production-aws; then fail "production-aws used a 0644 broker-identity-seed"; fi
+grep -q 'run again' <<<"${out}" || fail "the 0644 seed refusal says nothing to do: ${out}"
+[ "$(mode "${seed}")" = 644 ] && cmp -s "${seed}" "${work}/seed.kept" && cmp -s "${identity_pem}" "${work}/identity-pem.kept" \
+    || fail "a refused 0644 seed run changed the seed or the identity PEM"
+rm "${seed}"
+chmod 0644 "${identity_pem}"
+if run_script production-aws; then fail "production-aws derived a seed from a 0644 identity PEM"; fi
+[ ! -e "${seed}" ] || fail "a seed was written from a 0644 identity PEM"
+chmod 0600 "${identity_pem}"
+run_script production-aws || fail "production-aws run without its seed exited $?: ${out}"
+[ "$(mode "${seed}")" = 600 ] || fail "the seed derived again is mode $(mode "${seed}"), not 600"
+cmp -s "${seed}" "${work}/seed.kept" || fail "the seed derived again is not the lost one"
+
 # staging-aws: the service keys plus the smoke identities and their documents,
 # and no console key.
 STAGING_DOMAIN=zone.example run_script staging-aws || fail "staging-aws run exited $?: ${out}"
@@ -203,4 +265,4 @@ if run_script edge; then fail "an unknown stack name was accepted"; fi
 grep -q 'usage:' <<<"${out}" || fail "unknown stack did not print usage: ${out}"
 if run_script; then fail "a missing stack name was accepted"; fi
 
-echo "gen-keys guard test passed (production-aws: service keys, the contributor identity, the console key and the System API pair, no smoke agent, relay kid broker.production.v1; each identity's key directory signed by its own key for its own hostname; console key: PKCS#8 Ed25519 in the shape compose-stack accepts, mode 0600, not the Exchange's key; System API key: RSA-3072, mode 0600, public half derived again on every run; staging-aws and demo-aws: smoke agent too, no console keys; first run with no STAGING_DOMAIN refused, rerun needs none and keeps the contributor, console and System API keys; unknown stack refused)"
+echo "gen-keys guard test passed (production-aws: service keys, the contributor identity, the console key and the System API pair, no smoke agent, relay kid broker.production.v1; each identity's key directory signed by its own key for its own hostname; console key: PKCS#8 Ed25519 in the shape compose-stack accepts, mode 0600, not the Exchange's key; System API key: RSA-3072, mode 0600, public half derived again on every run; a leftover 0644 temporary console key lends the next key no mode; a 0644, empty or linked PEM key is refused and left as it was, a 0600 one kept; a 0644 identity seed stops the run before either identity half is used, and a lost seed is derived again only from a kept identity PEM; staging-aws and demo-aws: smoke agent too, no console keys; first run with no STAGING_DOMAIN refused, rerun needs none and keeps the contributor, console and System API keys; unknown stack refused)"

@@ -5,6 +5,7 @@ Behavior remains covered by remote-psql-test.py. This guards the bypass pattern
 across all operator scripts, with meta-tests proving the scanner catches a new
 caller and permits the shared fallback and normal remote_psql calls.
 """
+
 from pathlib import Path
 import re
 import tempfile
@@ -38,9 +39,11 @@ class OperatorSqlGuard(unittest.TestCase):
             (root / "lib/staging-env.sh").write_text('docker compose exec -T postgres psql "$@"\n')
             (root / "legitimate.sh").write_text('remote_psql fora -c "SELECT 1"\n')
             self.assertEqual(bypasses(root), [])
-            (root / "existing.sh").write_text('docker compose exec -T postgres \\\n psql -U fora\n')
+            (root / "existing.sh").write_text("docker compose exec -T postgres \\\n psql -U fora\n")
             self.assertEqual(bypasses(root), ["existing.sh"])
-            (root / "new-operator.sh").write_text('docker compose exec -T zitadel-db psql -U zitadel\n')
+            (root / "new-operator.sh").write_text(
+                "docker compose exec -T zitadel-db psql -U zitadel\n"
+            )
             self.assertEqual(bypasses(root), ["existing.sh", "new-operator.sh"])
 
 

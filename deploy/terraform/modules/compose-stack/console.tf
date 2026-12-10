@@ -14,8 +14,8 @@
 # hostnames, through Caddy, the way the Identity Service reaches the provider.
 # The Exchange fetches the console's key directory through its address guard,
 # which refuses private addresses, so console_hostname needs a public DNS
-# record that points at this VM. The console's own guard stays on: SKIP_SSRF,
-# ALLOW_INSECURE and CONSOLE_FETCH_SCHEME are not inputs of this module.
+# record that points at this VM. The console's own guard stays on: SKIP_SSRF
+# and ALLOW_INSECURE are not inputs of this module.
 
 variable "console_hostname" {
   description = "Optional public full domain name the publisher console answers on. Null (the default) renders no console. Set it together with console_image, console_signing_key_pem, console_contributor_host and console_support_email, and set exchange_terms_currency and exchange_terms_unit with it. The name needs a DNS record that points at this VM: the Exchange fetches the console's key directory from https://<console_hostname>/.well-known/http-message-signatures-directory and refuses a private address. Turning the console on adds a `console` database. On self-hosted PostgreSQL the init SQL creates it, and that SQL runs only when the cluster is first initialised: on a data volume that already holds a cluster, create the database by hand."

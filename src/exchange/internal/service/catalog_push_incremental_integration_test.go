@@ -8,13 +8,9 @@ import (
 	"testing"
 
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
-	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	sharedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo/repotest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service/servicetest"
 )
@@ -31,37 +27,6 @@ func (c *countingListAll) ListAll(ctx context.Context) ([]repo.CatalogEntry, err
 	return c.CatalogRepo.ListAll(ctx)
 }
 
-// newPushService arranges the seat and the active site the pushes go to and
-// returns a CatalogService over catalog, not yet bootstrapped.
-func newPushService(t *testing.T, ctx context.Context, pool *pgxpool.Pool, catalog repo.CatalogRepo) *service.CatalogService {
-	t.Helper()
-	// The seat's domain is this Exchange's own domain: the push resolves the
-	// seat from EXCHANGE_DOMAIN, not from the entry's domain. No public RPC
-	// creates a seat, so it is arranged through repo.SeatProvisionRepo, the port
-	// a deployment's boot fixture provisions its seats through.
-	repotest.SeedSeat(t, ctx, pool, repotest.Seat{ID: "t1", Domain: pushTestExchangeDomain, Ed25519KeyRef: "k"})
-	// The site the entries are pushed for, under the payee its manifest
-	// attests, listed active on the seat.
-	repotest.SeedSite(t, ctx, pool, repotest.Site{
-		SeatTenantID: "t1",
-		Domain:       pushTestSiteDomain,
-		PublisherID:  "owner-" + pushTestSiteDomain,
-		NewPublisher: true,
-	})
-	queries := sqlc.New(pool)
-	svc := service.NewCatalogService(service.CatalogDeps{
-		Catalog:        catalog,
-		Tenants:        repo.NewTenantReadRepo(queries),
-		Sites:          repo.NewPublisherDomainReadRepo(queries),
-		Listings:       repo.NewPublisherListingReadRepo(queries),
-		Registry:       nopRegistry{},
-		Manifests:      authorizeAllManifests{},
-		TxRunner:       sharedb.PoolRunner{Pool: pool},
-		ExchangeDomain: pushTestExchangeDomain,
-	})
-	return svc
-}
-
 func bootstrapped(t *testing.T, ctx context.Context, svc *service.CatalogService) *service.CatalogService {
 	t.Helper()
 	if err := svc.Bootstrap(ctx); err != nil {
@@ -71,13 +36,7 @@ func bootstrapped(t *testing.T, ctx context.Context, svc *service.CatalogService
 }
 
 func push(ctx context.Context, svc *service.CatalogService, entries ...*forav1.ResourceEntry) error {
-	_, err := svc.PushResources(ctx, &forav1.PushResourcesRequest{
-		Exchange: pushTestExchangeDomain,
-		Ver:      helpers.ProtocolVersion,
-		TenantId: "t1",
-		CallerId: pushTestSiteDomain,
-		Entries:  entries,
-	}, service.PushSourceOther)
+	_, err := svc.PushResources(ctx, pushRequest(pushTestSiteDomain, entries...), service.PushSourceOther)
 	return err
 }
 
@@ -96,7 +55,8 @@ func TestPushResources_ReadsTheWholeCatalogOnlyAtBootstrap(t *testing.T) {
 	ctx := context.Background()
 	pool := servicetest.AcquireTestDB(t, ctx)
 	catalog := &countingListAll{CatalogRepo: repo.NewCatalogRepo(sqlc.New(pool))}
-	svc := bootstrapped(t, ctx, newPushService(t, ctx, pool, catalog))
+	svc, ctx := newPushService(t, ctx, pool, catalog, pushTestSiteDomain)
+	bootstrapped(t, ctx, svc)
 	if got := catalog.calls.Load(); got != 1 {
 		t.Fatalf("Bootstrap called ListAll %d times, want once", got)
 	}

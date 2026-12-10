@@ -9,7 +9,10 @@ may not act for with ``permission_denied``.
 TENANT-001 to TENANT-003 take two seats on two Exchanges: every test makes a
 call at one seat's Exchange that names the other seat's data. TENANT-004 and
 TENANT-005 take two seats on ONE Exchange: exchange-a also holds a second seat,
-which it does not sell as, and a call at exchange-a names it. The two publishers
+which it does not sell as, and a call at exchange-a names it. The last two tests
+reach that second seat itself, under its own domain as the Host: each seat keeps
+its own ledger balance for the same agent, and the second seat refuses a report
+for a transaction of exchange-a's own seat. The two publishers
 on one seat, TENANT-006 to TENANT-009, are in ``test_tenant_publishers.py``.
 
 Every call is an SDK verb as the test's own agent, as the operator's catalog
@@ -48,18 +51,23 @@ from ..defects import (
     USAGE_REPORT_REFUSAL_UNTYPED,
 )
 from ..e2e_catalog import SEAT_OF_SFX
+from ..e2e_controls import agent_activation
 from ..exchanges import (
     EXCHANGE_A_DOMAIN,
     EXCHANGE_B_DOMAIN,
     EXCHANGE_D_DOMAIN,
     SECOND_SEAT_OF_EXCHANGE_A,
+    SECOND_SEAT_OF_EXCHANGE_A_DOMAIN,
 )
 from ..fresh_agent import FreshAgent
+from ..ledger import balances
 from ..money_path import LECTURE_NOTES, THALES, assert_bought, discover_offer, only_item
 from ..obligation_registry import Obligation, obligation
 from ..reporting import report_body
+from ..seed_accounts import open_active_account
 from ..sdk_client import offer_verifier, sdk_exchange_client
 from ..stack_urls import StackURLs
+from .flow import buy_verified_and_observe_charge
 
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
@@ -297,3 +305,84 @@ def test_an_operator_setting_naming_the_second_seat_reaches_that_seat_alone(
         ), rate
         during = _window_at_exchange_a(fresh_agent)
     assert during == before, f"exchange-a's own window moved from {before} to {during}"
+
+
+@obligation(Obligation.TENANT_001)
+def test_each_seat_on_one_exchange_keeps_its_own_balance_for_the_same_agent(
+    fresh_agent: FreshAgent,
+) -> None:
+    """One agent registers on both seats of exchange-a; a purchase on one moves only its balance.
+
+    The activation policy is held on for the Register and put back afterwards,
+    so the account opens active whatever the seat declares. Each Register grants the welcome
+    credit, so both seats show the same balance before the purchase. The agent
+    then buys a paid item on exchange-a's own seat: that seat's balance drops by
+    the cost, and the second seat's balance does not move. Every reading is the
+    agent's own GetAccountStatus at that seat.
+    """
+    require_admin_plane()
+    second = fresh_agent.seat_client(SECOND_SEAT_OF_EXCHANGE_A_DOMAIN)
+    fresh_agent.fund(EXCHANGE_A_DOMAIN)
+    with agent_activation(EXCHANGE_A_DOMAIN, True, tenant=SECOND_SEAT_OF_EXCHANGE_A) as stored:
+        assert stored, "the second seat does not activate new agents"
+        open_active_account(second, SECOND_SEAT_OF_EXCHANGE_A_DOMAIN, fresh_agent.host)
+
+    first_before = fresh_agent.balances(EXCHANGE_A_DOMAIN)[EXCHANGE_A_DOMAIN]
+    second_before = balances(second, SECOND_SEAT_OF_EXCHANGE_A_DOMAIN)
+    assert all(amount > 0 for amount in first_before.values()), f"no welcome credit: {first_before}"
+    assert second_before == first_before, (
+        f"the second seat shows {second_before}, exchange-a's seat {first_before}; "
+        "both should hold the same welcome credit"
+    )
+
+    offer = discover_offer(fresh_agent, THALES)
+    buy_verified_and_observe_charge(fresh_agent, EXCHANGE_A_DOMAIN, offer, "Thales at exchange-a")
+    second_after = balances(second, SECOND_SEAT_OF_EXCHANGE_A_DOMAIN)
+    assert second_after == second_before, (
+        f"a purchase on exchange-a's seat moved the second seat's balance "
+        f"from {second_before} to {second_after}"
+    )
+
+
+@obligation(Obligation.TENANT_001, negative=True)
+def test_a_report_at_the_other_seat_of_one_exchange_is_refused(
+    fresh_agent: FreshAgent,
+) -> None:
+    """Bought on exchange-a's own seat, reported at its second seat: not_found.
+
+    Both seats belong to one Exchange and share one database, which the
+    cross-Exchange report scenario above does not cover. The agent registers on
+    both seats, buys a paid item on exchange-a's own seat and reports that
+    transaction at the second seat, which refuses it as not_found. exchange-a's own
+    seat then accepts the same report, so the refusal left the obligation as it
+    was, and neither seat's balance moved. The typed rejection detail is not
+    asserted here: the cross-Exchange scenario holds that defect.
+    """
+    require_admin_plane()
+    second = fresh_agent.seat_client(SECOND_SEAT_OF_EXCHANGE_A_DOMAIN)
+    fresh_agent.fund(EXCHANGE_A_DOMAIN)
+    with agent_activation(EXCHANGE_A_DOMAIN, True, tenant=SECOND_SEAT_OF_EXCHANGE_A) as stored:
+        assert stored, "the second seat does not activate new agents"
+        open_active_account(second, SECOND_SEAT_OF_EXCHANGE_A_DOMAIN, fresh_agent.host)
+
+    offer = discover_offer(fresh_agent, THALES)
+    item = buy_verified_and_observe_charge(fresh_agent, EXCHANGE_A_DOMAIN, offer, "Thales")
+    first_before = fresh_agent.balances(EXCHANGE_A_DOMAIN)[EXCHANGE_A_DOMAIN]
+    second_before = balances(second, SECOND_SEAT_OF_EXCHANGE_A_DOMAIN)
+
+    def report(exchange: str) -> UsageReport:
+        return report_body(
+            exchange=exchange, transaction_id=str(item.transaction_id), billing_id=item.billing_id
+        )
+
+    with pytest.raises(CallError) as refused:
+        second.report_usage(report(SECOND_SEAT_OF_EXCHANGE_A_DOMAIN))
+    assert refused.value.code == "not_found", f"refused as {refused.value.code!r}: {refused.value}"
+    assert balances(second, SECOND_SEAT_OF_EXCHANGE_A_DOMAIN) == second_before, (
+        "the refused report moved the second seat's balance"
+    )
+    assert fresh_agent.balances(EXCHANGE_A_DOMAIN)[EXCHANGE_A_DOMAIN] == first_before, (
+        "the refused report moved exchange-a's own balance"
+    )
+    accepted_id = fresh_agent.exchange(EXCHANGE_A_DOMAIN).report_usage(report(EXCHANGE_A_DOMAIN))
+    assert accepted_id.report_id, "exchange-a's own seat did not take the report"

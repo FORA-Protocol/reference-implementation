@@ -45,6 +45,7 @@ import (
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/configuredfile"
 )
 
 // skewBackdate opens the signature's window this far before now, the margin the
@@ -74,7 +75,7 @@ func run(args []string, out io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	body, err := os.ReadFile(*bodyFile)
+	body, err := configuredfile.Read(*bodyFile)
 	if err != nil {
 		return fmt.Errorf("read the body: %w", err)
 	}
@@ -128,7 +129,7 @@ func lists(body []byte, x string) bool {
 
 // readKey reads an Ed25519 key from the key-generation scripts' JSON format.
 func readKey(path string) (ed25519.PrivateKey, error) {
-	raw, err := os.ReadFile(path) //nolint:gosec // an operator-chosen path
+	raw, err := configuredfile.Read(path)
 	if err != nil {
 		return nil, fmt.Errorf("read the key: %w", err)
 	}

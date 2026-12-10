@@ -1,7 +1,7 @@
 # Rendering tests for the production posture inputs: the TigerBeetle ledger
 # without --development, and the bundled Vault in server mode behind a Vault
 # Agent socket. Separate from render_unit_test.tftest.hcl only because that
-# file is already at the repository's test-file length cap.
+# file is long.
 #
 # Same properties as its siblings: `command = apply` is needed because the
 # templates interpolate random_password, and the module's only resources ARE
@@ -49,13 +49,28 @@ run "defaults_render_the_development_ledger_and_dev_vault" {
   }
 
   assert {
-    condition     = strcontains(output.compose_yaml, "command: [\"server\", \"-dev\"]") && strcontains(output.compose_yaml, "VAULT_TOKEN: \"")
+    condition     = strcontains(output.compose_yaml, "command: [\"server\", \"-dev\", \"-dev-tls\", \"-dev-tls-cert-dir=/vault/file\", \"-dev-tls-san=identity-vault\"]") && strcontains(output.compose_yaml, "VAULT_TOKEN: \"")
     error_message = "By default Vault must run in dev mode with its root token in the Identity Service's environment — the staging trade-off."
   }
 
   assert {
-    condition     = strcontains(output.compose_yaml, "VAULT_ADDR: \"http://identity-vault:8200\"") && strcontains(output.compose_yaml, "IDENTITY_KV_MOUNT: \"secret\"")
-    error_message = "By default the Identity Service must reach the dev-mode Vault directly over the compose network, on its default KV mount."
+    condition     = strcontains(output.compose_yaml, "VAULT_ADDR: \"https://identity-vault:8200\"") && strcontains(output.compose_yaml, "IDENTITY_KV_MOUNT: \"secret\"")
+    error_message = "By default the Identity Service must reach the dev-mode Vault directly over the compose network, over TLS, on its default KV mount."
+  }
+
+  # Dev-mode Vault serves TLS under the CA it generates into vaultdevtls, and
+  # the Identity Service verifies it against that CA: VAULT_CACERT, never a
+  # setting that skips verification.
+  assert {
+    condition = (
+      contains(yamldecode(output.compose_yaml).services["identity-vault"].volumes, "vaultdevtls:/vault/file") &&
+      yamldecode(output.compose_yaml).services["identity-vault"].healthcheck.test == ["CMD", "vault", "status", "-address=https://127.0.0.1:8200", "-ca-cert=/vault/file/vault-ca.pem"] &&
+      contains(yamldecode(output.compose_yaml).services.identity.volumes, "vaultdevtls:/vault-tls:ro") &&
+      yamldecode(output.compose_yaml).services.identity.environment.VAULT_CACERT == "/vault-tls/vault-ca.pem" &&
+      !strcontains(output.compose_yaml, "VAULT_SKIP_VERIFY") && !strcontains(output.compose_yaml, "http://identity-vault") &&
+      contains(keys(yamldecode(output.compose_yaml).volumes), "vaultdevtls")
+    )
+    error_message = "Dev-mode Vault must serve TLS from its generated CA in vaultdevtls, probe itself over https against it, and the Identity Service must trust that CA through VAULT_CACERT with no verification skipped."
   }
 
   assert {
@@ -164,10 +179,11 @@ run "server_vault_renders_raft_tls_and_agent" {
 
   assert {
     # Server mode is the largest Vault arm the module can emit. The bundle
-    # still renders as cloud-init, so it must still fit EC2's 16 KB user-data
-    # limit (see user_data_size_unit_test.tftest.hcl for the arithmetic).
-    condition     = length(base64gzip(output.user_data)) < 21848
-    error_message = "Server-mode cloud-init exceeds EC2's 16 KB user-data limit — the instance would fail to launch"
+    # still renders as cloud-init, so its comment-free copy must still fit
+    # EC2's 16 KB user-data limit (see user_data_size_unit_test.tftest.hcl for
+    # the arithmetic).
+    condition     = length(base64gzip(output.user_data_without_comments)) < 21848
+    error_message = "Server-mode comment-free cloud-init measures ${nonsensitive(length(base64gzip(output.user_data_without_comments)))} of the 21848 base64 characters EC2's 16 KB user-data limit allows — the instance would fail to launch"
   }
 }
 

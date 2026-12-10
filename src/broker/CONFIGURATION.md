@@ -46,20 +46,18 @@ called out in §3 and §5.
 | `REDIS_URL` | Optional, **set it** | Redis connection string, used to remember which signed requests have already been seen. Leave it unset and each process remembers on its own — see the warning below. Username, password and TLS all travel inside the URL; there is no separate variable for them. | `rediss://:PASSWORD@cache.internal:6379/0` |
 | `BROKER_ID` | Optional | A short name for this Broker, used in the documents it publishes. Default `broker-local`. | `broker-01` |
 | `BROKER_DOMAIN` | Optional | The public hostname of this Broker. It is written into the documents the Broker publishes, so it must match the name callers actually use. Default `broker.local`. | `broker.example` |
-| `BROKER_PUBLIC_ORIGIN` | Optional | The Broker's own https origin. Every request the Broker sends to an Exchange is signed naming this origin as its `Signature-Agent`, and the Exchange fetches the relay key from `<origin>/.well-known/http-message-signatures-directory`, so it must be where this Broker serves its key directory, over https, with the `Host` header preserved by any proxy in front. Default `https://<BROKER_DOMAIN>`. **The Broker refuses to start** when the value is not an https origin: `https://`, a lowercase host, a port only when it is not 443, and nothing after it. | `https://broker.example` |
+| `BROKER_PUBLIC_ORIGIN` | Optional | The Broker's own https origin. Every request the Broker sends to an Exchange is signed naming this origin as its `Signature-Agent`, and the Exchange fetches the relay key from `<origin>/.well-known/http-message-signatures-directory`, so it must be where this Broker serves its key directory, over https, with the `Host` header preserved by any proxy in front. Default `https://<BROKER_DOMAIN>`. The key directory also names the Broker's list of withdrawn keys on this origin: its `revocation_url` is always `<origin>/.well-known/fora-key-revocations.json`, the address the Broker serves the list at, so the Exchange polls the list this Broker serves. **The Broker refuses to start** when the value is not an https origin: `https://`, a lowercase host, a port only when it is not 443, and nothing after it, so no path and no credentials. The refusal names the setting, not the value. | `https://broker.example` |
 | `BROKER_RELAY_KEY_FILE` | Optional, **set it** | Path to the **private** key the Broker signs its outbound calls to the Exchange with. Default `deploy/broker/broker-key.json`. Without it those calls go out unsigned and the Exchange answers `401`. | `/relay/broker-key.json` |
 | `BROKER_ED25519_SEED` | **Required** (or the file below) | The Broker's own signing key, as 32 raw bytes in base64url. This is the identity the Broker publishes to the world. The Broker will not start without it — see below. | `<43-character base64url string>` |
 | `BROKER_ED25519_KEY_FILE` | Alternative to the seed | The same key supplied as a PEM file. Only read when `BROKER_ED25519_SEED` is empty. Note the format problem in §3. | `/keys/cosign.pem` |
-| `BROKER_REVOCATION_URL` | Optional, **set it** | The public web address where the Broker publishes its list of withdrawn keys. The Exchange polls this. If unset, the Broker does not advertise it and the Exchange has nothing to poll. | `https://broker.example/.well-known/fora-key-revocations.json` |
-| `BROKER_REVOCATION_FILE` | Optional | Path to the file whose contents are served at the address above. If unset or missing, the Broker serves an empty "nothing has ever been withdrawn" answer, dated 1 January 1970, forever. The file is re-read when it changes — no restart needed. | `/revocations/revocations.json` |
-| `BROKER_REGISTRY_FILE` | Optional, **set it** | Path to a YAML file listing the Exchanges this Broker routes to. Nothing else fills that list, so with this unset the Broker starts with no Exchanges and every discovery returns nothing. | `/config/exchanges.yaml` |
-| `BROKER_QUERY_PROVIDER` | Optional | Which catalog search turns a free-text query into URLs: `none`, `llm` or `elasticsearch`. Default `none`. Any other value stops the Broker at start-up. Each provider has settings of its own — see §7. | `elasticsearch` |
+| `BROKER_REVOCATION_URL` | **Retired** | The Broker no longer reads an address for its list of withdrawn keys: it advertises `<BROKER_PUBLIC_ORIGIN>/.well-known/fora-key-revocations.json` (see `BROKER_PUBLIC_ORIGIN`). A value that is still set must be exactly that address, or **the Broker refuses to start**; the refusal names the setting, not the value. The same address starts with a `broker.revocation.retired_setting` warning. Keep it set to that address while you may still roll back to an image from before this derivation: such an image advertises its list only from this setting, so without it a rollback leaves the Exchange no list to poll, and a key you withdrew verifies again. The production template keeps it for that reason. Otherwise leave it unset. | (unset) |
+| `BROKER_REVOCATION_FILE` | Optional | Path to the file whose contents the Broker serves at its `revocation_url`, `<BROKER_PUBLIC_ORIGIN>/.well-known/fora-key-revocations.json`. If unset or missing, the Broker serves an empty "nothing has ever been withdrawn" answer, dated 1 January 1970, forever. The file is re-read when it changes — no restart needed. | `/revocations/revocations.json` |
+| `BROKER_REGISTRY_FILE` | Optional, **set it** | Path to a YAML file listing the Exchanges this Broker routes to. Apart from hosted seats in `BROKER_SEAT_REGISTRY_FILE`, nothing else fills that list, so with this unset the Broker starts with no Exchanges and every discovery returns nothing. | `/config/exchanges.yaml` |
+| `BROKER_SEAT_REGISTRY_FILE` | Optional | Path to a second registry file, for hosted seats, in the same YAML format. Each entry's `id` is the seat's tenant id. The Broker re-reads it while running, whenever its modification time changes, and loads it with the tolerant rule described in §3. Unset means no hosted seats; the Broker logs one `broker.registry.no_tenant_file` line at start-up. | `/seats/seat-registry.yaml` |
+| `BROKER_QUERY_PROVIDER` | Optional | Which catalog search turns a free-text query into URLs: `none`, `in_memory` or `elasticsearch`. Default `none`. Any other value stops the Broker at start-up. Each provider has settings of its own — see §7. | `elasticsearch` |
 | `EXA_API_KEY` | Optional | The key for the EXA search service. It is used only with `BROKER_QUERY_PROVIDER=none`, and only for requests that carry a free-text query and no URLs: EXA turns the query into candidate publisher domains. With it unset, every such request fails at once with `no domains for query`. Requests that name a URL directly never use it. Even with a key, this path returns no offers yet — see [`RUNBOOK.md`](RUNBOOK.md) §6. | *(unset unless you serve free-text queries)* |
-| `FORA_WELLKNOWN_SCHEME` | Optional | Which protocol the Broker uses when fetching other parties' `/.well-known/fora.json` documents. Default `https`. **Must stay `https` in production.** A key directory is always fetched over https, whatever this says. | `https` |
-| `FORA_WELLKNOWN_PORT` | Optional | Appends a port when fetching those documents. Only needed inside a local test network. Leave unset. It does not apply to key directories. | *(leave unset)* |
 | `SKIP_SSRF` | Optional — **leave unset** | Setting this to `true` removes the guard that stops the Broker being tricked into calling internal addresses. Development only. | *(leave unset)* |
-| `ALLOW_INSECURE` | Optional — **leave unset** | Setting this to `true` allows plain unencrypted `http` for those same calls. Development only. It does not admit a plain `http` Elasticsearch URL: that has its own opt-in, `BROKER_ES_ALLOW_HTTP` (§7). | *(leave unset)* |
-| `BROKER_ALLOW_EPHEMERAL_KEY` | Optional — **leave unset** | Setting this to `true` lets the Broker start without an identity key, creating an ephemeral (throwaway) one that changes on every restart. Development only. | *(leave unset)* |
+| `ALLOW_INSECURE` | Optional — **leave unset** | Setting this to `true` allows plain unencrypted `http` for those same calls. Development only. It does not admit a plain `http` Elasticsearch URL, which the Broker always refuses (§7). | *(leave unset)* |
 
 ### `BROKER_LOG_LEVEL` — what each level hides
 
@@ -111,22 +109,18 @@ the Exchange re-fetch the directory on their own schedule — once an hour by
 default. A key that changed on every restart would leave everybody
 holding one that no longer verifies — so the Broker **refuses to start** when neither
 `BROKER_ED25519_SEED` nor `BROKER_ED25519_KEY_FILE` is set, rather than creating one
-for you:
+for you. No setting turns this off, on a test stack either. The Broker checks
+the key before it connects to anything, and stops with:
 
 ```
-{"level":"ERROR","msg":"broker.exit","err":"signer setup: no Broker identity key: ..."}
+{"level":"ERROR","msg":"broker.exit","err":"signer setup: no Broker identity key: set BROKER_ED25519_SEED or BROKER_ED25519_KEY_FILE"}
 ```
-
-There is one way out, and it is for development and CI only: setting
-`BROKER_ALLOW_EPHEMERAL_KEY` to `true` or `1` restores the throwaway-key behaviour.
-It is parsed strictly — any other value, including a typo like `flase`, leaves the
-requirement in place. **Never set it in production**; see §5.
 
 ---
 
 ## 3. The file settings, and what happens when one is missing
 
-Ten settings point at files. Two of them fail quietly, which makes them the
+Eleven settings point at files. Three of them fail quietly, which makes them the
 most common source of "it deployed fine but nothing works".
 
 There is no key file for verification: the Broker learns an agent's public key
@@ -138,21 +132,71 @@ header. An agent that does not publish its key gets `401`.
 | `BROKER_RELAY_KEY_FILE` | Warning `broker.relay.key_absent`, Broker starts, **outbound calls to the Exchange are unsigned** and get `401`. | The Broker **refuses to start**. |
 | `BROKER_ED25519_KEY_FILE` | The Broker **refuses to start** unless `BROKER_ED25519_SEED` is set instead (see §2). | The Broker **refuses to start**. |
 | `BROKER_REGISTRY_FILE` | The Broker **refuses to start** — the open error appears in `broker.exit`. The quiet case is leaving the variable **unset**: then no Exchange is registered, every discovery returns nothing, and the only signal is one `broker.registry.no_bootstrap` warning at start-up. | The Broker **refuses to start**. |
+| `BROKER_SEAT_REGISTRY_FILE` | No hosted seat is added. A missing file is not an error: the writer may create it after the Broker starts, and the next refresher pass reads it. | The Broker keeps running and keeps the registry as it was. See the tolerant rule below. |
 | `BROKER_REVOCATION_FILE` | Serves an empty list dated `1970-01-01T00:00:00Z` forever — the Exchange concludes no key has ever been withdrawn. | Returns HTTP `500` on that one route; the rest of the Broker keeps working. The log line `broker.revocation.unavailable` carries the validation error. |
-| `BROKER_QUERY_CATALOG_FILE` | With `BROKER_QUERY_PROVIDER=llm`, the Broker **refuses to start**. | The Broker **refuses to start**. |
+| `BROKER_IN_MEMORY_CATALOG_FILE` | With `BROKER_QUERY_PROVIDER=in_memory`, the Broker **refuses to start**. | The Broker **refuses to start**. |
 | `BROKER_ES_API_KEY_FILE`, `BROKER_ES_PASSWORD_FILE` | With `BROKER_QUERY_PROVIDER=elasticsearch`, the Broker **refuses to start**, naming the setting. | A key or password the cluster refuses stops the start too: see the boot probe in §7. |
 | `BROKER_ES_CA_FILE` | With `BROKER_QUERY_PROVIDER=elasticsearch`, the Broker **refuses to start**, naming the setting. | The Broker **refuses to start** when the file holds no PEM certificate. |
 | `BROKER_ES_TEMPLATE_FILE` | With `BROKER_QUERY_PROVIDER=elasticsearch`, the Broker **refuses to start**, naming the setting. | An empty file, one over 64 KiB, or one using `{{{ }}}`, `{{& }}`, `{{#join}}` or a change of delimiters (`{{= }}`) stops the start. A template the cluster cannot render starts the Broker with `broker.es.misconfigured`: see the boot probe in §7. |
 | `BROKER_ES_FILTERS_SCHEMA_FILE` | With `BROKER_QUERY_PROVIDER=elasticsearch`, the Broker **refuses to start**, naming the setting. | The Broker **refuses to start**, naming the rule the schema breaks (§7). |
 
-The withdrawn-keys file is the one file you edit while the Broker is running — it is
-re-read whenever it changes, no restart needed. A ready-to-copy starting file ships as
+The withdrawn-keys file and the seat registry file are the two files the Broker re-reads
+while it is running — each is re-read whenever it changes, no restart needed. For the withdrawn-keys file, a ready-to-copy starting file ships as
 `deploy/broker/revocations.example.json`; the format and the procedure for adding a key
 are in [`RUNBOOK.md`](RUNBOOK.md) §4.2.
 
+### The registry file format, and the two loading rules
+
+`BROKER_REGISTRY_FILE` and `BROKER_SEAT_REGISTRY_FILE` use one format:
+
+```yaml
+exchanges:
+  - id: tenant-a              # required; for a hosted seat, its tenant id
+    domain: seat-a.exchange.example   # required; one row per domain
+    endpoint: https://seat-a.exchange.example   # required
+    trust_level: VERIFIED     # DISCOVERED (default), VERIFIED, PREFERRED or BLOCKED
+    priority: 10              # optional
+    supported_profiles: [fora-news-v1]   # optional
+```
+
+The two files are loaded with different rules:
+
+- **`BROKER_REGISTRY_FILE` is strict, and read once at start-up.** If the file
+  does not parse, or one entry lacks `id`, `domain` or `endpoint`, the Broker
+  refuses to start and applies no entry.
+- **`BROKER_SEAT_REGISTRY_FILE` is tolerant, and read while the Broker runs.**
+  The health refresher checks the file's modification time at the start of
+  every pass, every 30 seconds. When the time changed, it reads the file again:
+  - A file that cannot be read, or does not parse, is logged as
+    `broker.registry.tenant_file.unreadable`. The registry stays as it was. A
+    file that could not be read is read again on the next pass, so a repaired
+    permission takes effect without a change to the file.
+  - An entry that lacks a required field, or holds a field of the wrong type
+    (for example `priority: high`), is logged as
+    `broker.registry.tenant_file.entry_invalid` and skipped.
+  - An entry whose write fails is logged as
+    `broker.registry.tenant_file.entry_failed` and skipped. The usual cause is
+    a domain that another row already owns; the record then carries both ids,
+    `exchange_id` and `domain_owner_id`.
+  - Every other entry is applied. One line,
+    `broker.registry.tenant_file.applied`, reports how many.
+
+  An invalid entry stays skipped until the file changes again. After a failed
+  write, the next pass reads the file again, so a seat skipped because of a
+  passing database error is retried. The writer must replace the file by
+  rename, so that the Broker never reads a half-written file.
+
+  A change is in force after one refresh interval plus one read: at most about
+  30 seconds, inside the 60-second deadline for a seat's state to reach routing.
+  An entry changed to `BLOCKED` is no longer routed to or probed after that
+  pass. An entry changed to `VERIFIED` is probed in the same pass, and it is
+  routed to once that probe finds the seat live; while the probe answers down or
+  refused, it is not.
+
 ### The Exchange list only ever grows
 
-Start-up *adds and updates* rows from `BROKER_REGISTRY_FILE`; it never deletes.
+Start-up *adds and updates* rows from `BROKER_REGISTRY_FILE`, and each read of
+`BROKER_SEAT_REGISTRY_FILE` does the same; neither ever deletes.
 Removing an entry from the file therefore leaves the row in place, and removing an
 Exchange for real takes one SQL statement — see [`RUNBOOK.md`](RUNBOOK.md) §4.1.
 
@@ -230,12 +274,9 @@ carried into production:
 
 | Setting | Why it is there | Why it must not ship |
 |---|---|---|
-| `FORA_WELLKNOWN_SCHEME: "http"` | The services serve plain http on the test networks. | Public documents would be fetched unencrypted and could be tampered with in transit. |
 | `SKIP_SSRF: "true"` | Test services live on private addresses the guard blocks. | Removes the protection against the Broker being steered into your internal network. |
 | `ALLOW_INSECURE: "true"` | Same reason. | Same consequence. |
-| `BROKER_ES_ALLOW_HTTP: "true"` | The test stack's Elasticsearch speaks plain `http`. | The Elasticsearch credential and every query would travel unencrypted. |
 | `sslmode=disable` in the DSN | The database is on the same private bridge. | Correct only while the connection stays on one host. On a network you do not control exclusively TLS is required: without it every row travels in the clear, and what the login exposes depends on the cluster's authentication method ([`deploy/storage/postgres/CONFIGURATION.md`](../../deploy/storage/postgres/CONFIGURATION.md) §2.3). |
-| `BROKER_ALLOW_EPHEMERAL_KEY: "true"` | Tests are torn down between runs, so nothing caches the Broker's identity. | Every restart changes the identity the Broker publishes, and everyone who cached it is left holding a key that no longer verifies. |
 
 ---
 
@@ -253,16 +294,14 @@ BROKER_DOMAIN=broker.example
 BROKER_RELAY_KEY_FILE=/keys/broker-key.json
 BROKER_ED25519_SEED=<fill in — see DEPLOYMENT.md §5>
 BROKER_REGISTRY_FILE=/config/exchanges.yaml
-BROKER_REVOCATION_URL=https://broker.example/.well-known/fora-key-revocations.json
 BROKER_REVOCATION_FILE=/revocations/revocations.json
 ```
 
 Everything not listed is left at its default. In particular `EXA_API_KEY`,
-`SKIP_SSRF`, `ALLOW_INSECURE` and `FORA_WELLKNOWN_PORT` stay unset,
-`FORA_WELLKNOWN_SCHEME` stays at its `https` default, and
+`SKIP_SSRF` and `ALLOW_INSECURE` stay unset, and
 `BROKER_QUERY_PROVIDER` stays at `none`, so this Broker answers requests that
 name URLs and has no catalog search (§7). A Broker on the `elasticsearch` provider
-adds the settings in §7, over `https`: `BROKER_ES_ALLOW_HTTP` stays unset there too.
+adds the settings in §7, over `https`, the only scheme the Broker accepts there.
 
 The secret values above (`BROKER_DSN`, `REDIS_URL`, `BROKER_ED25519_SEED`) are read
 as plain environment variables. The Broker does not know or care where they came
@@ -286,21 +325,57 @@ the Broker never falls back to another one.
 | Value | What a free-text query does | `search_filters` |
 |---|---|---|
 | `none` (default) | Goes to EXA, if configured. This path returns no offers yet ([`RUNBOOK.md`](RUNBOOK.md) §6). | A fora-music-v1 key is refused: `INVALID_ARGUMENT` when its value is malformed, otherwise `UNIMPLEMENTED` on the field `search_filters`. A key the profile does not define is ignored. |
-| `llm` | A model extracts music tags from the query, and the tags are matched against a copy of the music feed held in memory. | Applied, by the fora-music-v1 profile. A key the profile does not define is ignored. |
+| `in_memory` | A model extracts music tags from the query, and the tags are matched against a copy of the music feed held in memory. | Applied, by the fora-music-v1 profile. A key the profile does not define is ignored. |
 | `elasticsearch` | The index owner's search template runs against their index. No model is called and no catalog file is read. | Applied when the deployment's filter schema declares the key; any other key is refused with `UNIMPLEMENTED`. |
 
-### `llm`
+### `in_memory`
+
+The Broker holds the catalog in memory, built at start from one or two feed
+sources. A model extracts music tags, an artist and a title from each query,
+and the Broker matches them against the index.
 
 | Name | Required? | What it is | Example |
 |---|---|---|---|
-| `BROKER_QUERY_CATALOG_FILE` | **Required** | Path to the JSONL catalog feed the Exchange ingests. It must hold `music.*` records. | `/catalog/feed.jsonl` |
-| `BROKER_QUERY_MODEL` | **Required** | The Bedrock model that extracts the tags. | `amazon.nova-lite-v1:0` |
-| `BROKER_QUERY_URI_SCHEME` | Optional | The scheme of the catalog URIs. Default `https`. It must match the Exchange's `EXCHANGE_CATALOG_URI_SCHEME`. | `https` |
+| `BROKER_IN_MEMORY_CATALOG_FILE` | One of these two **required** | Path to a JSONL catalog feed the Exchange ingests. | `/catalog/feed.jsonl` |
+| `BROKER_IN_MEMORY_CATALOG_URL` | The other, or both | An `https` URL of a JSONL catalog feed, fetched once at start. It carries no credentials. | `https://music.example/feed/feed.jsonl` |
+| `BROKER_IN_MEMORY_MODEL` | **Required** | The Bedrock model that extracts the tags. | `amazon.nova-lite-v1:0` |
+| `BROKER_IN_MEMORY_RESULT_LIMIT` | **Required** | The most URLs one search returns, from 1 to 256. There is no default, for the same reason as `BROKER_ES_RESULT_LIMIT`. | `20` |
+
+With both sources set, the two feeds load into one index, and a URI in both
+stops the start. Together they must hold at least one record with `music.*`
+keys. A feed source stops the start when it cannot be read: a missing file, a
+URL that answers anything but `200`, a redirect of any kind (the fetch follows
+none, so the feed comes from the address named here), a body over 64 MiB (it is
+refused, not cut) or a fetch that takes longer than 30 seconds. An invalid
+matching field stops it too, naming the record and the field. A catalog change
+reaches the Broker at its next start.
 
 The model is reached through the standard AWS configuration chain, so the
 deployment also supplies a region and credentials (`AWS_REGION`,
 `AWS_SHARED_CREDENTIALS_FILE`). A Broker that cannot find a region refuses to
-start.
+start. The Broker keeps the model's answer for each query text, up to 1,000
+of them, so a repeated query skips the model and gets the same result.
+
+#### How a search behaves
+
+- The tracks that match the most of the query's tag facets come first, then
+  the ones that match the most tags, then by URI. A search returns at most
+  `BROKER_IN_MEMORY_RESULT_LIMIT` of them and says nothing about the rest.
+- An artist or a title the query names is a required constraint: only tracks
+  whose `music.artist`, or whose `music.title` (the record's title when the
+  track has none), contains the name, ignoring case, are returned. A query that
+  names only an artist or a title, with no tag, returns that artist's tracks or
+  that track.
+- `search_filters` applies the 19 matching keys of fora-music-v1, as the
+  profile defines them: `music.isrc`, `music.upc`, `music.grid`, `music.iswc`
+  and `music.parental_warning` match exactly; `music.label` ignoring case;
+  `music.language` ignoring case, where `pt` also matches `pt-BR`;
+  `music.genre`, `music.subgenres`, `music.mood`, `music.themes`,
+  `music.instruments`, `music.suitable_for` and `music.energy` by label;
+  `music.vocals` and `music.contains_ai` as booleans; and
+  `music.bpm_range`, `music.duration_seconds_range` and
+  `music.release_date_range` as ranges. A key the profile does not define is
+  ignored.
 
 ### `elasticsearch`
 
@@ -321,8 +396,7 @@ whoever writes it, and `deploy/broker/search-template.example.mustache` with
 
 | Name | Required? | What it is | Example |
 |---|---|---|---|
-| `BROKER_ES_URL` | **Required** | The cluster's base URL, over `https`. It carries no credentials, query or fragment. Plain `http` needs `BROKER_ES_ALLOW_HTTP`. | `https://search.example:9243` |
-| `BROKER_ES_ALLOW_HTTP` | Optional — **leave unset** | `true` or `1` admits a plain `http` `BROKER_ES_URL`, and relaxes nothing else. Anything else, a typo included, leaves it off. The Broker logs `broker.es.plain_http` at start-up while it is in use. The stack-wide `ALLOW_INSECURE` does not admit it. | *(leave unset)* |
+| `BROKER_ES_URL` | **Required** | The cluster's base URL, over `https`. It carries no credentials, query or fragment. A plain `http` URL stops the Broker at start-up. | `https://search.example:9243` |
 | `BROKER_ES_INDEX` | **Required** | One index or alias. A pattern or a list is refused, because it would widen what the Broker reads. | `catalog-current` |
 | `BROKER_ES_TEMPLATE_ID` | One of these two **required** | The id of a search template stored in the cluster (`PUT _scripts/<id>`, the index owner's call; the Broker never stores one). | `fora-catalog` |
 | `BROKER_ES_TEMPLATE_FILE` | The other | Path to the template's Mustache text, sent with every search. At most 64 KiB. A template using `{{{ }}}`, `{{& }}` or `{{#join}}` is refused, because those insert a value unescaped, and so is one that changes the delimiters with `{{= }}`, under which they can be written another way. Setting both template settings is refused. | `/keys/search-template.mustache` |
@@ -352,8 +426,8 @@ fixed in one pass. The credentials are never logged.
   read from `_source`, or one the template projects or computes (`fields`,
   `script_fields`). Project only the URL: the Exchange supplies everything else.
 - **Each document's URL equal to the Exchange's stored URI, byte for byte.** That
-  URI is the Exchange's `EXCHANGE_CATALOG_URI_SCHEME`, then `://`, the domain and
-  the path, as the publisher's feed gave them. The Exchange looks a URL up by its
+  URI is `https://`, then the domain and the path, as the publisher's feed gave
+  them. The Exchange looks a URL up by its
   bytes, with nothing decoded or case-folded, so `http` for `https` or an
   upper-case host is a URL the Exchange does not hold, and the document can never
   produce an offer.

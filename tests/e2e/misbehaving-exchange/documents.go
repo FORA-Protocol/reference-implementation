@@ -52,7 +52,7 @@ func newDocuments(identities map[string]bool, priv ed25519.PrivateKey, clk clock
 			Role:              forawellknown.RoleExchange,
 			Domain:            identity,
 			Name:              "Misbehaving Exchange",
-			Endpoint:          "http://" + identity,
+			Endpoint:          "https://" + identity,
 			BaseCurrency:      offerCurrency,
 			SupportedProfiles: []string{"fora-news-v1"},
 		})

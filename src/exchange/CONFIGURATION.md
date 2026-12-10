@@ -69,7 +69,7 @@ called out in §3 and §5.
 | `FORA_SOR_ADAPTER` | Optional | Which account registry to use. Only `postgres` exists, and it is the default. **Any other value stops the boot** — see §2.6. | *(leave unset)* |
 | `EXCHANGE_SOR_CACHE_TTL` | Optional | How long the Exchange reuses an account's on/off status before re-reading it. Default `30s`. A value it cannot parse stops the boot. | `30s` |
 | `EXCHANGE_DEFAULT_TENANT` | Optional | The seat whose "activate new agents automatically" policy applies when an agent registers. A tenant row is this Exchange's seat, so the value is this Exchange's own hostname — the same string as `EXCHANGE_DOMAIN`, which is what it falls back to when unset. Leaving it unset is therefore normally right. A publisher's hostname is not a tenant, and **if no tenant row matches this name, every agent registration fails** — the Exchange warns about it at boot (§2.6). | `exchange.example` |
-| `EXCHANGE_DEFAULT_AGENT_CREDIT` | Optional | One-time credit granted to each newly registered agent, **per currency**, written as comma-separated `CODE=AMOUNT` pairs. Amounts are in **whole units** — `EUR=100` grants €100.00 per agent, not 100 cents. A currency you bill in but do not list gets no grant; a currency you do **not** bill in stops the boot. This variable is the **only** place the welcome credit is set: the Exchange reads it once at boot and grants from it at every agent's first `Register`, so dropping a currency from the list removes its grant and unset (or empty) disables the grant everywhere, each from the next restart. Nothing is stored in the database and there is no admin RPC; a default tenant created after the Exchange started grants the credit without a restart. Each amount is a plain decimal only — digits with an optional fraction, at most 8 decimal places. **Anything else stops the boot, including a bare number** (the single-currency format this variable used to take): there is no longer a currency to infer. | `EUR=100,USD=100` |
+| `EXCHANGE_DEFAULT_AGENT_CREDIT` | Optional | One-time credit granted to each newly registered agent, **per currency**, written as comma-separated `CODE=AMOUNT` pairs. Amounts are in **whole units** — `EUR=100` grants €100.00 per agent, not 100 cents. A currency you bill in but do not list gets no grant; a currency you do **not** bill in stops the boot. The Exchange reads it once at boot and grants from it at every agent's first `Register` on a seat whose own `default_agent_credits` column is NULL, so dropping a currency from the list removes its grant and unset (or empty) disables the grant on those seats, each from the next restart. A seat whose column is set grants that value instead; a value that breaks any rule below makes that seat answer unavailable, and this variable is not used in its place. There is no admin RPC; a seat created after the Exchange started grants the credit without a restart. Each amount is a plain decimal only — digits with an optional fraction, at most 8 decimal places. **Anything else stops the boot, including a bare number** (the single-currency format this variable used to take): there is no longer a currency to infer. | `EUR=100,USD=100` |
 | `EXCHANGE_BOOT_FIXTURE_FILE` | Optional | A YAML file declaring the seats, publishers, sites and listings this deployment starts with. At every boot the Exchange creates the rows it declares that are not stored yet, and changes nothing that is. A file it cannot read or apply **stops the boot**. Unset, nothing is created at boot. See below. | `/etc/fora/boot-fixture.yml` |
 | `EXCHANGE_ADDR` | Optional | Address the public listener binds to. Default `:8081`. The image publishes 8081, so change the published port too if you change this. | `:8081` |
 | `EXCHANGE_LOG_LEVEL` | Optional | The lowest level of log record the Exchange writes: `DEBUG`, `INFO`, `WARN` or `ERROR`, in any case. Default `INFO`. **Any other value stops the boot**, with an `exchange.exit` line naming the variable. Read the section below before raising it. | `INFO` |
@@ -77,11 +77,10 @@ called out in §3 and §5.
 | `ADMIN_ALLOWED_CIDRS` | Optional, **set it** | Comma-separated IPs and CIDR ranges permitted to call the admin listener. **Empty means deny everything.** An unparseable entry stops the Exchange booting, naming the token. | `10.0.4.0/24,10.0.5.17` |
 | `FORA_TRUST_PROXY_HEADERS` | **Required** behind a TLS-terminating proxy, forbidden otherwise | Makes signature verification use the scheme from `X-Forwarded-Proto`, so requests signed for `https` verify behind a proxy that forwards plain `http`. Only the exact values `true` or `1` enable it — anything else keeps it off. **Never set it on a directly-exposed Exchange** — see §4. | `true` |
 | `EXCHANGE_DOMAIN` | Optional, **set it** | The public hostname of this Exchange. Written into the documents it publishes and into every offer it signs, and it is the key a publisher's own manifest is matched against, so it must be the name callers actually use. Default `exchange.fora.local`. | `exchange.example` |
-| `EXCHANGE_PUBLIC_ORIGIN` | Optional | The origin (scheme + host) advertised as this Exchange's RPC endpoint. Default `https://<EXCHANGE_DOMAIN>`. It must match the endpoint the Broker has registered for you. | `https://exchange.example` |
+| `EXCHANGE_PUBLIC_ORIGIN` | Optional | The origin (scheme + host) the seat named by `EXCHANGE_DOMAIN` advertises as its RPC endpoint. Default `https://<EXCHANGE_DOMAIN>`. Every other seat advertises `https://<its domain>`. It must match the endpoint the Broker has registered for you. **Boot fails**, before the database is opened, when it is not an https origin: `https://`, a lowercase host, a port only when it is not 443, and nothing after it, so no path and no credentials. With it unset, that applies to `https://<EXCHANGE_DOMAIN>`. The refusal names the setting, not the value. | `https://exchange.example` |
 | `REDIS_URL` | Optional, **set it** | Redis connection string, used to remember which signed requests have already been seen. Username, password and TLS all travel inside the URL; there is no separate variable for them. Leave it unset and each process remembers on its own — see the warning below. | `rediss://:PASSWORD@cache.internal:6379/0` |
 | `EXCHANGE_MAX_INTERMEDIARY_HOPS` | Optional | How many signatures a request may carry, every signature counted, the agent's included; a request with more is refused `resource_exhausted`. Published as `max_intermediary_hops`. Default `4`. A non-numeric or out-of-range value silently falls back to `4` (§3). | `4` |
-| `EXCHANGE_CATALOG_URI_SCHEME` | Optional | Overrides the scheme written into stored catalog URLs. Default `https`. Leave unset in production. | *(leave unset)* |
-| `EXCHANGE_CONSOLE_WELLKNOWN_URL` | Optional | The address of the publisher console's published key directory. Setting it turns the publisher-registration routes on; leaving it unset means this deployment runs no console and those routes answer `404`. The Exchange verifies every registration request against **this** directory and no other: a request is accepted only when its signature names the URL's https origin as its `Signature-Agent`, so a caller signing with a key from some directory of its own is refused. **Boot fails** when it is set to anything but an https URL. | `https://console.example/.well-known/http-message-signatures-directory` |
+| `EXCHANGE_CONSOLE_WELLKNOWN_URL` | Optional | The address of the publisher console's published key directory. Setting it turns the publisher-registration routes on; leaving it unset means this deployment runs no console and those routes answer `404`. The Exchange verifies every registration request against **this** directory and no other: a request is accepted only when its signature names the URL's https origin as its `Signature-Agent`, so a caller signing with a key from some directory of its own is refused. **Boot fails**, before the database is opened, when it is set to anything but an https URL, carries credentials or names port 443; the refusal names the setting, not the value. | `https://console.example/.well-known/http-message-signatures-directory` |
 | `EXCHANGE_TERMS_CURRENCY` | Optional | The currency every arrangement a publisher registers through the console is priced in. The console reads it from the Exchange and previews terms in it, so the console never sets it. The catalog importer (`fora-import`) reads the same variable and prices every imported entry in it on each run, so it must carry the same value on both; a change re-prices every imported page at the next run. Default `EUR`. | `EUR` |
 | `EXCHANGE_TERMS_UNIT` | Optional | What a charging arrangement counts. Read by the console and the catalog importer the same way, and it must match on both for the same reason. Default `fetches`. | `fetches` |
 | `EXCHANGE_CATALOG_CONTRIBUTOR_HOST` | **Required** with a console | The hostname of the catalog contributor you operate: the party that submits every publisher's catalog on this deployment. A publisher's own document has to authorize it, and a domain check does not pass until it does. It must equal the `kid` of the key the catalog importer (`fora-import`) signs with, or every push the importer makes is refused. **Boot fails if the console is on and this is unset** — see below. | `catalog-contributor.exchange.example` |
@@ -137,6 +136,7 @@ seats:
     rsa_key_ref: cf-rsa-primary           # required to list an AWS_CLOUDFRONT_RSA site
     allow_broker_relay: true              # required
     activate_new_agents_by_default: true  # required
+    console_hostname: console.publisher.example  # optional: lower case, no port
 publishers:
   - publisher_id: pub-stoa
     display_name: Stoa Press
@@ -149,6 +149,10 @@ publishers:
             terms_file: free-terms.json   # inside this file's directory
             content_path_scope: []        # optional; empty offers the whole site
 ```
+
+`console_hostname` is the hostname the seat's publisher console answers on; the
+console looks the seat up by it. It is written when the seat is created, and a
+seat declared without it is created with none. No two seats may share one.
 
 An `AWS_CLOUDFRONT_RSA` site also carries `cloudfront_key_pair_id`, which no
 other site may carry, and every seat that lists it must name an `rsa_key_ref`. A listing's terms file must sit inside the fixture's
@@ -194,7 +198,7 @@ than at the boot that caused it.
 One line tells you which state the Exchange is in:
 
 ```
-{"level":"INFO","msg":"exchange.console.enabled","console_wellknown_url":"...","catalog_contributor_host":"..."}
+{"level":"INFO","msg":"exchange.console.enabled","console_directory":"...","catalog_contributor_host":"..."}
 {"level":"INFO","msg":"exchange.console.disabled","reason":"EXCHANGE_CONSOLE_WELLKNOWN_URL is not set"}
 ```
 
@@ -252,8 +256,13 @@ The Exchange never generates a signing key for itself: a key that changed on
 every restart would invalidate every URL and offer signed before it. So a key
 that is needed and missing stops the boot rather than being invented.
 
-The **Ed25519 key is always needed** — every publisher's offers are signed with
-it — so it is mandatory at boot. The **RSA key is needed only by publishers on
+The **Ed25519 key in the environment is always needed at boot.** Without
+`EXCHANGE_TENANT_DIR` it is the deployment's one signing key: it signs the
+offers and Ed25519 delivery URLs of a seat whose `ed25519_key_ref` is
+`FORA_DEMO_ED25519_KEY_REF`, and a seat that names another ref is unavailable.
+With `EXCHANGE_TENANT_DIR` set, every seat signs with its own keys from its key
+folder instead (see below), and the environment's key is only what the boot
+fixture checks a seat's ref against. The **RSA key is needed only by publishers on
 the AWS CloudFront scheme**, and is optional for a deployment that has none. See
 below.
 
@@ -263,7 +272,8 @@ below.
 | `FORA_ED25519_PRIVATE_PEM_FILE` | Alternative to the above | Path to the same key as a file. Read only when the inline variable is empty. A path that is set but unreadable is a boot failure. | `/keys/ed25519-private.pem` |
 | `FORA_RSA_PRIVATE_PEM` | Required **only** for AWS CloudFront publishers (or the file below) | The RSA private key used to sign AWS CloudFront delivery URLs, supplied inline as PEM text. Accepts both the PKCS#1 `BEGIN RSA PRIVATE KEY` header and the PKCS#8 `BEGIN PRIVATE KEY` one. | either header, then the base64 body |
 | `FORA_RSA_PRIVATE_PEM_FILE` | Alternative to the above | Path to the same key as a file. | `/keys/rsa-private.pem` |
-| `FORA_DEMO_ED25519_KEY_REF` | Optional | Internal name the Ed25519 key is filed under. Default `exchange-primary`. Changing it has no external effect. | *(leave at default)* |
+| `FORA_DEMO_ED25519_KEY_REF` | Optional | Internal name the Ed25519 key is filed under. Default `exchange-primary`. Without `EXCHANGE_TENANT_DIR`, only a seat whose `ed25519_key_ref` is this name can sign. | *(leave at default)* |
+| `EXCHANGE_TENANT_DIR` | Optional | The seat directory on the data volume. Each seat's keys are the files in `<EXCHANGE_TENANT_DIR>/<tenant_id>/keys/`, one PKCS#8 PEM Ed25519 private key per file, named by its key ref. Every file there is published in the seat's key directory and accepted on a presented offer; the file the seat's `ed25519_key_ref` names signs. The folders are read again with every seat-map reread (30 s). A folder that is missing, a file that cannot be read or parsed, or no file for the signing ref makes that seat answer unavailable; other seats keep working. The Exchange only reads these folders and never creates, replaces or deletes a key. Unset keeps the single environment key. | `/srv/fora/tenants` |
 | `FORA_DEMO_RSA_KEY_REF` | Optional | Internal name the RSA key is filed under. Default `cf-rsa-primary`. | *(leave at default)* |
 
 #### When the RSA key is needed, and what happens when it is missing
@@ -361,7 +371,7 @@ failure is answered in one of two ways:
 
 | Name | Required? | What it is | Example |
 |---|---|---|---|
-| `EXCHANGE_BROKER_WELLKNOWN_URL` | **Required** | The address of the Broker's published document. Its https origin is the Broker's identity: a signature whose `Signature-Agent` is exactly that origin is the Broker's, its key is resolved in the Broker's key directory under the Broker's withdrawn-key list, and a purchase it signs is recognised as relayed. Every other signature is resolved in the directory it names itself, and the Broker's list never decides it. Boot fails without it, and when it is not an https URL — see below. | `https://broker.example/.well-known/fora.json` |
+| `EXCHANGE_BROKER_WELLKNOWN_URL` | **Required** | The address of the Broker's published document. Its https origin is the Broker's identity: a signature whose `Signature-Agent` is exactly that origin is the Broker's, its key is resolved in the Broker's key directory under the Broker's withdrawn-key list, and a purchase it signs is recognised as relayed. Every other signature is resolved in the directory it names itself, and the Broker's list never decides it. Boot fails, before the database is opened, without it and when it is not an https URL, carries credentials or names port 443; the refusal names the setting, not the value — see below. | `https://broker.example/.well-known/fora.json` |
 | `EXCHANGE_REVOCATION_POLL_INTERVAL` | Optional | How often to re-read the Broker's withdrawn-key list. Unset leaves the built-in interval in place. A malformed value silently falls back (§3). | `5m` |
 | `EXCHANGE_DIRECTORY_TTL` | Optional | How long a fetched key directory is cached. Unset leaves the built-in TTL in place. A malformed value silently falls back (§3). | `10m` |
 
@@ -387,8 +397,6 @@ than risk accepting a withdrawn key. See [`RUNBOOK.md`](RUNBOOK.md) §2.3.
 
 | Name | Required? | What it is | Example |
 |---|---|---|---|
-| `FORA_WELLKNOWN_SCHEME` | Optional | Which protocol the Exchange uses when fetching other parties' `/.well-known/fora.json` documents. Default `https`. **Must stay `https` in production.** A key directory is always fetched over https from the host's own address, with no redirect followed and a signed response required, whatever this says. | `https` |
-| `FORA_WELLKNOWN_PORT` | Optional | Appends a port when fetching those documents. Only needed inside a local test network. Leave unset. It does not apply to key directories. | *(leave unset)* |
 | `SKIP_SSRF` | Optional — **leave unset** | Setting this removes the guard that stops the Exchange being tricked into calling internal addresses. Development only. | *(leave unset)* |
 | `ALLOW_INSECURE` | Optional — **leave unset** | Setting this allows plain unencrypted `http` for those same calls. Development only. | *(leave unset)* |
 | `EXCHANGE_REGISTRATION_SCHEMA` | Optional | A JSON Schema describing the registration details this Exchange expects. Published in its `/.well-known/fora.json`. A schema the Exchange cannot use stops the boot. See below. | *(leave unset)* |
@@ -411,8 +419,8 @@ registration details an agent sends, and it names no terms document.
 | Name | Required? | What it is | Example |
 |---|---|---|---|
 | `EXCHANGE_REGISTRATION_SCHEMA` | Optional | A JSON Schema describing the registration details this Exchange expects, written inline. Published as `account_registration.data_schema`. Agents read it and check their details against it before they send, so setting it is how you tell them what you need. Unset means no schema is published and agents send whatever they hold. A schema the Exchange cannot use **stops the boot** — see below. | `{"type":"object","required":["company_name"],"properties":{"company_name":{"type":"string","minLength":1}}}` |
-| `EXCHANGE_TERMS_URI` | Optional | The address of your terms of service document. Published as `terms_uri`. | `https://exchange.example/terms/2026-04` |
-| `EXCHANGE_TERMS_DIGEST` | Optional | The digest of the document served at `EXCHANGE_TERMS_URI`, written as the method, a colon, then lowercase hex: `sha256:` and 64 characters, `sha384:` and 96, or `sha512:` and 128. Published as `terms_digest`. Use SHA-256 unless you have a reason not to. Setting it **without** `EXCHANGE_TERMS_URI` stops the boot, and so does a value in any other shape. | `sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08` |
+| `EXCHANGE_TERMS_URI` | Optional | The address of your terms of service document. Published as `terms_uri` by every seat whose own `terms_uri` column is NULL; a seat whose column is set publishes its own. | `https://exchange.example/terms/2026-04` |
+| `EXCHANGE_TERMS_DIGEST` | Optional | The digest of the document served at `EXCHANGE_TERMS_URI`, written as the method, a colon, then lowercase hex: `sha256:` and 64 characters, `sha384:` and 96, or `sha512:` and 128. Published as `terms_digest`, and enforced at registration, by every seat whose own `terms_digest` column is NULL; a seat whose column is set publishes and enforces its own, and a seat value in the wrong shape makes that seat answer unavailable. Use SHA-256 unless you have a reason not to. Setting it **without** `EXCHANGE_TERMS_URI` stops the boot, and so does a value in any other shape. | `sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08` |
 
 Produce the digest from the file you actually serve:
 
@@ -516,7 +524,36 @@ settings all live under the `EXCHANGE_BILLING_` prefix.
 | `EXCHANGE_BILLING_TB_CLUSTER_ID` | Optional | TigerBeetle cluster id. Default `0`. A non-numeric value is a boot failure. | `0` |
 | `EXCHANGE_BILLING_HOLD_GRACE` | Optional | How long a reservation outlives the delivery URL. Default `1m`, giving a 6-minute hold against the 5-minute URL. A malformed value is a boot failure. | `1m` |
 | `EXCHANGE_BILLING_TB_OP_TIMEOUT` | Optional | Deadline for a single ledger call. Unset leaves the built-in 5s. A malformed value is a boot failure. | `5s` |
-| `EXCHANGE_BILLING_TB_ID_NAMESPACE` | **Never set it in production** | A label that salts every ledger id the Exchange derives, so several Exchanges can bill on one TigerBeetle cluster. Only the e2e build of the Exchange reads it, and requires it there; that build also logs the namespace at boot, as a warning. **A production build refuses to start when it is set**, because production ids are unsalted: they are the ids the operator funding and balance scripts compute. | *(leave unset)* |
+| `EXCHANGE_BILLING_TB_ID_NAMESPACE` | **Never set it in production** | The e2e process prefix: a label the e2e build puts in front of each seat's ledger namespace (below) in every ledger id it derives, so several Exchanges can bill on one TigerBeetle cluster. Only the e2e build of the Exchange reads it, and requires it there; that build also logs the namespace at boot, as a warning. **A production build refuses to start when it is set**, because a production id carries only the seat's ledger namespace: those are the ids the operator funding and balance scripts compute. | *(leave unset)* |
+
+#### The seat's ledger namespace (`fora.tenants.ledger_namespace`)
+
+This is a column of the seat row, not an environment variable. The Exchange puts it
+in front of the business id of every ledger account and transfer the seat derives,
+after a NUL byte (the empty namespace adds nothing), so two seats of one deployment
+never share an account or a transfer. Nobody sets it by hand. Every seat inserted
+after the column existed gets `<tenant_id>:` from a database trigger when the insert
+gives no value, whatever wrote the insert: the boot fixture, the setup command, or a
+hand-written `INSERT` that leaves the column out. That includes the current seat of a
+fresh deployment. An insert that names a value, such as `''`, keeps it. On a
+deployment upgraded to seat namespaces, a one-time step at startup sets `''` (the
+empty namespace) on the current seat, so the ids its ledger already holds stay the
+same. A NULL value can exist only on a seat row that predates the column, and means
+the seat has no namespace yet: the Exchange answers unavailable for a billing call on
+that seat, and the operator scripts skip it. Read it with `SELECT tenant_id, ledger_namespace FROM
+fora.tenants`. The derivation and the ids are in
+[`deploy/storage/tigerbeetle/RUNBOOK.md`](../../deploy/storage/tigerbeetle/RUNBOOK.md) §3.2.
+
+#### The seat of a request claim (`fora.transaction_request_claims.tenant_id`)
+
+A request claim is the record that makes a retried purchase return its first answer.
+It is keyed by the seat, the agent and the idempotency key, so the same key on two
+seats is two separate requests. A claim written before the column existed has no
+seat. A one-time step at startup, which runs right after the ledger-namespace step, sets
+the current seat on every such claim. A fresh deployment has no such claims, and the
+step records that it ran with nothing to do. Like the ledger-namespace step, it finds
+the current seat from `EXCHANGE_DOMAIN` and `EXCHANGE_DEFAULT_TENANT`, and it writes
+nothing when either setting names no seat or the two name different seats.
 
 ### The order of `EXCHANGE_BILLING_LEDGER` decides `base_currency`
 
@@ -568,8 +605,11 @@ rather than repeated here.
 The **system of record**, or **SoR**, is the Exchange's register of agent
 accounts. An agent that wants to buy paid content calls the `Register` RPC once.
 The Exchange writes a row here, gives the agent a `billing_ref` — the identifier
-its money is keyed on — and stores that same `billing_ref` on the agent's row in
-the catalog database. An agent with no `billing_ref` cannot buy anything.
+its money is keyed on — and stores that same `billing_ref` as the agent's
+registration on the seat it called (`fora.agent_registrations`, in the catalog
+database). An agent registers with each seat separately and gets a separate
+`billing_ref` and account on each. An agent with no registration on a seat
+cannot buy anything there.
 
 `FORA_SOR_ADAPTER` chooses the backend, exactly as `FORA_BILLING_ADAPTER` does
 for money. The chosen backend's own settings all live under the
@@ -705,10 +745,8 @@ carried into production:
 
 | Setting | Why it is there | Why it must not ship |
 |---|---|---|
-| `FORA_WELLKNOWN_SCHEME: "http"` | The services serve plain http on the test networks. | Public documents would be fetched unencrypted and could be tampered with in transit. |
 | `SKIP_SSRF: "true"` | Test services live on private addresses the guard blocks. | Removes the protection against the Exchange being steered into your internal network. |
 | `ALLOW_INSECURE: "true"` | Same reason. | Same consequence. |
-| `EXCHANGE_CATALOG_URI_SCHEME: "http"` | The test sites serve plain http. | Every catalog URL would be stored as plaintext `http`. |
 | `sslmode=disable` in the DSN | The database is on the same private bridge. | Correct only while the connection stays on one host. On a network you do not control exclusively TLS is required: without it every row travels in the clear, and what the login exposes depends on the cluster's authentication method ([`deploy/storage/postgres/CONFIGURATION.md`](../../deploy/storage/postgres/CONFIGURATION.md) §2.3). |
 | `FORA_BILLING_ADAPTER: "inmemory"` | The test suite needs a deny path without a real ledger. | Balances live in process memory and vanish on restart. Nothing is ever settled. |
 
@@ -740,10 +778,9 @@ EXCHANGE_BILLING_LEDGER=978
 EXCHANGE_BILLING_TB_ADDRESS=<tigerbeetle-ip>:3000
 ```
 
-Everything not listed is left at its default. In particular `SKIP_SSRF`,
-`ALLOW_INSECURE`, `FORA_WELLKNOWN_PORT` and `EXCHANGE_CATALOG_URI_SCHEME` stay
-unset, `FORA_WELLKNOWN_SCHEME` stays at its `https` default, and
-`FORA_SOR_ADAPTER` stays at its `postgres` default.
+Everything not listed is left at its default. In particular `SKIP_SSRF` and
+`ALLOW_INSECURE` stay unset, and `FORA_SOR_ADAPTER` stays at its `postgres`
+default.
 
 Note the **two** databases: `fora` and `fora_sor`. Both must already exist —
 [`DEPLOYMENT.md`](DEPLOYMENT.md) §4 creates them.

@@ -1,0 +1,133 @@
+{
+  "$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
+  // One rule set for the repository's TypeScript and JavaScript: the edge
+  // worker, the console's browser scripts, the Web Bot Auth oracle sidecar
+  // and the e2e stack's small edge runners. Biome runs once, from the root.
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "ignoreUnknown": true,
+    "include": [
+      "**/*.ts",
+      "**/*.mts",
+      "**/*.cts",
+      "**/*.js",
+      "**/*.mjs",
+      "**/*.cjs",
+      "src/edge/*.json",
+      "src/edge/edgerelease/*.json",
+      "src/console/js/*.json",
+      "src/console/js/tests/testdata/*.json",
+      "tests/e2e/wba-oracle-ts/*.json",
+      "tests/e2e/aws-edge/*.json",
+      "tests/e2e/fastly-edge/*.json"
+    ],
+    "ignore": [
+      "**/dist/**",
+      "**/.wrangler/**",
+      "**/node_modules/**",
+      "**/package-lock.json",
+      // Alpine's release build, vendored byte for byte.
+      "src/console/internal/web/static/alpine.min.js"
+    ]
+  },
+  "overrides": [
+    {
+      // console.info is allowed in the edge worker's log module and nowhere
+      // else. The worker's only telemetry channel is the console -- every
+      // runtime it targets collects stdout and nothing else -- and info is the
+      // level a successful licensed delivery belongs at: it is not a warning
+      // and not an error. Scoping the allowance to this one file keeps a stray
+      // console.info elsewhere in the worker an error, which is what the rule
+      // is for. log and debug stay banned everywhere, so a debugging line
+      // cannot reach production.
+      "include": ["src/edge/src/log.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": {
+              "level": "error",
+              "options": { "allow": ["warn", "error", "info"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "include": ["src/edge/tests/**", "src/console/js/tests/**"],
+      "linter": {
+        "rules": {
+          "nursery": {
+            "noSecrets": "off"
+          }
+        }
+      }
+    },
+    {
+      // Build scripts and the e2e stack's runners report on the console.
+      "include": [
+        "src/edge/scripts/**",
+        "tests/e2e/aws-edge/**",
+        "tests/e2e/fastly-edge/*.mjs",
+        "tests/e2e/lambda-edge/**"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": "off"
+          }
+        }
+      }
+    }
+  ],
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": true,
+      "complexity": {
+        // A warning, not an error: the gate package reads biome's JSON report
+        // and fails any warning the baseline does not record, so the planted
+        // violation under tests/gatefixtures can fire without failing biome.
+        "noExcessiveCognitiveComplexity": {
+          "level": "warn",
+          "options": { "maxAllowedComplexity": 15 }
+        },
+        "noForEach": "error",
+        "noUselessLoneBlockStatements": "error",
+        "noUselessStringConcat": "error"
+      },
+      "correctness": {
+        "noUnusedVariables": "error",
+        "noUnusedImports": "error",
+        "useExhaustiveDependencies": "error"
+      },
+      "style": {
+        "useConst": "error",
+        "useTemplate": "error",
+        "useShorthandAssign": "error"
+      },
+      "suspicious": {
+        "noExplicitAny": "error",
+        "noConsole": {
+          "level": "error",
+          "options": { "allow": ["warn", "error"] }
+        }
+      },
+      "nursery": {
+        "noSecrets": "error"
+      }
+    }
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    }
+  }
+}

@@ -19,7 +19,6 @@ host's ``test-fast`` tier.
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -27,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from ._compose import REPO_ROOT
-from .guard_harness import guard_marks, make_recipe
+from .guard_harness import guard_marks, make_prerequisites, make_recipe, run_command
 
 _E2E_DIR = Path(__file__).resolve().parents[1]
 _PYPROJECT = _E2E_DIR / "pyproject.toml"
@@ -87,11 +86,8 @@ def _reported(tmp_path: Path, modules: dict[str, str]) -> list[str]:
     harness.mkdir(parents=True)
     for name, source in modules.items():
         (harness / name).write_text(source)
-    result = subprocess.run(  # noqa: S603 -- fixed argv, this interpreter's own vulture
-        [sys.executable, "-m", "vulture", "--config", str(_PYPROJECT), str(harness)],
-        capture_output=True,
-        text=True,
-        check=False,
+    result = run_command(
+        [sys.executable, "-m", "vulture", "--config", str(_PYPROJECT), str(harness)]
     )
     assert result.returncode in (0, 3), result.stderr
     return result.stdout.splitlines()
@@ -129,8 +125,7 @@ def test_make_quality_runs_vulture_with_that_table() -> None:
     assert make_recipe(_E2E_MAKEFILE.read_text(), "deadcode") == ["uv run vulture"]
     root = _ROOT_MAKEFILE.read_text()
     assert make_recipe(root, "harness-deadcode-check") == ["@$(MAKE) -C tests/e2e deadcode"]
-    for target in ("quality", "quality-ci"):
-        line = next(line for line in root.splitlines() if line.startswith(f"{target}:"))
-        assert "harness-deadcode-check" in line.split(":", 1)[1].split(), (
-            f"`make {target}` does not run harness-deadcode-check: {line}"
+    for target in ("quality", "quality-ci", "quality-harness"):
+        assert "harness-deadcode-check" in make_prerequisites(root, target), (
+            f"`make {target}` does not run harness-deadcode-check"
         )

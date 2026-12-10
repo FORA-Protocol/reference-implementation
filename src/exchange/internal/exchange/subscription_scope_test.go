@@ -49,7 +49,10 @@ func TestSubscriptionScopeOf(t *testing.T) {
 	if s, gated, err := SubscriptionScopeOf([]string{"publisher:news:read"}); s != "" || gated || err != nil {
 		t.Errorf("non-gated term: %q %v %v", s, gated, err)
 	}
-	if s, gated, err := SubscriptionScopeOf([]string{"region:EU", "subscription:p:x"}); s != "subscription:p:x" || !gated || err != nil {
+	if s, gated, err := SubscriptionScopeOf(
+		[]string{"region:EU", "subscription:p:x"},
+	); s != "subscription:p:x" || !gated ||
+		err != nil {
 		t.Errorf("gated term: %q %v %v", s, gated, err)
 	}
 	if _, gated, err := SubscriptionScopeOf([]string{"subscription:p:x", "subscription:p:y"}); !gated || err == nil {

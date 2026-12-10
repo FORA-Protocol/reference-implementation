@@ -19,7 +19,8 @@
 // Fixed path every FORA participant serves its commercial overlay manifest at.
 // Single-sourced here (plain ESM) so the Hono worker (via types.ts) and the
 // build-step-less AWS shim share one literal — no drift between the route mount
-// and the X-Content-Rules header URL.
+// and the X-Content-Rules header URL. The literal mirrors the SDK's WellKnownPath,
+// because the shim has no SDK to import; a Node test asserts the two are equal.
 export const WELL_KNOWN_PATH = '/.well-known/fora.json';
 
 // Fixed path of the publisher's RSL licensing document.
@@ -33,8 +34,9 @@ export const PUBLISHER_DOCUMENT_PATHS = Object.freeze([WELL_KNOWN_PATH, RSL_PATH
 // Fixed path every FORA participant serves its pure Web Bot Auth directory at.
 // The directory is a `keys` array of JWKs plus an optional directory-level
 // revocation_url, served with Content-Type
-// application/http-message-signatures-directory+json. Mirrors the Go
-// forawellknown.WBAPath.
+// application/http-message-signatures-directory+json. The literal mirrors the
+// SDK's WBA_DIRECTORY_PATH, for the same reason as WELL_KNOWN_PATH; a Node test
+// asserts the two are equal.
 export const WBA_PATH = '/.well-known/http-message-signatures-directory';
 
 // Content-Type of a Web Bot Auth key directory (draft-ietf-webbotauth-httpsig-

@@ -261,7 +261,7 @@ func TestCachingAdapter_OnRegisterPassesThroughWithoutSeedingCache(t *testing.T)
 	cached := NewCachingAdapter(fake, 10*time.Second, clk)
 	ctx := context.Background()
 
-	req := OnRegisterRequest{BillingRef: "ref-reg", Subdomain: "agent.example.com", Active: true}
+	req := OnRegisterRequest{TenantID: "t_cache", BillingRef: "ref-reg", Subdomain: "agent.example.com", Active: true}
 	acct, err := cached.OnRegister(ctx, req)
 	if err != nil {
 		t.Fatalf("OnRegister error = %v, want nil", err)

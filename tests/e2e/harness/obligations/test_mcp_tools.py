@@ -30,14 +30,20 @@ import pytest
 from wire.models import GetAccountStatusRequest, RegisterRequest
 
 from ..capture_proxy import BROKER_DOMAIN, CaptureProxy, Traffic
-from ..e2e_catalog import DEMO_PHILOSOPHY_DOMAIN
 from ..exchanges import EXCHANGE_A_DOMAIN, EXCHANGE_C_DOMAIN
-from ..mcp_agents import McpAgent, McpAgentFactory, key_directory, thumbprints
-from ..mcp_client import McpSession, mcp_session
-from ..mcp_helpers import first_discovered_offer
+from ..mcp_agents import McpAgent, McpAgentFactory, assert_signed_as
+from ..mcp_client import mcp_session
+from ..mcp_helpers import (
+    execute_offer,
+    first_discovered_offer,
+    register_and_confirm,
+    status_entry,
+)
+from ..money_path import ARISTOTLE
 from ..obligation_registry import Obligation, obligation
 from ..sdk_client import stack_offer_verifier
 from ..seed import SeededFixture
+from ..seed_accounts import REGISTRATION_DATA
 from ..stack_urls import StackURLs
 
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
@@ -48,18 +54,10 @@ _HOME = EXCHANGE_A_DOMAIN
 _HOME_FIELDS = {"company_name": "Stoa Press"}
 
 #: Sold by exchange-a at a flat price in EUR.
-_PAID_AT_HOME = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/aristotle.txt"
+_PAID_AT_HOME = ARISTOTLE
 
 #: How many identical calls MCP-018 sends at once.
 _CONCURRENT = 10
-
-
-async def _home_entry(mcp: McpSession) -> dict[str, Any]:
-    """The entry exchange-a itself answers fora_status with, for the session's agent."""
-    status = (await mcp.call("fora_status", {"exchange": _HOME})).structured
-    (entry,) = status["accounts"]
-    assert entry["source"] == "exchange", f"not exchange-a's own answer: {entry}"
-    return dict(entry)
 
 
 def _eur(entry: dict[str, Any]) -> Decimal:
@@ -93,25 +91,16 @@ async def test_register_opens_the_account_the_agents_own_signature_is_charged_to
     traffic = capture_proxy.watch(agent.subdomain)
 
     async with mcp_session(identity_ready, agent.bearer) as mcp:
-        registered = (
-            await mcp.call("fora_register", {"exchange": _HOME, "fields": _HOME_FIELDS})
-        ).structured
+        _, before = await register_and_confirm(mcp, _HOME, _HOME_FIELDS)
         _assert_registered_directly(traffic, agent)
-        before = await _home_entry(mcp)
         offer = await first_discovered_offer(mcp, _PAID_AT_HOME)
         assert offer.get("exchange") == _HOME, f"the paid resource is sold elsewhere: {offer}"
-        executed = (
-            await mcp.call("fora_execute", {"offers": [offer], "embed_content": False})
-        ).structured
-        after = await _home_entry(mcp)
+        item = await execute_offer(mcp, offer)
+        after = await status_entry(mcp, _HOME)
     async with mcp_session(identity_ready, other.bearer) as mcp:
-        others = await _home_entry(mcp)
+        others = await status_entry(mcp, _HOME)
 
-    assert before["registered"] is True, f"the registration is not reported: {before}"
-    assert before["billing_ref"] == registered["billing_ref"], (registered, before)
     assert others["registered"] is False, f"a second agent sees the account: {others}"
-    (item,) = executed["items"]
-    assert not item.get("denial_reason"), f"the registered agent's purchase was denied: {item}"
     price = Decimal(item["cost"]["amount"])
     assert price > 0, f"the purchase was expected to be paid: {item}"
     assert _eur(before) - _eur(after) == price, (
@@ -135,7 +124,7 @@ async def test_register_refuses_an_exchange_given_as_a_url(
     that followed, so the record sees this agent's calls.
     """
     agent = fresh_mcp_agent_factory()
-    fields = {"company_name": "Stoa Press", "billing_email": "billing@stoa.example"}
+    fields = REGISTRATION_DATA
     traffic = capture_proxy.watch(agent.subdomain)
 
     async with mcp_session(identity_ready, agent.bearer) as mcp:
@@ -143,10 +132,9 @@ async def test_register_refuses_an_exchange_given_as_a_url(
             "fora_register", {"exchange": f"https://{EXCHANGE_C_DOMAIN}/", "fields": fields}
         )
         hints = (await mcp.call("fora_status", {})).structured
-        at_seller = (await mcp.call("fora_status", {"exchange": EXCHANGE_C_DOMAIN})).structured
+        entry = await status_entry(mcp, EXCHANGE_C_DOMAIN)
 
     assert hints["accounts"] == [], f"a refused registration left a note: {hints}"
-    (entry,) = at_seller["accounts"]
     assert entry["registered"] is False, f"the refused call opened an account: {entry}"
     traffic.await_carrying(GetAccountStatusRequest, caller="identity", target=EXCHANGE_C_DOMAIN)
     sent = traffic.carrying(RegisterRequest)
@@ -161,14 +149,7 @@ def _assert_registered_directly(traffic: Traffic, agent: McpAgent) -> None:
         "a Register naming the agent went to the Broker"
     )
     assert register.message_as(RegisterRequest).exchange == _HOME, register.message
-    assert agent.subdomain in register.header("signature-agent"), (
-        f"the Register's Signature-Agent {register.header('signature-agent')!r} does not "
-        f"name the agent's subdomain {agent.subdomain}"
-    )
-    published = thumbprints(key_directory(agent).message)
-    assert register.keyids and set(register.keyids) <= published, (
-        f"the Register is signed by {register.keyids}; the agent publishes {sorted(published)}"
-    )
+    assert_signed_as(register, agent)
 
 
 @obligation(Obligation.MCP_015)

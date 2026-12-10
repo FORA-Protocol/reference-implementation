@@ -7,6 +7,7 @@ import (
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 	"github.com/FORA-Protocol/protocol/gen/go/vocab/functiontokens"
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
+	"google.golang.org/protobuf/proto"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraoffer"
 )
@@ -136,5 +137,38 @@ func TestValidationBoundsAnOfferToOneTerm(t *testing.T) {
 				t.Fatalf("rule ids = %v (err %v), want %s", ids, err, tc.wantRule)
 			}
 		})
+	}
+}
+
+// A metered offer built through PricingFromTerm, the projection both callers
+// use, is valid under the pinned protocol whether it carries the resource's
+// estimate or none. The offer.metered.estimate_positive rule refuses a metered
+// offer that states an estimate of zero or less, so this fails if the
+// projection ever carries such a value instead of leaving the estimate unset.
+func TestValidationAcceptsTheEstimateAMeteredOfferCarries(t *testing.T) {
+	t.Parallel()
+	metered := &forav1.LicenseTerm{
+		Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
+		Pricing: &forav1.Pricing{
+			Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.25", Currency: "EUR",
+			Unit: proto.String("accesses"),
+		},
+	}
+	for _, resource := range []int32{7, 0, -1} {
+		pricing, err := foraoffer.PricingFromTerm(metered, resource)
+		if err != nil {
+			t.Fatalf("resource estimate %d: %v", resource, err)
+		}
+		unpriced := proto.Clone(metered).(*forav1.LicenseTerm)
+		unpriced.Pricing = nil
+		offer := foraoffer.Build(foraoffer.Resource{
+			Exchange:     "exchange.example",
+			CanonicalURL: "https://publisher.example/news/a",
+			Pricing:      pricing,
+			Terms:        []*forav1.LicenseTerm{unpriced},
+		})
+		if err := helpers.Validate(offer); err != nil {
+			t.Errorf("resource estimate %d: offer %v is invalid: %v", resource, offer.GetPricing(), err)
+		}
 	}
 }

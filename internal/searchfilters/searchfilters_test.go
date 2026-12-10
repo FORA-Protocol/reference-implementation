@@ -59,37 +59,85 @@ func TestLoad_BlankIsNoSchema(t *testing.T) {
 func TestLoad_RefusesEachRule(t *testing.T) {
 	lang := `"news.language":{"type":"string"}`
 	cases := map[string]struct{ doc, want string }{
-		"not JSON":                        {`{"type":`, "malformed"},
-		"an array":                        {`[{"type":"object"}]`, "malformed"},
-		"type string":                     {`{"type":"string","additionalProperties":false,"properties":{` + lang + `}}`, `type must be "object"`},
-		"no properties":                   {`{"type":"object","additionalProperties":false}`, "properties must declare"},
-		"empty properties":                {`{"type":"object","additionalProperties":false,"properties":{}}`, "properties must declare"},
-		"additionalProperties absent":     {`{"type":"object","properties":{` + lang + `}}`, "additionalProperties must be false"},
-		"additionalProperties true":       {`{"type":"object","additionalProperties":true,"properties":{` + lang + `}}`, "additionalProperties must be false"},
-		"additionalProperties a schema":   {`{"type":"object","additionalProperties":{},"properties":{` + lang + `}}`, "additionalProperties must be false"},
-		"patternProperties":               {newsSchema(`,"patternProperties":{"^x":{}}`, ""), "patternProperties at the top level"},
-		"required at the top":             {newsSchema(`,"required":["news.language"]`, ""), "required at the top level"},
-		"oneOf at the top":                {newsSchema(`,"oneOf":[{},{}]`, ""), "oneOf at the top level"},
-		"dialect with a trailing #":       {newsSchema(`,"$schema":"https://json-schema.org/draft/2020-12/schema#"`, ""), "$schema must be absent or exactly"},
-		"another dialect":                 {newsSchema(`,"$schema":"http://json-schema.org/draft-07/schema#"`, ""), "wrong_dialect"},
-		"a remote $ref":                   {newsSchema("", `,"news.topic":{"$ref":"https://schemas.example/topic.json"}`), "remote_ref"},
-		"a local $ref":                    {newsSchema("", `,"news.topic":{"$ref":"#/properties/news.language"}`), "uses $ref"},
-		"$defs":                           {newsSchema(`,"$defs":{"lang":{"type":"string"}}`, ""), "uses $defs"},
-		"an absolute $id":                 {newsSchema(`,"$id":"https://broker.example/filters.json"`, ""), "uses $id"},
-		"a relative $id":                  {newsSchema(`,"$id":"filters.json"`, ""), "uses $id"},
-		"$anchor in a key":                {newsSchema("", `,"news.topic":{"$anchor":"topic","type":"string"}`), "uses $anchor"},
-		"$dynamicAnchor":                  {newsSchema(`,"$dynamicAnchor":"root"`, ""), "uses $dynamicAnchor"},
-		"a default on a key":              {newsSchema("", `,"news.topic":{"type":"string","default":"world"}`), "uses default"},
-		"a default under items":           {newsSchema("", `,"news.tags":{"type":"array","items":{"type":"string","default":"x"}}`), "uses default"},
-		"a default breaking its own rule": {newsSchema("", `,"news.zone":{"type":"string","pattern":"^[a-z]{2}$","default":"none"}`), "uses default"},
-		"$dynamicRef under items":         {newsSchema("", `,"news.tags":{"type":"array","items":{"$dynamicRef":"#/properties/news.language"}}`), "uses $dynamicRef"},
-		"an unsafe pattern":               {newsSchema("", `,"news.topic":{"type":"string","pattern":"(?=x)"}`), "unsafe_pattern"},
-		"one byte over the size cap":      {oversizedSchema(), "too_large"},
-		"a key with an empty part":        {newsSchema("", `,"news..topic":{"type":"string"}`), `key "news..topic"`},
-		"a key with a space":              {newsSchema("", `,"news.top ic":{"type":"string"}`), `key "news.top ic"`},
-		"a key that is another's prefix":  {newsSchema("", `,"news":{"type":"string"}`), `"news" is also a key`},
-		"a key with a slash":              {newsSchema("", `,"news/topic":{"type":"string"}`), `key "news/topic"`},
-		"minProperties at the top":        {newsSchema(`,"minProperties":1`, ""), "minProperties at the top level"},
+		"not JSON": {`{"type":`, "malformed"},
+		"an array": {`[{"type":"object"}]`, "malformed"},
+		"type string": {
+			`{"type":"string","additionalProperties":false,"properties":{` + lang + `}}`,
+			`type must be "object"`,
+		},
+		"no properties": {`{"type":"object","additionalProperties":false}`, "properties must declare"},
+		"empty properties": {
+			`{"type":"object","additionalProperties":false,"properties":{}}`,
+			"properties must declare",
+		},
+		"additionalProperties absent": {
+			`{"type":"object","properties":{` + lang + `}}`,
+			"additionalProperties must be false",
+		},
+		"additionalProperties true": {
+			`{"type":"object","additionalProperties":true,"properties":{` + lang + `}}`,
+			"additionalProperties must be false",
+		},
+		"additionalProperties a schema": {
+			`{"type":"object","additionalProperties":{},"properties":{` + lang + `}}`,
+			"additionalProperties must be false",
+		},
+		"patternProperties": {
+			newsSchema(`,"patternProperties":{"^x":{}}`, ""),
+			"patternProperties at the top level",
+		},
+		"required at the top": {newsSchema(`,"required":["news.language"]`, ""), "required at the top level"},
+		"oneOf at the top":    {newsSchema(`,"oneOf":[{},{}]`, ""), "oneOf at the top level"},
+		"dialect with a trailing #": {
+			newsSchema(`,"$schema":"https://json-schema.org/draft/2020-12/schema#"`, ""),
+			"$schema must be absent or exactly",
+		},
+		"another dialect": {
+			newsSchema(`,"$schema":"http://json-schema.org/draft-07/schema#"`, ""),
+			"wrong_dialect",
+		},
+		"a remote $ref": {
+			newsSchema("", `,"news.topic":{"$ref":"https://schemas.example/topic.json"}`),
+			"remote_ref",
+		},
+		"a local $ref": {
+			newsSchema("", `,"news.topic":{"$ref":"#/properties/news.language"}`),
+			"uses $ref",
+		},
+		"$defs":           {newsSchema(`,"$defs":{"lang":{"type":"string"}}`, ""), "uses $defs"},
+		"an absolute $id": {newsSchema(`,"$id":"https://broker.example/filters.json"`, ""), "uses $id"},
+		"a relative $id":  {newsSchema(`,"$id":"filters.json"`, ""), "uses $id"},
+		"$anchor in a key": {
+			newsSchema("", `,"news.topic":{"$anchor":"topic","type":"string"}`),
+			"uses $anchor",
+		},
+		"$dynamicAnchor": {newsSchema(`,"$dynamicAnchor":"root"`, ""), "uses $dynamicAnchor"},
+		"a default on a key": {
+			newsSchema("", `,"news.topic":{"type":"string","default":"world"}`),
+			"uses default",
+		},
+		"a default under items": {
+			newsSchema("", `,"news.tags":{"type":"array","items":{"type":"string","default":"x"}}`),
+			"uses default",
+		},
+		"a default breaking its own rule": {
+			newsSchema("", `,"news.zone":{"type":"string","pattern":"^[a-z]{2}$","default":"none"}`),
+			"uses default",
+		},
+		"$dynamicRef under items": {
+			newsSchema("", `,"news.tags":{"type":"array","items":{"$dynamicRef":"#/properties/news.language"}}`),
+			"uses $dynamicRef",
+		},
+		"an unsafe pattern": {
+			newsSchema("", `,"news.topic":{"type":"string","pattern":"(?=x)"}`),
+			"unsafe_pattern",
+		},
+		"one byte over the size cap":     {oversizedSchema(), "too_large"},
+		"a key with an empty part":       {newsSchema("", `,"news..topic":{"type":"string"}`), `key "news..topic"`},
+		"a key with a space":             {newsSchema("", `,"news.top ic":{"type":"string"}`), `key "news.top ic"`},
+		"a key that is another's prefix": {newsSchema("", `,"news":{"type":"string"}`), `"news" is also a key`},
+		"a key with a slash":             {newsSchema("", `,"news/topic":{"type":"string"}`), `key "news/topic"`},
+		"minProperties at the top":       {newsSchema(`,"minProperties":1`, ""), "minProperties at the top level"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

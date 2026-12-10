@@ -60,7 +60,10 @@ func (h *ExchangeHandler) ExecuteTransaction(
 ) (*connect.Response[forav1.TransactionResponse], error) {
 	out, err := h.svc.ExecuteTransaction(ctx, req.Msg)
 	if err != nil {
-		return nil, executeTxError(err, h.svc.ExchangeDomain())
+		// The denial names the seat the request was served as. Every request
+		// here has one: the Host middleware refused it otherwise.
+		domain, _ := SelectedTenantDomain(ctx)
+		return nil, executeTxError(err, domain)
 	}
 	return connect.NewResponse(out), nil
 }

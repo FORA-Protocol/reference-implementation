@@ -56,6 +56,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/termspreset"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/httptesttls"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	exchangedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
@@ -148,10 +149,13 @@ type Exchange struct {
 	Manifests *Manifests
 
 	opts   Options
+	pool   *pgxpool.Pool
 	salt   string
 	market *market
 	// audit reads the seat's audit log back, for AuditActions.
 	audit repo.AuditRepo
+	// calls records every request, for Calls.
+	calls callLog
 }
 
 // Start seeds the seat into pool, unless Options.WithoutSeat says not to, and
@@ -162,7 +166,7 @@ func Start(t testing.TB, pool *pgxpool.Pool, o Options) *Exchange {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	e := &Exchange{opts: o}
+	e := &Exchange{opts: o, pool: pool}
 	e.withDefaults(t)
 	if !o.WithoutSeat {
 		e.SeatID = repotest.SeedSeat(t, ctx, pool, repotest.Seat{Domain: o.ExchangeDomain})
@@ -171,7 +175,7 @@ func Start(t testing.TB, pool *pgxpool.Pool, o Options) *Exchange {
 		}
 	}
 
-	consoleOrigin, err := transport.ConsoleDirectoryOrigin(o.DirectoryURL)
+	consoleOrigin, err := runhttp.HTTPSOriginOfSetting("exchangetest Options.DirectoryURL", o.DirectoryURL)
 	if err != nil {
 		t.Fatalf("exchangetest: %v", err)
 	}
@@ -182,8 +186,7 @@ func Start(t testing.TB, pool *pgxpool.Pool, o Options) *Exchange {
 	queries := sqlc.New(pool)
 	e.audit = repo.NewAuditRepo(queries)
 	// One gate for both services, as the composition root builds it.
-	gate := service.NewPublisherGate(
-		repo.NewPublisherGrantReadRepo(queries), repo.NewTenantReadRepo(queries), o.ExchangeDomain)
+	gate := service.NewPublisherGate(repo.NewPublisherGrantReadRepo(queries))
 	mux := http.NewServeMux()
 	transport.NewConsoleHandler(registrationService(pool, gate, e.Manifests, e.opts)).RegisterRoutes(mux)
 	transport.NewConsoleReadHandler(service.NewPublisherReadService(queries, service.PublisherReadWiring{
@@ -194,13 +197,14 @@ func Start(t testing.TB, pool *pgxpool.Pool, o Options) *Exchange {
 			Currencies: e.opts.LedgerCurrencies, SettlementBatch: e.opts.SettlementBatch,
 		},
 	})).RegisterRoutes(mux)
+	transport.NewConsoleTenantHandler(service.NewConsoleTenantLookup(repo.NewTenantConsoleLookupRepo(queries))).
+		RegisterRoutes(mux)
 	if o.Ledger != nil {
 		e.market = openMarket(t, ctx, mux, pool, e)
 	}
 	guarded := transport.ConsoleSignatureMiddleware(resolver, replay.NewMemoryStore(nil), mux)
-	e.Server = httptest.NewServer(transport.WrapPublicSurface(
-		testutil.DiscardLogger(), guarded, runhttp.PublicSurfaceOptions{}))
-	t.Cleanup(e.Server.Close)
+	e.Server = ServePublic(t, testutil.DiscardLogger(), pool, e.calls.wrap(guarded),
+		runhttp.PublicSurfaceOptions{}, o.ExchangeDomain)
 	e.URL = e.Server.URL
 	if e.market != nil {
 		e.market.serve(e.Server)
@@ -215,7 +219,7 @@ func (e *Exchange) withDefaults(t testing.TB) {
 	t.Helper()
 	o := &e.opts
 	if o.DirectoryClient == nil {
-		o.DirectoryClient = testutil.HTTPTestTLSClient(5 * time.Second)
+		o.DirectoryClient = httptesttls.Client(5 * time.Second)
 	}
 	if o.TermsDefaults.Currency == "" {
 		o.TermsDefaults.Currency = "EUR"
@@ -259,7 +263,6 @@ func registrationService(
 		TxRunner:       sharedb.PoolRunner{Pool: pool},
 		Manifests:      manifests,
 		Config: service.RegistrationConfig{
-			ExchangeDomain:  o.ExchangeDomain,
 			ContributorHost: o.ContributorHost,
 			TermsDefaults:   o.TermsDefaults,
 		},

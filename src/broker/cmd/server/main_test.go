@@ -66,22 +66,42 @@ func TestAgentSig1Resolver_OwnKeysNeverResolveInboundSignatures(t *testing.T) {
 	}
 }
 
-// minimalBrokerMux builds the non-resolve mux shape the route-level tests
-// share — a fresh identity signer, an empty own-key registry, the explicit
-// never-resolves inbound resolver buildBrokerMux requires (these tests never
-// present a signature), and an empty resolveDeps — wrapped in the same
-// public-surface stack run() applies (request-id outermost + URL
-// normalization), so every route is exercised the way production serves it.
-func minimalBrokerMux(t *testing.T) http.Handler {
+// minimalBrokerOrigin is the origin the minimalBrokerMux Broker serves its key
+// directory from, and so the origin its revocation_url names.
+const minimalBrokerOrigin = "https://broker.example"
+
+// minimalBrokerDeps is the non-resolve mux input the route-level tests share: a
+// fresh identity signer, an empty own-key registry, the explicit never-resolves
+// inbound resolver buildBrokerMux requires (these tests never present a
+// signature), an empty resolveDeps, minimalBrokerOrigin, from which
+// buildBrokerMux derives the revocation_url it advertises, and no revocation
+// file. A test that pins one required input clears just that one, and a test
+// that serves the mux elsewhere replaces the origin.
+func minimalBrokerDeps(t *testing.T) brokerMuxDeps {
 	t.Helper()
-	mux, _, err := buildBrokerMux(brokerMuxDeps{
+	return brokerMuxDeps{
 		resolveDeps:   resolve.Deps{},
 		audience:      audiencetest.MustInterceptor(t, "broker.example"),
 		signer:        mustCoSigner(t),
 		brokerID:      "broker-1",
 		ownKeys:       transporttest.MustRegistry(t),
 		agentResolver: transporttest.NeverResolves(),
-	})
+		origin:        minimalBrokerOrigin,
+	}
+}
+
+// minimalBrokerMux builds the minimalBrokerDeps mux, wrapped in the same
+// public-surface stack run() applies (request-id outermost + URL normalization),
+// so every route is exercised the way production serves it.
+func minimalBrokerMux(t *testing.T) http.Handler {
+	t.Helper()
+	return wrappedBrokerMux(t, minimalBrokerDeps(t))
+}
+
+// wrappedBrokerMux builds d's mux inside the public-surface stack run() applies.
+func wrappedBrokerMux(t *testing.T, d brokerMuxDeps) http.Handler {
+	t.Helper()
+	mux, _, err := buildBrokerMux(d)
 	if err != nil {
 		t.Fatalf("buildBrokerMux: %v", err)
 	}
@@ -172,18 +192,35 @@ func TestBuildBrokerMux_NilAgentResolverIsRefused(t *testing.T) {
 // silently absent. Everything else the mux needs is supplied, so the refusal can
 // only be the missing interceptor.
 func TestBuildBrokerMux_NilAudienceIsRefused(t *testing.T) {
-	_, _, err := buildBrokerMux(brokerMuxDeps{
-		resolveDeps:   resolve.Deps{},
-		signer:        mustCoSigner(t),
-		brokerID:      "broker-1",
-		ownKeys:       transporttest.MustRegistry(t),
-		agentResolver: transporttest.NeverResolves(),
-	})
+	d := minimalBrokerDeps(t)
+	d.audience = nil
+	_, _, err := buildBrokerMux(d)
 	if err == nil {
 		t.Fatal("buildBrokerMux with a nil recipient interceptor returned nil error; want a refusal")
 	}
 	if !strings.Contains(err.Error(), "the recipient interceptor is required") {
 		t.Fatalf("error %q is not the missing-interceptor refusal", err)
+	}
+}
+
+// TestBuildBrokerMux_OriginWithNoURLIsRefused pins the last required input: the
+// mux derives the revocation_url its key directory advertises from the origin,
+// and an origin no https URL can be built from would leave a directory that
+// names no list, and the Broker's keys with no way to be revoked. So
+// construction refuses an empty origin and an http one. Everything else the mux
+// needs is supplied, so the refusal can only be the origin's.
+func TestBuildBrokerMux_OriginWithNoURLIsRefused(t *testing.T) {
+	for name, origin := range map[string]string{
+		"empty origin": "",
+		"http origin":  "http://broker.example",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := minimalBrokerDeps(t)
+			d.origin = origin
+			if _, _, err := buildBrokerMux(d); !errors.Is(err, forawellknown.ErrInvalidHost) {
+				t.Fatalf("buildBrokerMux with origin %q: err = %v, want forawellknown.ErrInvalidHost", origin, err)
+			}
+		})
 	}
 }
 
@@ -231,4 +268,16 @@ func mustCoSigner(t *testing.T) *signing.CoSigner {
 		t.Fatalf("cosigner: %v", err)
 	}
 	return signer
+}
+
+// An unset BROKER_SEAT_REGISTRY_FILE means no hosted tenants: the refresher
+// gets no tenant file, and boot says so in exactly one line.
+func TestNewTenantRegistryFile_UnsetLogsOnceAndSeedsNothing(t *testing.T) {
+	t.Setenv(tenantRegistryFileEnv, "")
+	logs, logger := testutil.NewLogCapture()
+
+	if f := newTenantRegistryFile(context.Background(), &countingExchangeRepo{}, logger); f != nil {
+		t.Fatal("an unset variable produced a tenant registry file")
+	}
+	logs.AssertLoggedOnce(t, "broker.registry.no_tenant_file", "INFO")
 }

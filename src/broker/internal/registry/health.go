@@ -21,13 +21,10 @@ import (
 // SDK-guarded client, which refuses a private or metadata address at dial time
 // and refuses a plaintext leg unless the deployment allows one. The health
 // check therefore passes the same SSRF and scheme guard as the manifest fetch,
-// because it goes through the same client.
-//
-// Scheme is the scheme the exchange's /.well-known/fora.json is fetched over:
-// https in production, http on a stack with no TLS. Empty means https.
+// because it goes through the same client. The manifest is always fetched over
+// https.
 type ProbeTransport struct {
-	HTTP   *http.Client
-	Scheme string
+	HTTP *http.Client
 }
 
 // errUnusableHealthEndpoint marks a health_endpoint value no pass may dial.
@@ -49,13 +46,13 @@ var errUnusableHealthEndpoint = errors.New("registry: manifest names an unusable
 // none, and serves no /healthz, is still a conformant exchange the broker must
 // be able to route to.
 func (r *Refresher) health(ctx context.Context, domain string) repo.ProbeState {
-	manifestURL, err := forawellknown.ManifestURL(domain, r.scheme, "")
+	manifestURL, err := forawellknown.ManifestURL(domain)
 	if err != nil {
 		r.logger.WarnContext(ctx, "broker.registry.manifest.refused", "domain", domain, "err", err)
 		return repo.ProbeRefused
 	}
 	m, err := forawellknown.Fetch(ctx, domain, forawellknown.FetchOptions{
-		Client: r.http, Scheme: r.scheme, Timeout: r.timeout, ExpectRole: forawellknown.RoleExchange,
+		Client: r.http, Timeout: r.timeout, ExpectRole: forawellknown.RoleExchange,
 	})
 	if err != nil {
 		return r.manifestFailure(ctx, domain, err)
@@ -103,8 +100,9 @@ func (r *Refresher) manifestFailure(ctx context.Context, domain string, err erro
 // exchange.example means https://exchange.example/healthz, and an absolute
 // value is taken as it is.
 //
-// The result must be an http or https URL with a host and no userinfo. Any
-// other scheme is not a health check this broker can make. Userinfo is refused
+// The result must be an https URL with a host and no userinfo. Any other
+// scheme, plaintext http included, is not a health check this broker makes:
+// every request a pass sends goes over https. Userinfo is refused
 // for the reason the endpoint rule refuses it: net/http would turn it into an
 // Authorization header the broker never chose to send.
 func resolveHealthEndpoint(manifestURL, advertised string) (string, error) {
@@ -117,8 +115,8 @@ func resolveHealthEndpoint(manifestURL, advertised string) (string, error) {
 		return "", fmt.Errorf("%w: %q: %w", errUnusableHealthEndpoint, advertised, err)
 	}
 	u := base.ResolveReference(ref)
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("%w: %q: scheme %q is not http or https", errUnusableHealthEndpoint, advertised, u.Scheme)
+	if u.Scheme != "https" {
+		return "", fmt.Errorf("%w: %q: scheme %q is not https", errUnusableHealthEndpoint, advertised, u.Scheme)
 	}
 	if u.User != nil {
 		return "", fmt.Errorf("%w: %q carries userinfo", errUnusableHealthEndpoint, advertised)

@@ -35,5 +35,5 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /out/capture-proxy /capture-proxy
 USER nonroot:nonroot
-EXPOSE 80 443 8081 8082 8085 9090
+EXPOSE 80 8081 8082 8085 9090
 ENTRYPOINT ["/capture-proxy"]

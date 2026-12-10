@@ -6,12 +6,16 @@ import (
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 )
 
 const (
@@ -26,9 +30,10 @@ const (
 )
 
 // forwardingHeaders are the headers httputil.ReverseProxy strips from the
-// outbound request before Rewrite runs. No FORA party sends them, but a caller
-// that did would expect the service to receive them as sent, so rewrite puts
-// back what the caller sent.
+// outbound request before Rewrite runs. The TLS front sets the X-Forwarded ones,
+// and a party behind it reads them as it would behind a deployment's front: the
+// services that trust X-Forwarded-Proto verify a signature against the https URL
+// the client used. So rewrite puts back every one as the front sent it.
 var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
 
 // errLoop refuses a dial to this container itself: a Host naming the proxy
@@ -36,33 +41,31 @@ var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Ho
 var errLoop = errors.New("capture-proxy: the request names this proxy itself")
 
 // forwarder records each request that reaches one listening port and forwards it
-// to the party its Host names. It forwards on the port it listens on, except on
-// 443, which no party listens on: there the port comes from routes.
+// to the party its Host names, on the same port: the TLS front sends each party's
+// requests to the listener for the port that party serves on.
 type forwarder struct {
-	port func(host string) string
+	port string
 	shared
 	proxy *httputil.ReverseProxy
 }
 
-// shared is what every listener's forwarder uses: where requests go, the record
-// they are written to, the caller-name cache and the transport to the parties.
+// shared is what every listener's forwarder uses: where requests go, the one
+// caller it takes requests from, the record they are written to, the faults
+// armed on the control listener, the caller-name cache and the transport to
+// the parties.
 type shared struct {
+	logger  *slog.Logger
 	routes  routes
+	front   string
 	book    *store
+	faults  *faults
 	callers *callerNames
 	parties http.RoundTripper
 }
 
-// httpsPort is the port an https URL without one names.
-const httpsPort = "443"
-
 // newForwarder builds the forwarder for one listening port.
 func newForwarder(port string, deps shared) *forwarder {
-	portFor := func(string) string { return port }
-	if port == httpsPort {
-		portFor = deps.routes.tlsPort
-	}
-	f := &forwarder{port: portFor, shared: deps}
+	f := &forwarder{port: port, shared: deps}
 	f.proxy = &httputil.ReverseProxy{
 		Rewrite:   f.rewrite,
 		Transport: deps.parties,
@@ -75,26 +78,69 @@ func newForwarder(port string, deps shared) *forwarder {
 }
 
 // ServeHTTP records the request with its body bytes, then forwards it unchanged.
+// A request that did not come from the TLS front is refused unrecorded: its
+// forwarding headers name a scheme and a caller nobody vouched for. The refusal
+// is logged with the caller and the configured front. A request an armed
+// fault drops is recorded as dropped, logged, and not forwarded: the front's
+// connection is closed without an answer, as for a party that cannot be reached.
+// A request an armed fault holds is recorded as held and kept for the fault's
+// time. If the front gives up first, its connection is closed without an answer
+// and the request is never forwarded; otherwise the request is forwarded once
+// the time is up. Either end is logged.
 func (f *forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if caller := peerAddress(r.RemoteAddr); caller != f.front {
+		f.logger.Warn("capture-proxy.refused", "caller", caller, "front", f.front, "host", r.Host)
+		closeWithoutAnswer(w)
+		return
+	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		closeWithoutAnswer(w)
 		return
 	}
-	f.book.add(f.record(r.Context(), r, body))
+	rec := f.record(r.Context(), r, body)
+	treated := f.faults.treat(&rec)
+	rec.Dropped, rec.Held = treated.drop, treated.hold > 0
+	f.book.add(rec)
+	if rec.Dropped {
+		f.logger.Info("capture-proxy.dropped", "host", r.Host, "message_type", rec.MessageType)
+		closeWithoutAnswer(w)
+		return
+	}
+	if rec.Held {
+		forwarded := waitOut(r.Context(), treated.hold)
+		f.logger.Info("capture-proxy.held", "host", r.Host, "message_type", rec.MessageType,
+			"seconds", treated.hold.Seconds(), "forwarded", forwarded)
+		if !forwarded {
+			closeWithoutAnswer(w)
+			return
+		}
+	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	r.TransferEncoding = nil
 	f.proxy.ServeHTTP(w, r)
 }
 
+// waitOut waits for d and reports true, or reports false as soon as ctx ends
+// first, which is the caller giving up on the request.
+func waitOut(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // rewrite addresses the outbound request to the party its Host names, over plain
-// http whichever leg it arrived on. The path, the query, the Host and every
-// end-to-end header stay as the caller sent them.
+// http. The path, the query, the Host and every end-to-end header stay as they
+// arrived, the front's forwarding headers included.
 func (f *forwarder) rewrite(pr *httputil.ProxyRequest) {
-	host := hostOnly(pr.In.Host)
 	pr.Out.URL.Scheme = "http"
-	pr.Out.URL.Host = net.JoinHostPort(f.routes.upstreamHost(host), f.port(host))
+	pr.Out.URL.Host = net.JoinHostPort(f.routes.upstreamHost(hostOnly(pr.In.Host)), f.port)
 	pr.Out.Host = pr.In.Host
 	for _, name := range forwardingHeaders {
 		if values, ok := pr.In.Header[name]; ok {
@@ -103,13 +149,13 @@ func (f *forwarder) rewrite(pr *httputil.ProxyRequest) {
 	}
 }
 
-// record describes the request as it arrived.
+// record describes the request as the client sent it to the front.
 func (f *forwarder) record(ctx context.Context, r *http.Request, body []byte) Record {
-	address := hostOnly(r.RemoteAddr)
+	address := forwarded(r.Header, "X-Forwarded-For")
 	messageType, message, problem := decode(r.URL.Path, r.Header.Get("Content-Type"),
 		r.Header.Get("Content-Encoding"), body)
 	return Record{
-		Scheme:        schemeOf(r),
+		Scheme:        runhttp.ForwardedProto(r.Header.Get("X-Forwarded-Proto")),
 		Target:        r.Host,
 		CallerAddress: address,
 		CallerNames:   f.callers.lookup(ctx, address),
@@ -123,12 +169,24 @@ func (f *forwarder) record(ctx context.Context, r *http.Request, body []byte) Re
 	}
 }
 
-// schemeOf is the leg a request arrived on.
-func schemeOf(r *http.Request) string {
-	if r.TLS != nil {
-		return "https"
+// forwarded is the client's address as the front reports it in the forwarding
+// header name (X-Forwarded-For): the last entry of the last line, the one the
+// front itself added. The scheme is read as the platform reads it instead
+// (runhttp.ForwardedProto), whose contract has the front replace that header.
+func forwarded(h http.Header, name string) string {
+	values := h.Values(name)
+	if len(values) == 0 {
+		return ""
 	}
-	return "http"
+	entries := strings.Split(values[len(values)-1], ",")
+	return strings.TrimSpace(entries[len(entries)-1])
+}
+
+// peerAddress is the address a connection came from, read as every trusted-peer
+// check in the stack reads it: the host of host:port, without the IPv4-mapped
+// IPv6 prefix. testdata/trusted-peer-vectors.json states the rule.
+func peerAddress(remoteAddr string) string {
+	return strings.TrimPrefix(hostOnly(remoteAddr), "::ffff:")
 }
 
 // hostOnly is the host of a host[:port] value.

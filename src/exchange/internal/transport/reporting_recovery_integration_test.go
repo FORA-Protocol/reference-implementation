@@ -55,6 +55,32 @@ func TestReportUsage_LateReport_UnblocksExecute(t *testing.T) {
 	executeOne(t, h, "tx-after", 1)
 }
 
+// TestReportUsage_NoEstimateOverdue_HonestReportUnblocksExecute is the same
+// recovery for a purchase whose metered offer states no estimate, so its
+// obligation records none. The agent reports what it really consumed — a
+// quantity with nothing to compare it against — and that honest report is
+// what clears the overdue gate.
+//
+// A report against an obligation with no estimate used to be refused for any
+// quantity but 0, so an agent here could only get back to transacting by
+// reporting 0, whatever it had consumed.
+func TestReportUsage_NoEstimateOverdue_HonestReportUnblocksExecute(t *testing.T) {
+	h, _, _, det := newReportingHarness(t)
+
+	first := executeOne(t, h, "tx-no-estimate", 0)
+	det.Advance(pastReportingWindow)
+
+	blocked, err := executeOfferRawWithID(t, h, pushDiscoverOffer(t, h, 0), "tx-blocked")
+	assertItemDenied(t, blocked, err, forav1.DenialReason_DENIAL_REASON_REPORTING_OVERDUE)
+
+	if got := reportFor(t, h, "r-honest", first, 6362); got == "" {
+		t.Error("accepted report returned no report_id")
+	}
+	assertReportRecorded(t, h, first.GetTransactionId(), "6362")
+
+	executeOne(t, h, "tx-after", 0)
+}
+
 // TestReportUsage_RejectedRetrySameKey_Revalidates proves a rejected report does
 // not consume its idempotency key.
 //
@@ -96,9 +122,10 @@ func TestReportUsage_RejectedRetrySameKey_Revalidates(t *testing.T) {
 // probe: an ACCEPTED key still short-circuits, and still without re-validating.
 //
 // The replayed report carries a different consumed quantity. If the probe had
-// been narrowed into uselessness, that payload would be validated and recorded
-// anew; instead the original report_id comes back unchanged. This is the
-// test that fails if the issued_report_id predicate is over-applied.
+// been narrowed into uselessness, that payload would go to validation against
+// an obligation that is already reported and be refused as "already reported";
+// instead the original report_id comes back unchanged. This is the test that
+// fails if the issued_report_id predicate is over-applied.
 func TestReportUsage_AcceptedReplay_SkipsValidation(t *testing.T) {
 	h, _, _, _ := newReportingHarness(t)
 
@@ -147,13 +174,13 @@ func TestReportUsage_RejectedAfterAccepted_LeavesTheAcceptedRowIntact(t *testing
 	const acceptedKey = "r-accepted-first"
 	reportID := reportFor(t, h, acceptedKey, item, 100)
 
-	// A second report under a DIFFERENT key, with a different quantity. It is
-	// refused for being against an obligation that is already reported: the
-	// state is checked when the rejection is written, so the accepted row is
-	// never touched.
+	// A second report under a DIFFERENT key, with a wrong billing_id. It fails
+	// validation, so it reaches the rejection statement, and is refused for being
+	// against an obligation that is already reported: the state is checked when
+	// the rejection is written, so the accepted row is never touched.
 	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport(
-		"r-second-key", item.GetTransactionId(), item.GetBillingId(),
-		&forav1.Usage{ConsumedQuantity: 9_999},
+		"r-second-key", item.GetTransactionId(), "wrong-billing-id",
+		&forav1.Usage{ConsumedQuantity: 100},
 	)))
 	assertConnectError(t, err, connect.CodeFailedPrecondition, "already reported")
 

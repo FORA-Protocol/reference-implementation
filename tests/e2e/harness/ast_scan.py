@@ -21,24 +21,69 @@ drive a shipped script against a synthetic tree -- scratch git repositories,
 gate runners, planted keys -- and a guard that only reads source needs none of
 it.
 
-It imports nothing beyond the standard library and reads no file outside
-``tests/e2e/``, so importing it can never be what makes collection fail where
-``scripts/`` is absent.
+The walk itself, :func:`walk`, also serves the guards that read other trees (the
+key-file guard reads ``scripts/``, ``deploy/`` and the rest, the no-test-switches
+guard every file under ``tests/e2e/``): every guard here skips the same
+directories that hold no source, so no two disagree about what is source.
+
+It imports nothing beyond the standard library and reads no file when imported,
+so importing it can never be what makes collection fail where ``scripts/`` is
+absent. :func:`source_files` and :func:`scan_tree` read only ``tests/e2e/``, and
+:func:`walk` only the roots its caller names.
 """
 
 from __future__ import annotations
 
 import ast
+import os
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
 E2E_ROOT = Path(__file__).resolve().parent.parent  # tests/e2e/
 
-# Vendored trees: installed dependencies, not source this repository owns. A
-# guard that walks into them reports on code no one here can edit, and pays for
-# thousands of files to do it. Matched against path PARTS, so a directory of
-# either name at any depth is skipped.
-VENDORED_DIRS = frozenset({".venv", "node_modules"})
+# Directories that hold no source this repository owns: installed dependencies
+# (.venv, node_modules), caches (__pycache__, .terraform), version control (.git)
+# and build output (dist, bin, and any *.egg-info). A guard that walks into them
+# reports on files no one here edits, and pays for thousands of them. Matched by
+# name, so a directory of one of these names at any depth is skipped.
+NOT_SOURCE_DIRS = frozenset(
+    {".venv", "node_modules", "__pycache__", ".terraform", ".git", "dist", "bin"}
+)
+
+
+def _holds_source(name: str) -> bool:
+    return name not in NOT_SOURCE_DIRS and not name.endswith(".egg-info")
+
+
+def walk(
+    roots: Iterable[Path],
+    *,
+    skip_dirs: Iterable[str] = (),
+    skip: Iterable[Path] = (),
+    keep: Callable[[Path], bool] = lambda _path: True,
+) -> list[Path]:
+    """Every file under ``roots`` that ``keep`` accepts, sorted.
+
+    The walk never enters a directory that holds no source (``NOT_SOURCE_DIRS``),
+    one named in ``skip_dirs`` below a root, or one of the paths in ``skip``, and
+    leaves out the files in ``skip``, so its cost is the size of the sources, not
+    of what is installed beside them. A root that is a file is taken itself.
+    """
+    skipped = {path.resolve() for path in skip}
+    named = frozenset(skip_dirs)
+    found: list[Path] = []
+    for root in roots:
+        candidates = [root] if root.is_file() else []
+        for top, dirs, names in os.walk(root):
+            dirs[:] = [
+                d
+                for d in dirs
+                if _holds_source(d) and d not in named and Path(top, d).resolve() not in skipped
+            ]
+            candidates += [Path(top, name) for name in names]
+        found += [path for path in candidates if path.resolve() not in skipped and keep(path)]
+    return sorted(found)
+
 
 # A matcher reads one parsed file and returns (line, reason) for each offence.
 # The reason may be empty when the guard's own failure message already says what
@@ -67,12 +112,11 @@ def source_files(*, exclude: Path | None = None) -> list[Path]:
     meta-cases spell the very shape it forbids, so scanning its own source would
     report its fixtures as offences.
     """
-    skip = exclude.resolve() if exclude is not None else None
-    return [
-        path
-        for path in sorted(E2E_ROOT.rglob("*.py"))
-        if not (VENDORED_DIRS & set(path.parts)) and path.resolve() != skip
-    ]
+    return walk(
+        [E2E_ROOT],
+        skip=[exclude] if exclude is not None else [],
+        keep=lambda path: path.suffix == ".py",
+    )
 
 
 def scan_tree(matcher: Matcher, *, exclude: Path | None = None) -> list[str]:

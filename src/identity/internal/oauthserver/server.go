@@ -169,16 +169,9 @@ func oauthError(w http.ResponseWriter, status int, code, desc string) {
 	writeJSON(w, status, map[string]string{"error": code, "error_description": desc})
 }
 
-// storeUnavailable reports whether err is a transient backend outage, so a handler
-// answers 503 (retryable) rather than a permanent 4xx/5xx that tells a valid client
-// its request was wrong. The sign-up flow composes four backends — the account and
-// oauth stores, the Vault keystore, and the card store — so this must recognize every
-// one's outage sentinel (mirroring publisher's classification); a Vault outage during
-// /callback provisioning surfaces as a %w-wrapped keystore.ErrUnavailable, which the
-// old account/oauth-only check would have mis-mapped to a bare 500. A partial mapping
-// is one 500 served for a condition that had a better answer.
-func storeUnavailable(err error) bool {
-	return errors.Is(err, oauth.ErrUnavailable) ||
+func transientFailure(err error) bool {
+	return errors.Is(err, signup.ErrAddressUnavailable) ||
+		errors.Is(err, oauth.ErrUnavailable) ||
 		errors.Is(err, account.ErrUnavailable) ||
 		errors.Is(err, keystore.ErrUnavailable) ||
 		errors.Is(err, keystore.ErrPermissionDenied) ||
@@ -192,24 +185,23 @@ func (s *Server) serverError(w http.ResponseWriter, r *http.Request, tag string,
 	userError(w, http.StatusInternalServerError, "internal error")
 }
 
-// unavailableMsg is the single canonical user-facing message for a transient backend
-// outage, so every 503 the sign-up server returns — browser or JSON — reads the same.
+// unavailableMsg is the single canonical user-facing message, so every 503 the
+// sign-up server returns — browser or JSON — reads the same.
 const unavailableMsg = "the service is temporarily unavailable; try again"
 
-// serviceUnavailable logs a transient outage and answers a browser-facing 503 with
-// the canonical message. It is the one place the browser 503 leg is written; the
-// compound helper below and the /authorize store branch (whose non-store error is a
-// 400, not a 500) both route through it.
+// serviceUnavailable logs and answers a browser-facing 503 with the canonical
+// message. It is the one place the browser 503 leg is written; the compound helper
+// below and the /authorize store branch (whose non-store error is a 400, not a 500)
+// both route through it.
 func (s *Server) serviceUnavailable(w http.ResponseWriter, r *http.Request, tag string, err error) {
 	logUnavailable(r, tag, err)
 	userError(w, http.StatusServiceUnavailable, unavailableMsg)
 }
 
-// unavailableOrServerError maps a backend error for a browser-facing handler: a
-// transient store outage becomes a logged 503 (retryable), anything else a bare 500
-// with the detail logged, never leaked. Shared so the 503/500 split is written once.
+// unavailableOrServerError maps a backend error for a browser-facing handler. Shared
+// so the 503/500 split is written once.
 func (s *Server) unavailableOrServerError(w http.ResponseWriter, r *http.Request, tag string, err error) {
-	if storeUnavailable(err) {
+	if transientFailure(err) {
 		s.serviceUnavailable(w, r, tag, err)
 		return
 	}
@@ -220,7 +212,7 @@ func (s *Server) unavailableOrServerError(w http.ResponseWriter, r *http.Request
 // a transient outage becomes 503 temporarily_unavailable (logged), anything else a
 // bare 500 server_error with the detail logged. Used by /register and /token.
 func (s *Server) unavailableOrJSONError(w http.ResponseWriter, r *http.Request, tag string, err error) {
-	if storeUnavailable(err) {
+	if transientFailure(err) {
 		logUnavailable(r, tag, err)
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", unavailableMsg)
 		return

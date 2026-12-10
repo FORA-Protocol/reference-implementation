@@ -13,7 +13,10 @@ import (
 func TestDedupEncodingWarningUsesRequestLogger(t *testing.T) {
 	var logs bytes.Buffer
 	ctx := reqctx.IntoContext(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)).With("request_id", "dedup-test"))
-	offer := &forav1.Offer{OfferId: "broken", Terms: []*forav1.LicenseTerm{{Pricing: &forav1.Pricing{Rate: string([]byte{0xff})}}}}
+	offer := &forav1.Offer{
+		OfferId: "broken",
+		Terms:   []*forav1.LicenseTerm{{Pricing: &forav1.Pricing{Rate: string([]byte{0xff})}}},
+	}
 	if got := dedupKey(ctx, offer); got != identityKey(offer) {
 		t.Fatalf("fallback key = %q", got)
 	}

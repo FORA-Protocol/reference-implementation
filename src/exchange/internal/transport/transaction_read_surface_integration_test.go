@@ -27,25 +27,36 @@ func TestTransactionReadSurface_ByID(t *testing.T) {
 	ctx := h.ctx
 
 	unit := "accesses"
-	if _, err := h.catalogClient.PushResources(ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
-		Domain: h.siteDomain,
-		Path:   "/articles/read-surface",
-		Terms: []*forav1.LicenseTerm{{
-			Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
-			Pricing: &forav1.Pricing{
-				Model:    forav1.PricingModel_PRICING_MODEL_PER_UNIT,
-				Rate:     "0.05",
-				Currency: "USD",
-				Unit:     &unit,
-				// A metered offer carries a positive estimate at the pinned protocol.
-				EstimatedQuantity: proto.Int32(1),
-			},
-		}},
-	}}))); err != nil {
+	if _, err := h.catalogClient.PushResources(
+		ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
+			Domain: h.siteDomain,
+			Path:   "/articles/read-surface",
+			Terms: []*forav1.LicenseTerm{{
+				Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
+				Pricing: &forav1.Pricing{
+					Model:    forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+					Rate:     "0.05",
+					Currency: "USD",
+					Unit:     &unit,
+					// A metered offer carries a positive estimate at the pinned protocol.
+					EstimatedQuantity: proto.Int32(1),
+				},
+			}},
+		}})),
+	); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 
-	discovered, err := h.exchangeClient.DiscoverResources(ctx, connect.NewRequest(newResourceQuery(newRequester("agent-test", "agent.example"), []string{"https://" + h.siteDomain + "/articles/read-surface"})))
+	discovered, err := h.exchangeClient.DiscoverResources(
+		ctx,
+		connect.NewRequest(
+			newResourceQuery(
+				newRequester("agent-test", "agent.example"),
+				[]string{"https://" + h.siteDomain + "/articles/read-surface"},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -75,7 +86,11 @@ func TestTransactionReadSurface_ByID(t *testing.T) {
 		t.Errorf("transaction_id = %q, want %q", rec.TransactionID, txID)
 	}
 	if rec.TenantID != h.tenantID {
-		t.Errorf("tenant_id = %q, want %q (the returned record carries tenant for the caller to scope/assert)", rec.TenantID, h.tenantID)
+		t.Errorf(
+			"tenant_id = %q, want %q (the returned record carries tenant for the caller to scope/assert)",
+			rec.TenantID,
+			h.tenantID,
+		)
 	}
 	if rec.AgentID != "agent-test" {
 		t.Errorf("agent_id = %q, want agent-test", rec.AgentID)

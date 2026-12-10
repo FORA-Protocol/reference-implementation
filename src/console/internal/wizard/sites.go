@@ -24,14 +24,11 @@ import (
 type Sites struct {
 	reader  Reader
 	bundles Bundler
-	// exchangeDomain is the Exchange a site's offers are sold by, which the
-	// offer preview names.
-	exchangeDomain string
 }
 
-// NewSites builds the registered-site reads for sites sold by exchangeDomain.
-func NewSites(reader Reader, bundles Bundler, exchangeDomain string) *Sites {
-	return &Sites{reader: reader, bundles: bundles, exchangeDomain: exchangeDomain}
+// NewSites builds the registered-site reads.
+func NewSites(reader Reader, bundles Bundler) *Sites {
+	return &Sites{reader: reader, bundles: bundles}
 }
 
 // Registrations lists what this person has registered. It is the read made in
@@ -166,7 +163,7 @@ func (s *Sites) Terms(ctx context.Context, site Registered) (SiteTerms, error) {
 	if site.Bundle.SamplePage != nil {
 		page = *site.Bundle.SamplePage
 	}
-	offer, warning := offerPreview(s.exchangeDomain, page, c, d)
+	offer, warning := offerPreview(exchangeDomain(ctx), page, c, d)
 	choices := functionChoices()
 	uses := make([]SiteUse, 0, len(choices))
 	for _, choice := range choices {

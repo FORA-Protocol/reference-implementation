@@ -100,8 +100,7 @@ services:
   # ── Zitadel: the upstream OIDC provider, with two instances: developers sign
   # up at http://localhost:58080, publishers at http://127.0.0.1:58080 (two
   # host names, so two separate browser sessions). Integration tests do not use
-  # these; the `zitadel` test tier starts its own pair via
-  # internal/testutil.StartSharedZitadel. Bring them up with `make zitadel-up`,
+  # these. Bring them up with `make zitadel-up`,
   # which runs deploy/zitadel/bootstrap/bootstrap.sh for each instance — and,
   # when GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are exported, Google
   # federation on the developers' side. Sign-in then runs through the Identity
@@ -237,6 +236,7 @@ services:
       ROTATE_CLIENT_SECRET: ${ROTATE_CLIENT_SECRET:-}
     volumes:
       - ./deploy/zitadel/bootstrap:/zitadel:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
       - zitadel-bootstrap:/bootstrap
     depends_on:
       - zitadel
@@ -254,6 +254,7 @@ services:
       KEY_DIR: /systemapi
     volumes:
       - ./deploy/zitadel/bootstrap:/zitadel:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
       - zitadel-systemapi:/systemapi
 
   # One-shot (publishers.sh): creates the publisher instance at 127.0.0.1
@@ -280,6 +281,7 @@ services:
       ROTATE_CLIENT_SECRET: ${ROTATE_CLIENT_SECRET:-}
     volumes:
       - ./deploy/zitadel/bootstrap:/zitadel:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
       - zitadel-systemapi:/systemapi:ro
       - zitadel-publishers:/publishers
       - zitadel-console-oidc:/console-oidc

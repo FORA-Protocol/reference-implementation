@@ -67,6 +67,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=builder /usr/local/bin/fastly /usr/local/bin/fastly
 COPY --from=builder /usr/local/bin/viceroy /usr/local/bin/viceroy
 COPY --from=builder /app/bin /app/bin
+COPY src/edge/scripts/scheme-front.mjs /app/scheme-front.mjs
 COPY tests/e2e/fastly-edge/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 EXPOSE 7676

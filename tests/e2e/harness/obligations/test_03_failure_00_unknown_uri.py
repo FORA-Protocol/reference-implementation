@@ -26,7 +26,7 @@ _NOT_IN_CATALOG = "OFFER_ABSENCE_REASON_NOT_IN_CATALOG"
 @obligation(Obligation.BROWSE_003, negative=True)
 def test_unknown_uri_browse_empty_with_explanation(fresh_agent: FreshAgent) -> None:
     """DiscoverResources for an unknown demo URI answers no offer and the reason."""
-    unknown_uri = f"http://{DEMO_MUSIC_DOMAIN}/lyrics/never-seeded-{uuid.uuid4().hex}.txt"
+    unknown_uri = f"https://{DEMO_MUSIC_DOMAIN}/lyrics/never-seeded-{uuid.uuid4().hex}.txt"
     group = discover_group(
         fresh_agent.exchange(EXCHANGE_A_DOMAIN),
         EXCHANGE_A_DOMAIN,

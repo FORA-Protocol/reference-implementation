@@ -4,11 +4,12 @@
 # instance and every email Zitadel sends from it.
 #
 # Each value has one definition, in the case below:
-#   developers  light pages and emails, dark FORA wordmark, Instrument Sans,
-#               "FORA Developers"
-#   publishers  the FORA website's palette with native dark controls,
-#               the website wordmark as logo, the white FORA mark as icon,
-#               Instrument Sans, "FORA Publishers"
+#   developers  light pages and emails, the FORA lockup for light backgrounds,
+#               Instrument Sans, "FORA Developers"
+#   publishers  the FORA website's palette with native dark controls, the FORA
+#               lockup for dark backgrounds, Instrument Sans, "FORA Publishers"
+# Both take the compact FORA seal as icon, and both put the white text of a
+# primary button on #3d58d6, the brand kit's blue for small white text.
 #
 # Steps, each logging "applied" or "unchanged". A run against an instance that
 # already looks like this writes nothing:
@@ -38,30 +39,38 @@ case "$ROLE" in
         ACCOUNT="FORA developer"
         AUDIENCE="developer"
         EMAIL_DESTINATION="your FORA developer account"
-        COLORS_LIGHT="#4f6df5 #fafafa #cd3d56 #12121a"
+        COLORS_LIGHT="#3d58d6 #fafafa #cd3d56 #12121a"
+        # Never shown: THEME_MODE_LIGHT keeps every page light, and emails
+        # always use the light set.
         COLORS_DARK="#2073c4 #111827 #ff3b5b #ffffff"
         THEME_MODE="THEME_MODE_LIGHT"
-        LOGO_LIGHT="fora-wordmark-dark.png"
-        LOGO_DARK="fora-wordmark.png"
-        ICON_LIGHT="fora-mark-black.png"
-        ICON_DARK="fora-mark-white.png"
+        # The pages and the emails both show the light logo, and mail clients
+        # such as Gmail show no SVG, so it is a PNG.
+        LOGO_LIGHT="fora-lockup-small-on-light.png"
+        LOGO_DARK="fora-lockup-small-on-dark.svg"
+        ICON_LIGHT="fora-mark-small-512.png"
+        ICON_DARK="fora-mark-small-512.png"
         ;;
     publishers)
         SIDE_NAME="FORA Publishers"
         ACCOUNT="FORA publisher console"
         AUDIENCE="publisher"
         EMAIL_DESTINATION="the FORA publisher console"
-        # FORA website colors. Caddy adds its gradient, secondary text and wordmark.
+        # FORA website colors. Caddy adds its gradient, secondary text, link
+        # color and the logo's place at the top left.
         # A dark palette alone leaves light-mode borders/buttons nearly black;
         # select Zitadel's native dark controls regardless of browser preference.
         # Emails use the light set: the console's panel background and text.
-        COLORS_LIGHT="#4f6df5 #12121a #ff8a80 #e8e8f0"
-        COLORS_DARK="#4f6df5 #0a0a0f #ff8a80 #e8e8f0"
+        COLORS_LIGHT="#3d58d6 #12121a #ff8a80 #e8e8f0"
+        COLORS_DARK="#3d58d6 #0a0a0f #ff8a80 #e8e8f0"
         THEME_MODE="THEME_MODE_DARK"
-        LOGO_LIGHT="fora-wordmark.png"
-        LOGO_DARK="fora-wordmark.png"
-        ICON_LIGHT="fora-mark-white.png"
-        ICON_DARK="fora-mark-white.png"
+        # The pages are always dark and show the dark logo, the SVG. Emails
+        # show the light logo, and mail clients such as Gmail show no SVG, so it
+        # is the PNG of the same lockup, made for dark backgrounds.
+        LOGO_LIGHT="fora-lockup-small-on-dark.png"
+        LOGO_DARK="fora-lockup-small-on-dark.svg"
+        ICON_LIGHT="fora-mark-small-512.png"
+        ICON_DARK="fora-mark-small-512.png"
         ;;
 esac
 
@@ -118,7 +127,7 @@ JSON
 # status in $STATUS.
 fetch_asset() { request "$ASSET_TMP" GET "$BASE/assets/v1/instance/policy/label/$1/_preview"; }
 
-# sync_asset PATH FILE TYPE — uploads FILE as the instance's asset at PATH
+# sync_asset PATH FILE — uploads FILE as the instance's asset at PATH
 # unless the instance already holds exactly these bytes.
 sync_asset() {
     _file="$BRANDING_DIR/$2"
@@ -129,19 +138,20 @@ sync_asset() {
         log "$1 unchanged ($2)"
         return
     fi
-    # Zitadel reads the type from the bytes; the explicit type keeps curl from
-    # guessing one from the name.
-    request "$RESP" POST "$BASE/assets/v1/instance/policy/label/$1" -F "file=@$_file;type=$3"
+    # No type is declared for the file part. Zitadel ignores a declared type and
+    # reads the type from the bytes, and curl's -F refuses a declared type with
+    # a + in it, such as image/svg+xml (exit 26, no request sent).
+    request "$RESP" POST "$BASE/assets/v1/instance/policy/label/$1" -F "file=@$_file"
     ok || die "uploading $2 as $1 failed ($STATUS): $(body_head)"
     log "$1 applied ($2)"
 }
 
 apply_assets() {
-    sync_asset logo "$LOGO_LIGHT" image/png
-    sync_asset logo/dark "$LOGO_DARK" image/png
-    sync_asset icon "$ICON_LIGHT" image/png
-    sync_asset icon/dark "$ICON_DARK" image/png
-    sync_asset font instrument-sans.ttf font/ttf
+    sync_asset logo "$LOGO_LIGHT"
+    sync_asset logo/dark "$LOGO_DARK"
+    sync_asset icon "$ICON_LIGHT"
+    sync_asset icon/dark "$ICON_DARK"
+    sync_asset font instrument-sans.ttf
 }
 
 # ── 4. activation ───────────────────────────────────────────────────────────

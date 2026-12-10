@@ -37,7 +37,6 @@ from __future__ import annotations
 import functools
 import os
 import shutil
-import stat
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -82,10 +81,18 @@ _FIXTURE_IDENTITY = {
 # a fixture that leaves it empty turns the scan into a no-op that reports clean.
 SECRET_SCAN_CONFIG = ".gitleaks.toml"
 
-# scripts/ is not copied into the e2e runner image, so on that tier a gate suite
+# Whether this is the repository checkout rather than the e2e runner image. The
+# image copies the harness, testdata/ and, of scripts/, the one key library the
+# harness reads its keys through, and never the Makefile, so the Makefile is what
+# tells the two apart; scripts/ no longer does.
+REPOSITORY_CHECKOUT = (REPO_ROOT / "Makefile").is_file()
+
+# The gate scripts are not copied into the e2e runner image, so on that tier a gate suite
 # has nothing to drive. Every suite that runs a script under scripts/ skips for
 # this reason, in these words.
-GATE_ABSENT_REASON = "scripts/ is absent from the e2e runner image; this guard runs on the host"
+GATE_ABSENT_REASON = (
+    "the gate scripts are absent from the e2e runner image; this guard runs on the host"
+)
 
 # The argument parser four of the gates source. It defines `die` and the --root
 # loop, so a gate that finds it missing aborts before it reads anything.
@@ -275,23 +282,72 @@ def run_gate(
     already, when one gate runner grew an ``env`` parameter and a longer timeout
     and the other two did not.
 
-    ``env`` exists only so a suite can put a deliberately broken scanner, or a
-    stub command from ``stub_commands_env``, on PATH — it selects which binary
-    runs, never which tree is read. Leaving it at ``None`` starts from the
-    caller's environment. Either way it goes through ``fixture_env``, because the
-    gates run git against the tree they are handed and an inherited GIT_DIR would
+    ``env`` exists for two things. A suite can change PATH -- put a deliberately
+    broken scanner or a stub command from ``stub_commands_env`` on it, or take a
+    toolchain off it -- which selects which binary runs. And the SDK pin suite's
+    tagged-prerelease cases set the Go toolchain's own variables, built only by
+    ``sdk_pin_tagged.module_proxy_env``, so the gate's go command resolves a
+    forged tag from a module proxy and module cache under the test's
+    ``tmp_path``. Neither selects which tree is read, and no gate reads a
+    variable of its own from it. Leaving it at ``None`` starts from the caller's
+    environment. Either way it goes through ``fixture_env``, because the gates
+    run git against the tree they are handed and an inherited GIT_DIR would
     point them elsewhere.
     """
     cmd = ["bash", str(root / "scripts" / gate), *args]
     if reads_root:
         cmd += ["--root", str(root)]
+    return run_command(cmd, env=env, timeout=timeout)
+
+
+def run_command(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
+    timeout: int = GATE_TIMEOUT,
+    stdin: int | None = None,
+    input: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``argv`` to the end and hand back its exit status and its output, as text.
+
+    The one way a guard suite or a harness meta test runs a shipped script, a
+    ``make`` target, a driver or a linter and reads how it ended: ``run_gate``
+    runs a gate through it. It never raises on a non-zero exit, because the
+    suites assert on the status and the message, and it always has a timeout.
+    ``env`` is a complete environment, as for ``run_gate``, and goes through
+    ``fixture_env`` for the same reason. ``stdin`` is ``subprocess.DEVNULL`` for
+    a tool that must not find a terminal to ask on; left at ``None`` the child
+    inherits this process's. ``input`` is text written to the child's standard
+    input instead.
+
+    The harness's other child processes do not come through here, on purpose:
+
+    * a call that must raise when the command fails: ``git`` here, the
+      ``check=True`` setup steps, and the helpers that raise on a non-zero exit
+      themselves (``obligation_registry``'s go calls);
+    * the stack lifecycle (``docker compose up`` and ``down`` in ``conftest``
+      and test_compose_lookup.py), which brings a stack up rather than reading
+      how a script ended;
+    * the two cases that run their child under a git hook's variables, the
+      thing they test, which ``fixture_env`` would scrub: the git-env guard
+      (test_guards_fixture_git_env.py) and the SDK pin gate's linked-worktree
+      case (test_guards_sdk_pin_prerelease.py);
+    * the seed's ingest (``ingest_runner.run_ingest``), so the seed does not
+      depend on this scaffolding or on git;
+    * the racing-writers test in test_guards_key_writers.py, which starts eight
+      processes and releases them together.
+    """
     return subprocess.run(
-        cmd,
+        list(argv),
         capture_output=True,
         text=True,
         check=False,
         timeout=timeout,
         env=fixture_env(env),
+        cwd=cwd,
+        stdin=stdin,
+        input=input,
     )
 
 
@@ -312,7 +368,7 @@ def stub_commands_env(tmp_path: Path, stubs: Mapping[str, str]) -> dict[str, str
     for name, body in stubs.items():
         stub = stub_dir / name
         stub.write_text("#!/usr/bin/env bash\n" + body)
-        stub.chmod(stub.stat().st_mode | stat.S_IEXEC | stat.S_IRWXU)
+        stub.chmod(0o755)
     env = dict(os.environ)
     env["PATH"] = f"{stub_dir}{os.pathsep}{env['PATH']}"
     return env
@@ -352,6 +408,32 @@ def make_recipe(makefile: str, target: str) -> list[str]:
     return recipe
 
 
+def make_prerequisites(makefile: str, target: str) -> set[str]:
+    """Every target that ``make target`` builds first, followed through all levels.
+
+    A quality target reaches most checks through group targets, so a guard that
+    asks whether a check runs has to follow the groups down, not read one line.
+    Order-only prerequisites, written after ``|``, count as well.
+    """
+    rules: dict[str, list[str]] = {}
+    for line in makefile.splitlines():
+        if line[:1] in ("", "\t", "#", " ", ".") or ":" not in line:
+            continue
+        names, _, rest = line.partition(":")
+        if rest.startswith("=") or "=" in names:
+            continue
+        for name in names.split():
+            rules.setdefault(name, []).extend(rest.replace("|", " ").split())
+    found: set[str] = set()
+    pending = [target]
+    while pending:
+        for prerequisite in rules.get(pending.pop(), []):
+            if prerequisite not in found:
+                found.add(prerequisite)
+                pending.append(prerequisite)
+    return found
+
+
 def private_key_pem() -> bytes:
     """A real, freshly generated Ed25519 private key.
 
@@ -362,3 +444,12 @@ def private_key_pem() -> bytes:
     return ed25519.Ed25519PrivateKey.generate().private_bytes(
         Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
     )
+
+
+def allowed_private_key_pem() -> bytes:
+    """private_key_pem() with an inline ``gitleaks:allow`` comment on its first line.
+
+    gitleaks honours that comment unless it runs with --ignore-gitleaks-allow.
+    """
+    first, rest = private_key_pem().split(b"\n", 1)
+    return first + b" gitleaks:allow\n" + rest

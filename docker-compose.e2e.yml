@@ -37,7 +37,12 @@ x-identity-issuer: &identity-issuer "http://identity"
 # it: the redirect address registered at the provider, the console's own
 # CONSOLE_PUBLIC_ORIGIN, and the directory the Exchange reads this console's
 # signing key from. One anchor is what keeps them agreeing.
-x-console-origin: &console-origin "http://console:8085"
+x-console-origin: &console-origin "https://console:8085"
+
+# The console's second origin: the same console service under its second network
+# name, console-b, which serves exchange-a's second seat. The origin the init
+# step registers at the provider and writes into that seat's credentials file.
+x-console-b-origin: &console-b-origin "https://console-b:8085"
 
 # The Identity Service's KV mount and its scoped Vault token. identity-vault-init
 # writes the policy for this mount and creates the token with this fixed id; the
@@ -63,62 +68,97 @@ x-identity-vault-root-token: &identity-vault-root-token "root"
 # no other container in the stack.
 x-runner-address: &runner-address "${FORA_E2E_NET}.220"
 
-# The capture proxy's address, and the hosts-file entries that send a service's
-# requests through it (ADR-028 D8 H12). A service given these entries resolves
-# each name to the proxy, which records the request with its bytes and forwards
-# it unchanged to the party the name names on the network's own DNS (see
-# tests/e2e/capture-proxy/main.go). Nothing else about the service changes: it
-# is configured with the same names, signs the same URLs and sends the same Host.
+# The TLS front's address, and the hosts-file entries that send a service's
+# requests through it and the capture proxy behind it (ADR-028 D8 H12).
 #
-# The proxy is also the stack's one TLS endpoint. The Web Bot Auth profile names
-# every signer by an https origin and serves every key directory over https, and
-# every service here speaks plain http, so https to any name below reaches the
-# proxy and is forwarded over http to the service: on the port it arrived on, or
-# for 443 on the port CAPTURE_TLS_PORTS names. Every port the proxy listens on
-# answers both. The names are every party that signs or serves a
-# key directory: the two Brokers, the four Exchanges and the impostor, the console,
-# the publisher edges and the static key-directory hosts. The wildcard zones
-# (the identity service's agents, the suite's per-test agents and sites) reach
-# the proxy through the wildcard-DNS sidecar instead, because a hosts file holds
-# no wildcard.
+# The TLS front (the tls-front service) is the stack's one TLS endpoint, as a
+# deployment's Caddy is: a Caddy that terminates TLS for every name below under
+# a certificate issued over ACME by the stack's CA (the pebble service), and
+# forwards each request over plain http to the capture proxy. The proxy records
+# the request with its bytes and forwards it unchanged to the party the name
+# names on the network's own DNS (see tests/e2e/capture-proxy/main.go). A service
+# given these entries changes nothing else: it is configured with the same names,
+# signs the same URLs and sends the same Host, and every service here speaks
+# plain http behind the front, as behind a deployment's.
+#
+# The names are every party that signs or serves a key directory: the two
+# Brokers, the four Exchanges and the impostors, the console, the publisher edges
+# and the static key-directory hosts. The wildcard zones (the identity service's
+# agents, the suite's per-test agents and sites, and the zone it fills the order
+# queue from) reach the front through the wildcard-DNS sidecar instead, because
+# a hosts file holds no wildcard. The front's sites (tests/e2e/acme/Caddyfile) name the same list, and
+# harness/test_guards_tls_front.py holds the two equal.
 #
 # Every service that calls one of these parties carries the list, and so does
 # the runner. An Exchange's admin listener admits the runner's own address only
-# (x-runner-address), and a request forwarded by the proxy arrives from the
-# proxy's, so the runner reaches each admin listener by its -admin alias, which
-# no hosts file names. The address sits beside the sites service's and the
-# Exchange impostor's, in the upper half of the stack's /24 that Docker never
-# assigns on its own (see the address plan beside `networks:` at the bottom), so
-# no container started without a static address can take it first.
+# (x-runner-address), and a request forwarded through the front arrives from the
+# capture proxy's, so the runner reaches each admin listener by its -admin
+# alias, which no hosts file names. The address sits beside the sites service's
+# and the Exchange impostor's, in the upper half of the stack's /24 that Docker
+# never assigns on its own (see the address plan beside `networks:` at the
+# bottom), so no container started without a static address can take it first.
 # harness/test_capture_proxy.py proves that the legs the wire obligations read
-# run through it, and that every name here answers https under the local CA.
-x-capture-proxy-address: &capture-proxy-address "${FORA_E2E_NET}.187"
-x-through-capture-proxy: &through-capture-proxy
-  exchange: *capture-proxy-address
-  exchange-b: *capture-proxy-address
-  exchange-c: *capture-proxy-address
-  exchange-d: *capture-proxy-address
-  broker: *capture-proxy-address
-  broker-es: *capture-proxy-address
-  console: *capture-proxy-address
-  misbehaving-exchange: *capture-proxy-address
-  unapproved-exchange: *capture-proxy-address
-  unlisted-exchange: *capture-proxy-address
-  demo.fora-protocol.org: *capture-proxy-address
-  music.demo.fora-protocol.org: *capture-proxy-address
-  sfx.demo.fora-protocol.org: *capture-proxy-address
-  archive.demo.fora-protocol.org: *capture-proxy-address
-  examplenews: *capture-proxy-address
-  catalog-contributor-e2e: *capture-proxy-address
-  agent-nobilling-e2e: *capture-proxy-address
-  test-signer-e2e.v1: *capture-proxy-address
+# run through the proxy, and that every name here answers https under the
+# stack's CA.
+x-tls-front-address: &tls-front-address "${FORA_E2E_NET}.187"
 
-# How a client trusts the local CA tls-keygen mints for the proxy. SSL_CERT_FILE
-# is the setting Go and Python (OpenSSL and httpx) read, and it replaces the
-# default bundle file, so it names the bundle that holds the system roots AND the
-# local CA. NODE_EXTRA_CA_CERTS adds to Node's built-in roots, so it names the CA
-# alone. Both files live on the tls-ca volume, which every client mounts
-# read-only at /tls-ca.
+# The capture proxy's address: the one peer that forwards to the edges and the
+# sites service, and so the one whose X-Forwarded-Proto they believe
+# (SCHEME_FRONT_TRUSTED_PEER, read by src/edge/scripts/scheme-front.mjs and by
+# tests/e2e/sites/server.py). The proxy itself takes that header from the TLS
+# front alone (CAPTURE_FRONT_ADDRESS), so believing the proxy is believing the
+# front through one checked hop. It sits beside the front's address, in the upper
+# half of the stack's /24 that Docker never assigns on its own.
+x-capture-proxy-address: &capture-proxy-address "${FORA_E2E_NET}.188"
+
+# That address as the setting each edge and the sites service reads, merged into
+# each one's environment so no service writes it by hand.
+x-scheme-front-trust: &scheme-front-trust
+  SCHEME_FRONT_TRUSTED_PEER: *capture-proxy-address
+x-through-capture-proxy: &through-capture-proxy
+  exchange: *tls-front-address
+  exchange-b: *tls-front-address
+  exchange-c: *tls-front-address
+  exchange-d: *tls-front-address
+  broker: *tls-front-address
+  broker-es: *tls-front-address
+  console: *tls-front-address
+  # exchange-a's second seat's console hostname: the same console, which picks
+  # the tenant by the Host.
+  console-b: *tls-front-address
+  misbehaving-exchange: *tls-front-address
+  unapproved-exchange: *tls-front-address
+  unlisted-exchange: *tls-front-address
+  demo.fora-protocol.org: *tls-front-address
+  music.demo.fora-protocol.org: *tls-front-address
+  sfx.demo.fora-protocol.org: *tls-front-address
+  archive.demo.fora-protocol.org: *tls-front-address
+  annex.demo.fora-protocol.org: *tls-front-address
+  gallery.demo.fora-protocol.org: *tls-front-address
+  examplenews: *tls-front-address
+  catalog-contributor-e2e: *tls-front-address
+  agent-nobilling-e2e: *tls-front-address
+  test-signer-e2e.v1: *tls-front-address
+  # exchange-a's hosted tenants. The edge settings the console generates for
+  # the second name its hostname, and the Broker dials both by hostname, so
+  # they must answer like every other Exchange name. The fourth is in no boot
+  # fixture: the seat setup program creates it at runtime
+  # (harness/seat_setup.py), and its checks reach both of its hostnames over
+  # https, the console hostname console-c included.
+  second-seat.exchange.example: *tls-front-address
+  third-seat.exchange.example: *tls-front-address
+  fourth-seat.exchange.example: *tls-front-address
+  console-c: *tls-front-address
+  # The site the fourth seat sells behind seat-a4-edge: the Exchange reads its
+  # key directory over https.
+  press.fourth-seat.example: *tls-front-address
+
+# How a client trusts the stack's ACME CA, whose root acme-trust writes at
+# stack-up (tests/e2e/acme/trust.sh). SSL_CERT_FILE is the setting Go and Python
+# (OpenSSL and httpx) read, and it replaces the default bundle file, so it names
+# the bundle that holds the system roots AND the root. NODE_EXTRA_CA_CERTS adds
+# to Node's built-in roots, so it names the root alone. Both files live on the
+# tls-ca volume, which every client mounts read-only at /tls-ca.
 x-tls-ca-file: &tls-ca-file "/tls-ca/ca.pem"
 x-tls-ca-bundle: &tls-ca-bundle "/tls-ca/ca-bundle.pem"
 
@@ -127,6 +167,18 @@ x-tls-ca-bundle: &tls-ca-bundle "/tls-ca/ca-bundle.pem"
 # do their outbound TLS outside Node, so they are given SSL_CERT_FILE as well.
 x-tls-edge-trust: &tls-edge-trust
   NODE_EXTRA_CA_CERTS: *tls-ca-file
+  SSL_CERT_FILE: *tls-ca-bundle
+
+# What a FORA service behind the stack's TLS front is given, as a service behind
+# a deployment's Caddy is. Signed calls reach it as https through the front, which
+# forwards plain http with X-Forwarded-Proto set; trusting that header is what
+# lets a call signed for the https URL verify. And it trusts the stack's ACME CA
+# for the calls it makes (x-tls-ca-bundle). Every Exchange and both Brokers merge
+# it; harness/test_guards_tls_front.py fails when one does not. They take that
+# header from any peer on the stack network that reaches their listener, not only
+# from the front, until runhttp gains a trusted-peer setting as the edges have.
+x-behind-tls-front: &behind-tls-front
+  FORA_TRUST_PROXY_HEADERS: "true"
   SSL_CERT_FILE: *tls-ca-bundle
 
 # The settings the two Brokers share. Everything that says which Broker this is,
@@ -138,23 +190,18 @@ x-broker-env: &broker-env
   # this stack, like any deployment, tells the Broker which Exchanges exist.
   BROKER_REGISTRY_FILE: "/registry/exchanges.yml"
   BROKER_ADDR: ":8082"
-  # Single scheme knob for every broker well-known fetch: the publisher
-  # probe, the Offer.exchange endpoint resolver (that exchange's
-  # /.well-known/fora.json), and the per-agent well-known key resolver
-  # (v1.1 lazy/just-in-time registration). The services here serve plain
-  # http, so override the default https scheme.
-  FORA_WELLKNOWN_SCHEME: "http"
-  # The SSRF guard on the publisher-probe fetch blocks private/loopback hosts
-  # by default; the compose publisher (and host.docker.internal probe target)
-  # are internal http hosts, so permit it here. MUST stay unset in production.
-  SKIP_SSRF: "true"
-  ALLOW_INSECURE: "true"
-  # The Broker refuses to boot without a persistent identity key, because the
-  # key it publishes in its own WBA directory is cached by verifiers for 90
-  # days and a per-restart key invalidates every cached copy. The e2e stack
-  # is torn down between runs and nothing caches across it, so a throwaway
-  # key is correct here. MUST stay unset in production.
-  BROKER_ALLOW_EPHEMERAL_KEY: "true"
+  # Every Broker well-known fetch (the publisher probe, the Offer.exchange
+  # endpoint resolver, the per-agent key resolver) uses the default https: each
+  # party is reached by its name through the stack's TLS front, and the Broker
+  # sits behind it (x-behind-tls-front).
+  <<: *behind-tls-front
+  # The SDK's SSRF guard and its https-only check stay on, as in a deployment:
+  # the stack's peers have public addresses (scripts/e2e-stack.sh) and every
+  # party is reached over https.
+  # The Broker's persistent identity key, the one it publishes in its own WBA
+  # directory, read from a file as in any deployment: the raw 64-byte PEM
+  # gen-e2e-keys.sh mints. Each Broker mounts its own at this path.
+  BROKER_ED25519_KEY_FILE: "/identity/broker-identity-key.pem"
   # Broker-relay signing key — without this the Broker ships unsigned
   # Exchange calls and the Exchange's httpsig middleware rejects them.
   # The keypair is a generated harness fixture (gen-e2e-keys.sh; gitignored
@@ -162,8 +209,6 @@ x-broker-env: &broker-env
   # WBA directory at boot, which is where the Exchange's broker well-known
   # resolver learns it — no pre-shared key file anywhere.
   BROKER_RELAY_KEY_FILE: "/relay/broker-key.json"
-  # Trusts the local CA tls-keygen mints (x-tls-ca-bundle).
-  SSL_CERT_FILE: *tls-ca-bundle
 
 # The bootstrap password of the stack's Elasticsearch. A test-only literal: the
 # node holds fixture documents, publishes no port and lives as long as the stack.
@@ -244,10 +289,11 @@ x-origin-sfx: &origin-sfx "http://publisher:8003"
 
 # The billing settings every Exchange shares, the ledger's address included:
 # every Exchange bills on the one TigerBeetle cluster (the tigerbeetle service),
-# and adds only its own id namespace, EXCHANGE_BILLING_TB_ID_NAMESPACE (see that
-# service for why). The address must be an IP and port: the TigerBeetle client
-# does not resolve hostnames, so the ledger holds a static address on this
-# network.
+# and adds only its own process prefix, EXCHANGE_BILLING_TB_ID_NAMESPACE, which
+# goes in front of each seat's ledger namespace (see that service for the rule
+# and why the prefix stays). The address must be an IP and port: the
+# TigerBeetle client does not resolve hostnames, so the ledger holds a static
+# address on this network.
 #
 # EXCHANGE_BILLING_LEDGER lists the ISO 4217 numeric codes billed in, one ledger
 # each: 840 is USD and 978 is EUR. The FIRST entry is what the manifest
@@ -367,6 +413,10 @@ services:
       # Each demo publisher's own discovery documents, one directory per
       # publisher domain, answered on that publisher's port (x-origin-*).
       - ./tests/e2e/mock-publisher/documents:/usr/share/nginx/documents:ro
+      # The music catalog feed, which the Broker's catalog search fetches from
+      # the music site at start, under /feed/: outside the paths a publisher
+      # licenses, as on the demo's music site.
+      - ./tests/e2e/harness/fixtures/catalog/music.jsonl:/usr/share/nginx/feed/music.jsonl:ro
       - ./deploy/publisher/nginx.conf:/etc/nginx/nginx.conf:ro
     healthcheck:
       <<: *health-timing
@@ -410,6 +460,10 @@ services:
   #     holds the publisher's self-publish key, which exchange-d fetches to
   #     verify the seed's catalog push, and its fora.json names exchange-d,
   #     which is what the Broker reads to route a resolve of an archive URI;
+  #   * annex.demo.fora-protocol.org and gallery.demo.fora-protocol.org: the
+  #     publishers of exchange-a's two hosted seats, in the archive publisher's
+  #     shape (no edge, no content route). Each fora.json names the one seat
+  #     that sells the site, at the origin exchange-a publishes for that seat;
   #   * agent-nobilling-e2e: the deliberately-unfunded buyer for the billing
   #     deny-path obligations;
   #   * test-signer-e2e.v1: a static agent identity that stays served, although
@@ -428,18 +482,28 @@ services:
     environment:
       PUBLISHER_HOSTS_JSON: >-
         {"examplenews": {"exchanges": [{"domain": "exchange:8081",
-        "endpoint": "http://exchange:8081",
+        "endpoint": "https://exchange:8081",
         "supported_profiles": ["fora-news-v1", "fora-comp-v1", "fora-music-v1"],
         "ext": {"resource_owner_id": "demo-resource-owner"}}]},
         "catalog-contributor-e2e": {"catalog_contributors": []},
         "archive.demo.fora-protocol.org": {"exchanges": [{"domain": "exchange-d:8081",
-        "endpoint": "http://exchange-d:8081",
+        "endpoint": "https://exchange-d:8081",
+        "supported_profiles": ["fora-news-v1", "fora-comp-v1", "fora-music-v1"],
+        "ext": {"resource_owner_id": "demo-resource-owner"}}]},
+        "annex.demo.fora-protocol.org": {"exchanges": [{"domain": "second-seat.exchange.example",
+        "endpoint": "https://second-seat.exchange.example",
+        "supported_profiles": ["fora-news-v1", "fora-comp-v1", "fora-music-v1"],
+        "ext": {"resource_owner_id": "demo-resource-owner"}}]},
+        "gallery.demo.fora-protocol.org": {"exchanges": [{"domain": "third-seat.exchange.example",
+        "endpoint": "https://third-seat.exchange.example",
         "supported_profiles": ["fora-news-v1", "fora-comp-v1", "fora-music-v1"],
         "ext": {"resource_owner_id": "demo-resource-owner"}}]}}
     volumes:
       - ./deploy/publisher-keys/examplenews-subscription-key.json:/keys/examplenews.json:ro
       - ./tests/e2e/harness/fixtures/catalog_contributor_key.json:/keys/catalog-contributor-e2e.json:ro
       - ./tests/e2e/harness/fixtures/selfpub_archive_key.json:/keys/archive.demo.fora-protocol.org.json:ro
+      - ./tests/e2e/harness/fixtures/selfpub_annex_key.json:/keys/annex.demo.fora-protocol.org.json:ro
+      - ./tests/e2e/harness/fixtures/selfpub_gallery_key.json:/keys/gallery.demo.fora-protocol.org.json:ro
       - ./tests/e2e/harness/fixtures/agent_nobilling_e2e_key.json:/keys/agent-nobilling-e2e.json:ro
       - ./tests/e2e/harness/fixtures/test_signer_key.json:/keys/test-signer-e2e.v1.json:ro
     healthcheck:
@@ -451,6 +515,8 @@ services:
           - examplenews
           - catalog-contributor-e2e
           - archive.demo.fora-protocol.org
+          - annex.demo.fora-protocol.org
+          - gallery.demo.fora-protocol.org
           - agent-nobilling-e2e
           - test-signer-e2e.v1
 
@@ -470,46 +536,169 @@ services:
       - |
         set -eu
         apk add --no-cache openssl >/dev/null
+        # Every private key generated here is a service key
+        # (scripts/lib/private-key.sh): root owns it and the Exchanges' group,
+        # 65532, the nonroot user of their distroless image, reads it, so an
+        # Exchange cannot write the key it reads. The seat copies below are
+        # written by the same writer, so they have the same owner and mode.
+        . /scripts/lib/private-key.sh
+        exchange_key() {
+          write_service_key "$$@"
+        }
         # exchange-a keys (unchanged names — exchange-a's identity is preserved).
-        openssl genrsa -out /rsa-keys/rsa-private.pem 2048
+        exchange_key /rsa-keys/rsa-private.pem openssl genrsa 2048
         openssl rsa -in /rsa-keys/rsa-private.pem -pubout -out /rsa-keys/rsa-public.pem
-        openssl genpkey -algorithm ED25519 -out /rsa-keys/ed25519-private.pem
+        exchange_key /rsa-keys/ed25519-private.pem openssl genpkey -algorithm ED25519
         # exchange-b / exchange-c keys (ripdi): distinct ed25519 offer keys +
         # distinct RSA URL-signing keys per exchange, so each /.well-known/fora.json
         # serves a DISTINCT offer key and an offer signed by one exchange cannot be
         # verified against another's manifest.
-        openssl genrsa -out /rsa-keys/rsa-b-private.pem 2048
+        exchange_key /rsa-keys/rsa-b-private.pem openssl genrsa 2048
         openssl rsa -in /rsa-keys/rsa-b-private.pem -pubout -out /rsa-keys/rsa-b-public.pem
-        openssl genpkey -algorithm ED25519 -out /rsa-keys/ed25519-b-private.pem
-        openssl genrsa -out /rsa-keys/rsa-c-private.pem 2048
+        exchange_key /rsa-keys/ed25519-b-private.pem openssl genpkey -algorithm ED25519
+        exchange_key /rsa-keys/rsa-c-private.pem openssl genrsa 2048
         openssl rsa -in /rsa-keys/rsa-c-private.pem -pubout -out /rsa-keys/rsa-c-public.pem
-        openssl genpkey -algorithm ED25519 -out /rsa-keys/ed25519-c-private.pem
+        exchange_key /rsa-keys/ed25519-c-private.pem openssl genpkey -algorithm ED25519
         # exchange-d: its own offer key, for the same reason. No RSA pair: its
         # seat sells only an ED25519 site, and the Exchange boots without an RSA
         # key, deferring the refusal to the first CloudFront-scheme mint.
-        openssl genpkey -algorithm ED25519 -out /rsa-keys/ed25519-d-private.pem
-        chmod 0444 /rsa-keys/rsa-private.pem /rsa-keys/rsa-public.pem /rsa-keys/ed25519-private.pem \
-          /rsa-keys/rsa-b-private.pem /rsa-keys/rsa-b-public.pem /rsa-keys/ed25519-b-private.pem \
-          /rsa-keys/rsa-c-private.pem /rsa-keys/rsa-c-public.pem /rsa-keys/ed25519-c-private.pem \
-          /rsa-keys/ed25519-d-private.pem
+        exchange_key /rsa-keys/ed25519-d-private.pem openssl genpkey -algorithm ED25519
+        # The public halves are opened to every service; the aws-edge shim
+        # reads one.
+        chmod 0444 /rsa-keys/rsa-public.pem /rsa-keys/rsa-b-public.pem /rsa-keys/rsa-c-public.pem
         echo "rsa-keygen: wrote rsa+ed25519 keypairs for exchange a/b/c/d"
+        # exchange-a reads its seats' keys from the seat directory
+        # (EXCHANGE_TENANT_DIR). Its three fixture seats sign with the one key
+        # above under the ref their rows name, exchange-primary, so every
+        # verifier that already trusts that key is unchanged. Each copy is
+        # written by exchange_key, as the keys above are. The folders' owner
+        # and modes are the seat directory's: root and the Exchange's group
+        # 65532, which reads them and cannot write them. The five folders then
+        # get the owners and modes the hosts give them, with the same six
+        # commands as compose-stack's cloud-init, which a test compares; the
+        # seat setup program creates what a new seat adds.
+        for seat in tenant-seat-a tenant-seat-a2 tenant-seat-a3; do
+          keys="/seats/tenants/$$seat/keys"
+          mkdir -p "$$keys"
+          chown 0:65532 "/seats/tenants/$$seat" "$$keys"
+          chmod 0750 "/seats/tenants/$$seat" "$$keys"
+          exchange_key "$$keys/exchange-primary" cat /rsa-keys/ed25519-private.pem
+        done
+        mkdir -p /seats/tenants /seats/console /seats/proxy /seats/broker /seats/locks
+        chown root:65532 /seats/tenants /seats/console
+        chmod 0750 /seats/tenants /seats/console
+        chown root:root /seats/proxy /seats/broker /seats/locks
+        chmod 0755 /seats/proxy /seats/broker
+        chmod 0700 /seats/locks
+        echo "rsa-keygen: wrote the key folders of exchange-a's three fixture seats"
     volumes:
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
       - rsa-keys:/rsa-keys
+      - seats:/seats
     restart: "no"
 
-  # One-shot: mint the local CA and the capture proxy's TLS certificate at
-  # stack-up, the same way rsa-keygen mints signing keys, so no private key is
-  # committed. The CA certificate goes to tls-ca, which every client mounts; the
-  # proxy's certificate and key go to tls-proxy-keys, which only the proxy
-  # mounts. See tests/e2e/capture-proxy/tls-keygen.sh.
-  tls-keygen:
-    image: alpine/openssl:3.3.2
-    entrypoint: ["sh", "/tls-keygen.sh"]
+  # ───── TLS: the stack's ACME CA and the trust anchors ─────
+  # Pebble, Let's Encrypt's ACME test server, as the stack's public CA: it issues
+  # every certificate the TLS front serves, over ACME, after validating each name
+  # the way a public CA does, by fetching an HTTP-01 or TLS-ALPN-01 challenge from
+  # the name itself. So it resolves every name as a client does: the hosts entries
+  # for the fixed names, the wildcard-DNS sidecar for the zones. Its configuration
+  # (tests/e2e/acme/pebble-config.json) validates on ports 80 and 443, where the
+  # front answers challenges. PEBBLE_VA_NOSLEEP drops the random wait of up to
+  # five seconds Pebble adds before each validation, which is there so that no
+  # ACME client counts on a quick answer: a certificate here is issued at the
+  # first handshake for its name, so the wait would fall on that request. For the
+  # same reason its configuration asks the client to poll an order again at once
+  # (retryAfter 0) rather than after a second.
+  # Its ACME directory serves under the test certificate its image ships, whose
+  # CA the acme-ca volume carries out to the front and acme-trust: the volume is
+  # mounted over the image's certificate folder, which Docker copies into it.
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:2.10.1
+    command: ["-config", "/acme/pebble-config.json"]
+    environment:
+      PEBBLE_VA_NOSLEEP: "1"
+    dns: *wildcard-dns
+    extra_hosts: *through-capture-proxy
+    volumes:
+      - ./tests/e2e/acme/pebble-config.json:/acme/pebble-config.json:ro
+      - acme-ca:/test/certs
+    depends_on:
+      dns:
+        condition: service_healthy
+
+  # One-shot: writes the stack's trust anchor, the root Pebble made when it
+  # started, to the tls-ca volume every client mounts (tests/e2e/acme/trust.sh).
+  acme-trust:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["sh", "/acme/trust.sh"]
     user: "0"
     volumes:
-      - ./tests/e2e/capture-proxy/tls-keygen.sh:/tls-keygen.sh:ro
+      - ./tests/e2e/acme/trust.sh:/acme/trust.sh:ro
+      - ./tests/e2e/internal-tls/install.sh:/acme/install.sh:ro
+      - acme-ca:/acme-ca:ro
       - tls-ca:/tls-ca
-      - tls-proxy-keys:/tls-proxy
+    depends_on:
+      pebble:
+        condition: service_started
+    restart: "no"
+
+  # One-shot: the mail server's certificate, over ACME from Pebble, before the
+  # mail server starts (tests/e2e/acme/mail-certificate.sh), as a mail host
+  # obtains its own. Its certificate and key go to mailpit-tls, which only
+  # mailpit mounts besides it.
+  mailpit-cert:
+    image: goacme/lego:v5.6.0
+    entrypoint: ["sh", "/acme/mail-certificate.sh"]
+    environment:
+      LEGO_CA_CERTIFICATES: "/acme-ca/pebble.minica.pem"
+      MAIL_DOMAIN: mailpit
+    volumes:
+      - ./tests/e2e/acme/mail-certificate.sh:/acme/mail-certificate.sh:ro
+      - acme-ca:/acme-ca:ro
+      - mailpit-tls:/certs
+    networks:
+      default:
+        # The mail server's name, held while the one-shot runs and before
+        # mailpit starts, so Pebble's validation of the name reaches it.
+        aliases: [mailpit]
+    depends_on:
+      pebble:
+        condition: service_started
+    restart: "no"
+
+  # One-shot: Elasticsearch's HTTP certificate, from elasticsearch-certutil and a
+  # CA of the index's own, as a deployment's private index takes its certificate
+  # (tests/e2e/elasticsearch/certs.sh). The CA certificate goes to es-ca, for the
+  # index's clients; the certificate and key to es-tls, which only Elasticsearch
+  # mounts.
+  es-certs:
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.15.0
+    entrypoint: ["bash", "/es/certs.sh"]
+    user: "0"
+    volumes:
+      - ./tests/e2e/elasticsearch/certs.sh:/es/certs.sh:ro
+      - ./tests/e2e/internal-tls/install.sh:/es/install.sh:ro
+      - es-ca:/es-ca
+      - es-tls:/es-tls
+    restart: "no"
+
+  # One-shot: the certificates of the stack's internal TLS listeners, from a CA
+  # of the stack's own, as a deployment's private CA issues them
+  # (tests/e2e/internal-tls/certs.sh). The CA certificate goes to internal-ca,
+  # for the listeners' clients; each listener's certificate and key to a volume
+  # only that service mounts.
+  internal-tls:
+    image: alpine/openssl:3.3.2
+    entrypoint: ["sh", "/internal-tls/certs.sh"]
+    # Each listener: the DNS name its clients dial, then where its files go.
+    command: ["console", "/console-status-tls/status-tls"]
+    user: "0"
+    volumes:
+      - ./tests/e2e/internal-tls/certs.sh:/internal-tls/certs.sh:ro
+      - ./tests/e2e/internal-tls/install.sh:/internal-tls/install.sh:ro
+      - internal-ca:/internal-ca
+      - console-status-tls:/console-status-tls
     restart: "no"
 
   # ───── Billing ledger: one TigerBeetle for every Exchange ────────────
@@ -517,12 +706,19 @@ services:
   # TigerBeetle has no schemas: an account or transfer id is unique in the whole
   # cluster, not per ledger. The platform fee and liquidity accounts are derived
   # from fixed names, and a resource owner's revenue account from the owner's id
-  # alone, and every seat here sells for the same owner, so two Exchanges that
+  # alone, and every seat here sells for the same owner, so two seats that
   # derived the same ids would post into the same accounts, and every balance
-  # test would still pass. Each Exchange therefore salts every id it derives
-  # with its own namespace, EXCHANGE_BILLING_TB_ID_NAMESPACE, set to its own
-  # service name. Only the e2e build reads that setting; a production build
-  # refuses to start with it, so production ids stay unsalted.
+  # test would still pass. An Exchange derives every id as its process prefix,
+  # then a NUL byte and the seat's ledger namespace, then the business id; a
+  # hold also carries the token of that prefix and namespace together, so an
+  # Exchange cannot resolve another's hold. Each seat's namespace
+  # is its tenant id and a colon (tenant-seat-a:, tenant-seat-a2:, tenant-seat-b:
+  # and so on), so the seats are already apart by their namespaces alone. The
+  # process prefix is EXCHANGE_BILLING_TB_ID_NAMESPACE, set to the Exchange's own
+  # service name. It stays by decision, not by need: removing it is extra work
+  # with no change in behaviour, and the ledger test helper uses the same option
+  # as its per-test salt. Only the e2e build reads that setting; a production
+  # build refuses to start with it, so production ids carry no process prefix.
   #
   # Every Exchange start registers a new client session, and the cluster keeps
   # at most 64: once it is full, it evicts the session that committed a request
@@ -627,7 +823,7 @@ services:
       # site it sells and that site's ACTIVE listing (ADR-029). The file and the
       # terms it names are mounted read-only below; the harness writes no row.
       EXCHANGE_BOOT_FIXTURE_FILE: "/boot/fixture.yml"
-      EXCHANGE_PUBLIC_ORIGIN: "http://exchange:8081"
+      EXCHANGE_PUBLIC_ORIGIN: "https://exchange:8081"
       # The admin listener (:8082) admits the runner only; see x-runner-address.
       ADMIN_ALLOWED_CIDRS: *runner-address
       # Billing on the stack's one TigerBeetle cluster, under this exchange's
@@ -637,17 +833,13 @@ services:
       # INSUFFICIENT_BALANCE, which is the deny path the credit-less-buyer
       # obligation needs. The denomination is the console seat's (see
       # x-terms-denomination); only this exchange registers publishers.
-      <<: [*exchange-billing, *terms-denomination]
+      # Behind the TLS front, as every Exchange is (x-behind-tls-front).
+      <<: [*behind-tls-front, *exchange-billing, *terms-denomination]
       EXCHANGE_BILLING_TB_ID_NAMESPACE: "exchange"
-      # Single scheme knob for the well-known / manifest-fetch resolver (HTTPS is
-      # the default; the services here serve plain http).
-      FORA_WELLKNOWN_SCHEME: "http"
-      # The SSRF guard on every outbound .well-known fetch (agent registration,
-      # contributor-authz, broker revocation poll) blocks private/loopback hosts
-      # by default; the compose network is private + http, so permit it here.
-      # MUST stay unset in production.
-      SKIP_SSRF: "true"
-      ALLOW_INSECURE: "true"
+      # The SSRF guard and the https-only check stay on for every outbound
+      # .well-known fetch (agent registration, contributor-authz, broker
+      # revocation poll): the stack's peers have public addresses and every
+      # party is reached over https.
       # Revocation-aware key resolution: the Exchange polls the Broker's
       # well-known + invalidation_url so a Broker-revoked kid is rejected, and
       # resolves the Broker relay key from the same directory. The Broker's
@@ -668,10 +860,6 @@ services:
       # freshly-published Broker list within a bounded wait. Production uses a
       # longer interval.
       EXCHANGE_REVOCATION_POLL_INTERVAL: "1s"
-      # EXCHANGE_CATALOG_URI_SCHEME overrides the https:// default that
-      # entryFromProto materializes into stored catalog URIs. The demo sites here
-      # serve plain http; production leaves this unset.
-      EXCHANGE_CATALOG_URI_SCHEME: "http"
       # RSA private key for the AWS_CLOUDFRONT_RSA tenant scheme, read from a file
       # the rsa-keygen one-shot writes into a shared volume at stack-up (the key
       # is no longer committed to git). The aws-edge CloudFront shim reads the
@@ -684,15 +872,19 @@ services:
       # ephemeral key in-process), so this file injection is mandatory for the
       # stack. Production wires FORA_ED25519_PRIVATE_PEM from Secrets Manager.
       FORA_ED25519_PRIVATE_PEM_FILE: "/rsa-keys/ed25519-private.pem"
-      # Trusts the local CA tls-keygen mints (x-tls-ca-bundle).
-      SSL_CERT_FILE: *tls-ca-bundle
+      # Each seat's signing keys are the files in its key folder in the seat
+      # directory, as on a deployment: rsa-keygen writes the fixture seats'
+      # folders at stack-up, and the seat setup program (seat-setup) writes a
+      # new seat's. The folders are reread with the seat map.
+      EXCHANGE_TENANT_DIR: "/seats/tenants"
     volumes:
       - rsa-keys:/rsa-keys:ro
       - tls-ca:/tls-ca:ro
+      - seats:/seats:ro
       - ./tests/e2e/harness/fixtures/exchange-boot/exchange.yml:/boot/fixture.yml:ro
       - ./testdata/free-listing-terms.json:/boot/free-listing-terms.json:ro
     depends_on:
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       dns:
         condition: service_healthy
@@ -746,21 +938,17 @@ services:
       # Its seat, the payee, the site it sells and that site's ACTIVE listing,
       # created at start-up when absent (ADR-029; see exchange-a).
       EXCHANGE_BOOT_FIXTURE_FILE: "/boot/fixture.yml"
-      EXCHANGE_PUBLIC_ORIGIN: "http://exchange-b:8081"
+      EXCHANGE_PUBLIC_ORIGIN: "https://exchange-b:8081"
       # The admin listener (:8082) admits the runner only; see x-runner-address.
       ADMIN_ALLOWED_CIDRS: *runner-address
       # Its own id namespace on the shared ledger; see exchange-a.
-      <<: *exchange-billing
+      <<: [*behind-tls-front, *exchange-billing]
       EXCHANGE_BILLING_TB_ID_NAMESPACE: "exchange-b"
-      FORA_WELLKNOWN_SCHEME: "http"
-      SKIP_SSRF: "true"
-      ALLOW_INSECURE: "true"
       EXCHANGE_BROKER_WELLKNOWN_URL: "https://broker/.well-known/fora.json"
       # The same one-second poll of the Broker's revocation list as exchange-a, so
       # a revocation of the Broker's key, and its withdrawal, reach every Exchange
       # within the revocation obligations' bounded waits.
       EXCHANGE_REVOCATION_POLL_INTERVAL: "1s"
-      EXCHANGE_CATALOG_URI_SCHEME: "http"
       # One of the two exchanges in this stack that ask for registration details,
       # so the suites cover both contracts against something real: this one and
       # exchange-c publish a schema and a terms revision, exchange-a publishes
@@ -778,7 +966,7 @@ services:
       # pre-checks against the same schema before it signs, so in practice a
       # non-conforming payload is stopped there first and never reaches here.
       EXCHANGE_REGISTRATION_SCHEMA: *registration-schema
-      EXCHANGE_TERMS_URI: "http://exchange-b:8081/terms/2026-04"
+      EXCHANGE_TERMS_URI: "https://exchange-b:8081/terms/2026-04"
       # SHA-256 of the string "test" — a real digest of a real input, so it can
       # be reproduced rather than trusted.
       EXCHANGE_TERMS_DIGEST: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
@@ -788,15 +976,13 @@ services:
       # the same refs, resolve.
       FORA_RSA_PRIVATE_PEM_FILE: "/rsa-keys/rsa-b-private.pem"
       FORA_ED25519_PRIVATE_PEM_FILE: "/rsa-keys/ed25519-b-private.pem"
-      # Trusts the local CA tls-keygen mints (x-tls-ca-bundle).
-      SSL_CERT_FILE: *tls-ca-bundle
     volumes:
       - rsa-keys:/rsa-keys:ro
       - tls-ca:/tls-ca:ro
       - ./tests/e2e/harness/fixtures/exchange-boot/exchange-b.yml:/boot/fixture.yml:ro
       - ./testdata/free-listing-terms.json:/boot/free-listing-terms.json:ro
     depends_on:
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       dns:
         condition: service_healthy
@@ -845,21 +1031,17 @@ services:
       # Its seat, the payee, the site it sells and that site's ACTIVE listing,
       # created at start-up when absent (ADR-029; see exchange-a).
       EXCHANGE_BOOT_FIXTURE_FILE: "/boot/fixture.yml"
-      EXCHANGE_PUBLIC_ORIGIN: "http://exchange-c:8081"
+      EXCHANGE_PUBLIC_ORIGIN: "https://exchange-c:8081"
       # The admin listener (:8082) admits the runner only; see x-runner-address.
       ADMIN_ALLOWED_CIDRS: *runner-address
       # Its own id namespace on the shared ledger; see exchange-a.
-      <<: *exchange-billing
+      <<: [*behind-tls-front, *exchange-billing]
       EXCHANGE_BILLING_TB_ID_NAMESPACE: "exchange-c"
-      FORA_WELLKNOWN_SCHEME: "http"
-      SKIP_SSRF: "true"
-      ALLOW_INSECURE: "true"
       EXCHANGE_BROKER_WELLKNOWN_URL: "https://broker/.well-known/fora.json"
       # The same one-second poll of the Broker's revocation list as exchange-a, so
       # a revocation of the Broker's key, and its withdrawal, reach every Exchange
       # within the revocation obligations' bounded waits.
       EXCHANGE_REVOCATION_POLL_INTERVAL: "1s"
-      EXCHANGE_CATALOG_URI_SCHEME: "http"
       # THE ACCOUNT SUITE'S AGENT NEVER REGISTERS HERE. This exchange is that
       # agent's reserved never-registered target, and that reservation is what
       # lets a refusal be asserted as a TOTAL — "no account exists here" —
@@ -879,21 +1061,19 @@ services:
       # adapter pre-checks against the same schema before signing, so a
       # non-conforming payload is stopped there and never reaches this exchange.
       EXCHANGE_REGISTRATION_SCHEMA: *registration-schema
-      EXCHANGE_TERMS_URI: "http://exchange-c:8081/terms/2026-04"
+      EXCHANGE_TERMS_URI: "https://exchange-c:8081/terms/2026-04"
       # SHA-256 of the single byte "b", so this exchange's terms revision is a
       # different real digest from exchange-b's rather than a copy of it.
       EXCHANGE_TERMS_DIGEST: "sha256:3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"
       FORA_RSA_PRIVATE_PEM_FILE: "/rsa-keys/rsa-c-private.pem"
       FORA_ED25519_PRIVATE_PEM_FILE: "/rsa-keys/ed25519-c-private.pem"
-      # Trusts the local CA tls-keygen mints (x-tls-ca-bundle).
-      SSL_CERT_FILE: *tls-ca-bundle
     volumes:
       - rsa-keys:/rsa-keys:ro
       - tls-ca:/tls-ca:ro
       - ./tests/e2e/harness/fixtures/exchange-boot/exchange-c.yml:/boot/fixture.yml:ro
       - ./testdata/free-listing-terms.json:/boot/free-listing-terms.json:ro
     depends_on:
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       dns:
         condition: service_healthy
@@ -920,9 +1100,9 @@ services:
   # exchange.
   #
   # What sets it apart is in its boot fixture, not here: the fixture declares
-  # its seat with allow_broker_relay false, so a purchase the Broker relays here
-  # is refused with DENIAL_REASON_RELAY_NOT_ACCEPTED while the same offer bought
-  # directly succeeds. The opt-out is declared rather than toggled by a test, so
+  # its seat with allow_broker_relay false, so each item of a purchase the Broker
+  # relays here is denied DENIAL_REASON_RELAY_NOT_ACCEPTED in the body, while the
+  # same offer bought directly succeeds. The opt-out is declared rather than toggled by a test, so
   # no test can leave it flipped for the next one. Every other exchange's seat
   # opts in.
   exchange-d:
@@ -950,32 +1130,26 @@ services:
       # Its seat, the payee, the site it sells and that site's ACTIVE listing,
       # created at start-up when absent (ADR-029; see exchange-a).
       EXCHANGE_BOOT_FIXTURE_FILE: "/boot/fixture.yml"
-      EXCHANGE_PUBLIC_ORIGIN: "http://exchange-d:8081"
+      EXCHANGE_PUBLIC_ORIGIN: "https://exchange-d:8081"
       # The admin listener (:8082) admits the runner only; see x-runner-address.
       ADMIN_ALLOWED_CIDRS: *runner-address
       # Its own id namespace on the shared ledger; see exchange-a.
-      <<: *exchange-billing
+      <<: [*behind-tls-front, *exchange-billing]
       EXCHANGE_BILLING_TB_ID_NAMESPACE: "exchange-d"
-      FORA_WELLKNOWN_SCHEME: "http"
-      SKIP_SSRF: "true"
-      ALLOW_INSECURE: "true"
       EXCHANGE_BROKER_WELLKNOWN_URL: "https://broker/.well-known/fora.json"
       # The same one-second poll of the Broker's revocation list as exchange-a, so
       # a revocation of the Broker's key, and its withdrawal, reach every Exchange
       # within the revocation obligations' bounded waits.
       EXCHANGE_REVOCATION_POLL_INTERVAL: "1s"
-      EXCHANGE_CATALOG_URI_SCHEME: "http"
       # No RSA key: the archive site is an ED25519 site (see rsa-keygen).
       FORA_ED25519_PRIVATE_PEM_FILE: "/rsa-keys/ed25519-d-private.pem"
-      # Trusts the local CA tls-keygen mints (x-tls-ca-bundle).
-      SSL_CERT_FILE: *tls-ca-bundle
     volumes:
       - rsa-keys:/rsa-keys:ro
       - tls-ca:/tls-ca:ro
       - ./tests/e2e/harness/fixtures/exchange-boot/exchange-d.yml:/boot/fixture.yml:ro
       - ./testdata/free-listing-terms.json:/boot/free-listing-terms.json:ro
     depends_on:
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       dns:
         condition: service_healthy
@@ -1024,9 +1198,6 @@ services:
       # Its requests to the Exchanges run through the capture proxy; see
       # x-through-capture-proxy.
       <<: *through-capture-proxy
-      # On Linux, Docker doesn't auto-wire this; make it explicit so the
-      # Broker can probe edge URIs authored with host.docker.internal.
-      host.docker.internal: host-gateway
     environment:
       <<: *broker-env
       BROKER_DSN: "postgres://fora:fora@postgres:5432/fora?sslmode=disable"
@@ -1034,14 +1205,12 @@ services:
       BROKER_ID: "broker-e2e"
       BROKER_DOMAIN: "broker:8082"
       # The https origin every request the Broker signs names as its
-      # Signature-Agent. The capture proxy answers https for "broker" and
+      # Signature-Agent. The stack's TLS front answers https for "broker" and
       # forwards to this service, so the Exchanges fetch the relay key there.
+      # The Broker derives the revocation_url its key directory advertises from
+      # it, https://broker/.well-known/fora-key-revocations.json: the route it
+      # serves its KeyRevocationList (keyed by RFC 7638 thumbprint) at.
       BROKER_PUBLIC_ORIGIN: "https://broker"
-      # Publish the revocation channel: after the WBA split the Broker's WBA
-      # directory advertises this URL as its revocation_url and serves a
-      # KeyRevocationList (keyed by RFC 7638 thumbprint) at that route
-      # (forawellknown.RevocationPath).
-      BROKER_REVOCATION_URL: "https://broker/.well-known/fora-key-revocations.json"
       # BROKER_REVOCATION_FILE points at a writable file, on a volume the runner
       # also mounts, that the Broker re-reads on mtime change. Absent/empty → the
       # nothing-revoked baseline; the revocation obligations write a
@@ -1049,17 +1218,24 @@ services:
       # Broker's own key or an agent's key, and withdraw it with a newer empty
       # list.
       BROKER_REVOCATION_FILE: "/revocations/revocations.json"
+      # The hosted seats the Broker learns at runtime, re-read on every refresher
+      # pass when its modification time changed. It is the seat directory's
+      # registry file, as on a deployment. The file starts absent; the seat
+      # setup program and the runtime-publish test write it.
+      BROKER_SEAT_REGISTRY_FILE: "/seats/broker/seats.yml"
       # EXA_API_KEY deliberately empty — pytest drives with direct URIs.
       # Catalog search: a free-text query is matched against the e2e music feed,
       # the same file the seed ingests into exchange-b, so the matched URIs are
-      # the ones that Exchange sells. The model is the fake above, reached
-      # through the SDK's per-service endpoint override with throwaway
-      # credentials. URIs are http because the Exchanges here use
-      # EXCHANGE_CATALOG_URI_SCHEME=http.
-      BROKER_QUERY_PROVIDER: "llm"
-      BROKER_QUERY_CATALOG_FILE: "/catalog/music.jsonl"
-      BROKER_QUERY_MODEL: "amazon.nova-lite-v1:0"
-      BROKER_QUERY_URI_SCHEME: "http"
+      # the ones that Exchange sells. The Broker fetches the feed at start from
+      # the music site's /feed/ path, over https through the TLS front and the
+      # music edge, as the demo Broker fetches the music catalog. The model
+      # is the fake above, reached through the SDK's per-service endpoint
+      # override with throwaway credentials. The result limit is small, so one
+      # request in the query tests is cut by it.
+      BROKER_QUERY_PROVIDER: "in_memory"
+      BROKER_IN_MEMORY_CATALOG_URL: "https://music.demo.fora-protocol.org/feed/music.jsonl"
+      BROKER_IN_MEMORY_RESULT_LIMIT: "4"
+      BROKER_IN_MEMORY_MODEL: "amazon.nova-lite-v1:0"
       AWS_REGION: "us-east-1"
       AWS_ACCESS_KEY_ID: "e2e-fake"
       AWS_SECRET_ACCESS_KEY: "e2e-fake"
@@ -1068,7 +1244,7 @@ services:
     volumes:
       - tls-ca:/tls-ca:ro
       - ./tests/e2e/harness/fixtures/broker_relay_key.json:/relay/broker-key.json:ro
-      - ./tests/e2e/harness/fixtures/catalog/music.jsonl:/catalog/music.jsonl:ro
+      - ./tests/e2e/harness/fixtures/broker_identity_key.pem:/identity/broker-identity-key.pem:ro
       - ./tests/e2e/harness/fixtures/broker_registry.yml:/registry/exchanges.yml:ro
       # Writable dir the revocation e2e writes revocations.json into; the Broker
       # re-reads it on mtime change (see BROKER_REVOCATION_FILE above).
@@ -1076,14 +1252,21 @@ services:
       # be shared by every stack started from one checkout, and one stack's
       # revocation would reach another's Broker.
       - revocations:/revocations
+      # The seat directory, for its registry file; see
+      # BROKER_SEAT_REGISTRY_FILE above. A named volume for the same reason.
+      - seats:/seats:ro
     depends_on:
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       dns:
         condition: service_healthy
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      # The catalog search fetches its feed through the music edge at start,
+      # and a feed it cannot read stops the Broker.
+      fastly-edge:
         condition: service_healthy
       exchange:
         condition: service_started
@@ -1107,8 +1290,8 @@ services:
   # ───── Elasticsearch catalog search ──────────────────────────────
   # A real node, an index someone else fills, and a Broker that searches it. The
   # version must equal testutil.ElasticsearchImage, which a guard in
-  # internal/guards holds. Security stays on, as on a real cluster, and TLS is off
-  # because every service here speaks plain http. The heap is pinned, and the
+  # internal/guards holds. Security stays on, as on a real cluster. The heap is
+  # pinned, and the
   # machine learning and geoip jobs are off, so the node costs about 1 GiB. Its data
   # is on a volume, not on tmpfs like Postgres's: the outage test stops this
   # container, and Docker empties a tmpfs when a container stops, so the index and
@@ -1118,10 +1301,14 @@ services:
     environment:
       discovery.type: "single-node"
       xpack.security.enabled: "true"
-      xpack.security.http.ssl.enabled: "false"
+      # The HTTP interface serves TLS with the certificate es-certs issues for
+      # it, as a deployment's search index does. A single node has no transport
+      # peers, so the transport layer stays without TLS.
+      xpack.security.http.ssl.enabled: "true"
+      xpack.security.http.ssl.key: "tls/elasticsearch.key"
+      xpack.security.http.ssl.certificate: "tls/elasticsearch.crt"
       xpack.security.transport.ssl.enabled: "false"
-      # A 7.x node turns API keys off when its HTTP interface has no TLS, and the
-      # Broker here authenticates with the key es-seed mints.
+      # The Broker here authenticates with the API key es-seed mints.
       xpack.security.authc.api_key.enabled: "true"
       xpack.ml.enabled: "false"
       ingest.geoip.downloader.enabled: "false"
@@ -1130,26 +1317,32 @@ services:
       ELASTIC_PASSWORD: *es-password
     volumes:
       - es-data:/usr/share/elasticsearch/data
+      # Elasticsearch reads TLS material only from its config directory.
+      - es-tls:/usr/share/elasticsearch/config/tls:ro
+      - es-ca:/es-ca:ro
+    depends_on:
+      es-certs:
+        condition: service_completed_successfully
     healthcheck:
       <<: *health-timing
-      test: ["CMD-SHELL", "curl -fsS -u \"elastic:$$ELASTIC_PASSWORD\" 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=2s' || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS --cacert /es-ca/ca.crt --resolve elasticsearch:9200:127.0.0.1 -u \"elastic:$$ELASTIC_PASSWORD\" 'https://elasticsearch:9200/_cluster/health?wait_for_status=yellow&timeout=2s' || exit 1"]
 
   # One-shot, standing in for the index owner: it fills the index from the feed
   # exchange-a sells, stores the example search template under the id the Broker
   # names, and writes the Broker's read-only key to a volume. Running it again
   # changes nothing while the key still works, the index is complete and the stored
-  # template is the file's. CATALOG_URI_SCHEME equals every Exchange's
-  # EXCHANGE_CATALOG_URI_SCHEME.
+  # template is the file's.
   es-seed:
     image: python:3.12-alpine
     command: ["python", "/app/seed.py"]
     environment:
-      ES_URL: "http://elasticsearch:9200"
+      ES_URL: "https://elasticsearch:9200"
+      # Trusts the index's own CA, the one es-certs issued its certificate from.
+      SSL_CERT_FILE: "/es-ca/ca.crt"
       ES_PASSWORD: *es-password
       ES_INDEX: "catalog"
       FEED_FILE: "/seed/philosophy.jsonl"
       BODIES_DIR: "/seed/bodies"
-      CATALOG_URI_SCHEME: "http"
       API_KEY_OUT: "/es-key/api-key"
       TEMPLATE_ID: "fora-catalog"
       TEMPLATE_FILE: "/seed/search-template.mustache"
@@ -1159,6 +1352,7 @@ services:
       - ./tests/e2e/harness/fixtures/catalog/philosophy.jsonl:/seed/philosophy.jsonl:ro
       - ./deploy/content/demo/stoa-press/articles/philosophers:/seed/bodies:ro
       - es-broker-key:/es-key
+      - es-ca:/es-ca:ro
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -1167,9 +1361,12 @@ services:
   # The Broker on the elasticsearch provider, with no Bedrock and no catalog file.
   # It runs the example search template es-seed stored, reads each hit's URL from
   # _source.url, and validates search filters against the example filter schema.
-  # It has an identity of its own, because a Broker's key directory is per origin,
-  # and it needs no revocation channel: the revocation obligations drive the other
-  # Broker, and so do the purchase suites. This one is exercised on Resolve alone.
+  # It has an identity of its own, because a Broker's key directory is per origin.
+  # Its directory names the revocation list on its own origin, and with no
+  # BROKER_REVOCATION_FILE that list is the empty, nothing-revoked baseline: the
+  # revocation obligations drive the other Broker, and so do the purchase suites.
+  # This one is exercised on Resolve, and the key-directory obligations read its
+  # directory and that list.
   broker-es:
     build:
       context: .
@@ -1178,7 +1375,6 @@ services:
     dns: *wildcard-dns
     extra_hosts:
       <<: *through-capture-proxy
-      host.docker.internal: host-gateway
     environment:
       <<: *broker-env
       BROKER_DSN: "postgres://fora:fora@postgres:5432/fora_broker_es?sslmode=disable"
@@ -1187,8 +1383,10 @@ services:
       BROKER_DOMAIN: "broker-es:8082"
       BROKER_PUBLIC_ORIGIN: "https://broker-es"
       BROKER_QUERY_PROVIDER: "elasticsearch"
-      BROKER_ES_URL: "http://elasticsearch:9200"
-      BROKER_ES_ALLOW_HTTP: "true"
+      BROKER_ES_URL: "https://elasticsearch:9200"
+      # The index's certificate comes from a CA of its own (es-certs), which the
+      # Broker pins the way a deployment pins the CA of a private index.
+      BROKER_ES_CA_FILE: "/es-ca/ca.crt"
       BROKER_ES_INDEX: "catalog"
       BROKER_ES_TEMPLATE_ID: "fora-catalog"
       BROKER_ES_HIT_URL_PATH: "_source.url"
@@ -1199,11 +1397,13 @@ services:
     volumes:
       - tls-ca:/tls-ca:ro
       - ./tests/e2e/harness/fixtures/broker_relay_key.json:/relay/broker-key.json:ro
+      - ./tests/e2e/harness/fixtures/broker_es_identity_key.pem:/identity/broker-identity-key.pem:ro
       - ./tests/e2e/harness/fixtures/broker_registry.yml:/registry/exchanges.yml:ro
       - es-broker-key:/es-key:ro
+      - es-ca:/es-ca:ro
       - ./deploy/broker/search-filters.example.json:/es-config/search-filters.json:ro
     depends_on:
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       dns:
         condition: service_healthy
@@ -1252,10 +1452,11 @@ services:
     # directory, run through the capture proxy; see x-through-capture-proxy.
     extra_hosts: *through-capture-proxy
     environment:
-      # Trusts the local CA tls-keygen mints (x-tls-edge-trust).
-      <<: *tls-edge-trust
+      # Trusts the stack's ACME CA (x-tls-edge-trust), and the capture proxy's
+      # X-Forwarded-Proto alone (x-scheme-front-trust).
+      <<: [*tls-edge-trust, *scheme-front-trust]
       PORT: "80"
-      EXCHANGE_URL: "http://exchange:8081"
+      EXCHANGE_URL: "https://exchange:8081"
       # After the WBA split the exchange's offer-signing key lives in its WBA
       # directory; the edge resolves the delivery-URL verify key by thumbprint
       # from there, not from fora.json.
@@ -1285,6 +1486,61 @@ services:
         condition: service_healthy
     healthcheck: *edge-healthcheck
 
+  # The edge of a site the fourth seat of exchange-a sells. The seat setup test
+  # (harness/test_runtime_seat_setup.py) creates that seat at runtime, onboards
+  # this site at the seat's console, buys one of its URLs while the seat is
+  # active, suspends the seat, and then fetches the URL through this edge: the
+  # edge checks the URL against the seat's own key directory. The edge keeps
+  # that directory for an hour after it last read it, so a pass less than an
+  # hour after that read fetches against the cached keys. On
+  # every pass the test also reads the directory itself and compares its keys
+  # with the ones before.
+  # The site's name is a network alias of this container. Its origin is the
+  # sites service, under a name of its own in the sites.example zone, because
+  # the edge forwards to ORIGIN_URL's host and the sites service picks a site
+  # by Host. The edge serves the site's Web Bot Auth directory itself
+  # (WBA_SIGNED_DIRECTORY_JSON, from scripts/gen-e2e-signed-directories.sh),
+  # with the key the test signs the site's catalog push with. It reads the
+  # seat's key directory at the first signed URL, so it starts before the seat
+  # exists.
+  seat-a4-edge:
+    build:
+      context: src/edge
+      dockerfile: Dockerfile.miniflare
+    env_file:
+      - ./deploy/edge-keys/seat-a4-edge.env
+    user: "0:0"
+    extra_hosts: *through-capture-proxy
+    dns: *wildcard-dns
+    environment:
+      <<: [*tls-edge-trust, *scheme-front-trust]
+      PORT: "80"
+      EXCHANGE_URL: "https://fourth-seat.exchange.example:8081"
+      EXCHANGE_WBA_URL: "https://fourth-seat.exchange.example/.well-known/http-message-signatures-directory"
+      ORIGIN_URL: "https://seat-a4-press-origin.sites.example"
+      # The path the console's wizard licenses (harness/publisher_sites.py).
+      LICENSED_PATHS_JSON: '["/articles/"]'
+      FORA_ENFORCE_BINDING: "true"
+    volumes:
+      - tls-ca:/tls-ca:ro
+    networks:
+      default:
+        aliases:
+          - press.fourth-seat.example
+    depends_on:
+      dns:
+        condition: service_healthy
+      sites:
+        condition: service_healthy
+      # The edge reads the stack's CA only when it starts: Miniflare reads
+      # NODE_EXTRA_CA_CERTS once, when it is imported, and workerd does not
+      # read the trust files again later. Started before acme-trust has written
+      # them, the edge trusts no certificate the TLS front serves, and every
+      # https fetch it makes fails until it restarts.
+      acme-trust:
+        condition: service_completed_successfully
+    healthcheck: *edge-healthcheck
+
   fastly-edge:
     # Fastly Compute runtime via Viceroy (`fastly compute serve`). Same
     # Hono app as the Miniflare edge, compiled to WASM via
@@ -1306,18 +1562,20 @@ services:
     # directory, run through the capture proxy; see x-through-capture-proxy.
     extra_hosts: *through-capture-proxy
     environment:
-      # Trusts the local CA tls-keygen mints (x-tls-edge-trust).
-      <<: *tls-edge-trust
-      # Viceroy listens on port 80 so the music demo domain alias resolves
-      # natively for the port-80 manifest fetch (passed through to the origin)
-      # + signed-URL content fetch.
+      # Trusts the stack's ACME CA (x-tls-edge-trust), and the capture proxy's
+      # X-Forwarded-Proto alone (x-scheme-front-trust).
+      <<: [*tls-edge-trust, *scheme-front-trust]
+      # The scheme front listens on port 80, so the music demo domain alias
+      # resolves natively for the port-80 manifest fetch (passed through to the
+      # origin) and the signed-URL content fetch; Viceroy listens behind it on
+      # loopback (tests/e2e/fastly-edge/entrypoint.sh).
       FASTLY_SERVE_ADDR: "0.0.0.0:80"
       # Multi-exchange topology (ripdi): the music publisher is fronted by
       # exchange-b. Its fora.json names exchange-b so the broker routes music
       # offers there, and the music catalog is ingested into exchange-b's DB.
       # After the WBA split the edge resolves the delivery-URL verify key by
       # thumbprint from exchange-b's WBA directory, not from fora.json.
-      EXCHANGE_URL: "http://exchange-b:8081"
+      EXCHANGE_URL: "https://exchange-b:8081"
       EXCHANGE_WBA_URL: "https://exchange-b/.well-known/http-message-signatures-directory"
       ORIGIN_URL: *origin-music
       # Binding enforcement stated explicitly; see the cloudflare edge above.
@@ -1364,12 +1622,9 @@ services:
     # directory, run through the capture proxy; see x-through-capture-proxy.
     extra_hosts: *through-capture-proxy
     environment:
-      # Trusts the local CA tls-keygen mints (x-tls-edge-trust).
-      <<: *tls-edge-trust
-      # Multi-exchange topology (ripdi): the sfx publisher is fronted by
-      # exchange-c. Its fora.json names exchange-c so the broker routes sfx
-      # offers there, and the sfx catalog is ingested into exchange-c's DB.
-      EXCHANGE_URL: "http://exchange-c:8081"
+      # Trusts the stack's ACME CA (x-tls-edge-trust), and the capture proxy's
+      # X-Forwarded-Proto alone (x-scheme-front-trust).
+      <<: [*tls-edge-trust, *scheme-front-trust]
       # The sfx publisher's fora.json is served by its origin, which the shim
       # forwards the address to like the content (x-origin-sfx).
       ORIGIN_URL: *origin-sfx
@@ -1378,10 +1633,12 @@ services:
       # writes into the shared volume — the matching public half of the Exchange's
       # FORA_RSA_PRIVATE_PEM_FILE (trusted key group model; the cdn-keys.json
       # route is retired, D4). No longer committed to git.
-      # Multi-exchange topology (ripdi): the sfx publisher is fronted by
-      # exchange-c, which signs URLs with rsa-c-private.pem — so this shim must
-      # verify against rsa-c-public.pem (exchange-c's RSA public half), not
-      # exchange-a's.
+      # The sfx publisher sells through exchange-c: its fora.json names
+      # exchange-c, so the Broker routes sfx offers there, and the sfx catalog is
+      # ingested into exchange-c's database. exchange-c signs the URLs with
+      # rsa-c-private.pem, so this shim verifies against rsa-c-public.pem
+      # (exchange-c's RSA public half), not exchange-a's. The shim reads no
+      # Exchange address: CloudFront's check needs only the key.
       FORA_CF_PUBLIC_PEM_FILE: "/rsa-keys/rsa-c-public.pem"
     volumes:
       - rsa-keys:/rsa-keys:ro
@@ -1435,7 +1692,7 @@ services:
     # The function's configuration is baked into its package; this is the
     # runtime's own trust store, which the container sets.
     environment:
-      # Trusts the local CA tls-keygen mints (x-tls-edge-trust).
+      # Trusts the stack's ACME CA (x-tls-edge-trust).
       <<: *tls-edge-trust
     volumes:
       - tls-ca:/tls-ca:ro
@@ -1471,7 +1728,7 @@ services:
     # The function's configuration is baked into its package; this is the
     # runtime's own trust store, which the container sets.
     environment:
-      # Trusts the local CA tls-keygen mints (x-tls-edge-trust).
+      # Trusts the stack's ACME CA (x-tls-edge-trust).
       <<: *tls-edge-trust
     volumes:
       - tls-ca:/tls-ca:ro
@@ -1482,11 +1739,11 @@ services:
       <<: *health-timing
       test: ["CMD", "node", "/opt/healthcheck.mjs"]
 
-  # Wildcard DNS for the two agent zones. Each agent gets a random subdomain
+  # Wildcard DNS for the stack's wildcard zones. Each agent gets a random subdomain
   # that the Broker/Exchange must resolve to fetch the agent's WBA directory and
   # verify its signature. The slug is random, so no static per-agent alias is
-  # possible; this resolves each whole zone to the capture proxy, which routes
-  # the zone on to the one service that serves it (CAPTURE_ZONES), and forwards
+  # possible; this resolves each whole zone to the TLS front, whose capture proxy
+  # routes the zone on to the one service that serves it (CAPTURE_ZONES), and forwards
   # everything else to Docker's embedded DNS (127.0.0.11), which answers the
   # compose service names and the demo-domain aliases. dnsmasq is installed
   # at start from the alpine mirror (no bespoke image to pull/pin).
@@ -1504,12 +1761,18 @@ services:
   #   * <slug>.agents.example: the e2e suite's per-test agents, served by
   #     agent-directory;
   #   * <slug>.sites.example: the e2e suite's per-test publisher sites, served
-  #     by sites.
-  # The sidecar answers all three with the capture proxy's address
-  # (x-capture-proxy-address). test_guards_identity_lists.py fails when the
-  # agents.example answer here is not the proxy's address, or when the proxy
+  #     by sites;
+  #   * <slug>.kerameikos-agents.co.uk: names that no party registers, which the
+  #     TLS front still issues a certificate for, so a test can fill the front's
+  #     ACME order queue with them (tests/e2e/harness/local_ca.py, QUEUE_ZONE).
+  #     The front issues names under foramcp.org only to agents the identity
+  #     service registered, so that zone cannot fill the queue.
+  # The sidecar answers all four with the TLS front's address
+  # (x-tls-front-address). test_guards_identity_lists.py fails when the
+  # agents.example answer here is not the front's address, or when the proxy
   # does not route that zone to agent-directory; test_guards_publisher_sites.py
-  # does the same for sites.example and the sites service.
+  # does the same for sites.example and the sites service, and
+  # test_guards_tls_front.py for kerameikos-agents.co.uk.
   # test_guards_identity_lists.py also fails when a zone with an --address has
   # no matching --local.
   dns:
@@ -1517,7 +1780,7 @@ services:
     command:
       - sh
       - -c
-      - "apk add --no-cache dnsmasq >/dev/null 2>&1 && exec dnsmasq -k --log-facility=- --no-resolv --server=127.0.0.11 --local=/foramcp.org/ --local=/agents.example/ --local=/sites.example/ --address=/foramcp.org/${FORA_E2E_NET}.187 --address=/agents.example/${FORA_E2E_NET}.187 --address=/sites.example/${FORA_E2E_NET}.187"
+      - "apk add --no-cache dnsmasq >/dev/null 2>&1 && exec dnsmasq -k --log-facility=- --no-resolv --server=127.0.0.11 --local=/foramcp.org/ --local=/agents.example/ --local=/sites.example/ --local=/kerameikos-agents.co.uk/ --address=/foramcp.org/${FORA_E2E_NET}.187 --address=/agents.example/${FORA_E2E_NET}.187 --address=/sites.example/${FORA_E2E_NET}.187 --address=/kerameikos-agents.co.uk/${FORA_E2E_NET}.187"
     cap_add:
       - NET_ADMIN
     networks:
@@ -1569,6 +1832,7 @@ services:
     image: python:3.12-alpine
     command: ["python", "/app/server.py"]
     environment:
+      <<: *scheme-front-trust
       SITE_ZONE: "sites.example"
     volumes:
       - ./tests/e2e/sites/server.py:/app/server.py:ro
@@ -1629,36 +1893,64 @@ services:
       context: .
       dockerfile: tests/e2e/capture-proxy/Dockerfile
       args: *go-build-args
-    # Root, for the two privileged ports it listens on (80 and 443) and the TLS
-    # key tls-keygen leaves readable by root only.
+    # Root, for the privileged port it listens on (80).
     user: "0"
     environment:
       # Every port a party listens on: the Exchanges (8081), the Broker and the
-      # Exchanges' admin listeners (8082), the console (8085), the edges and
-      # key-directory hosts (80), and 443 for https to a name with no port. Each
-      # answers plain http and https alike: an Exchange named exchange:8081
-      # serves its key directory at https://exchange:8081.
-      CAPTURE_PORTS: "80,443,8081,8082,8085"
+      # Exchanges' admin listeners (8082), the console (8085), the edges,
+      # key-directory hosts and zones (80), and 8084, the port of the service an
+      # optional overlay adds. The TLS front forwards each party's requests to
+      # the listener for its port.
+      CAPTURE_PORTS: "80,8081,8082,8084,8085"
       CAPTURE_CONTROL_ADDR: ":9090"
-      # The certificate every port answers https with, minted by tls-keygen.
-      CAPTURE_TLS_CERT: "/tls-proxy/proxy.crt"
-      CAPTURE_TLS_KEY: "/tls-proxy/proxy.key"
-      # The service behind each wildcard zone the DNS sidecar points here.
-      CAPTURE_ZONES: "foramcp.org=identity,agents.example=agent-directory,sites.example=sites"
-      # The plain-http port behind https for each party that does not serve on
-      # 80. Every other name is forwarded to port 80.
-      CAPTURE_TLS_PORTS: "broker=8082,broker-es=8082,exchange=8081,exchange-b=8081,exchange-c=8081,exchange-d=8081,console=8085,misbehaving-exchange=8081,unapproved-exchange=8081,unlisted-exchange=8081"
-    volumes:
-      - tls-proxy-keys:/tls-proxy:ro
-    depends_on:
-      tls-keygen:
-        condition: service_completed_successfully
+      # The TLS front's address: the one caller whose X-Forwarded-Proto and
+      # X-Forwarded-For are taken, and the only one served.
+      CAPTURE_FRONT_ADDRESS: *tls-front-address
+      # The service behind each wildcard zone the DNS sidecar points at the front.
+      # exchange-a's hosted seats are named second-seat.exchange.example,
+      # third-seat.exchange.example and fourth-seat.exchange.example
+      # (x-through-capture-proxy); exchange-a answers each, by the Host.
+      CAPTURE_ZONES: "foramcp.org=identity,agents.example=agent-directory,sites.example=sites,kerameikos-agents.co.uk=agent-directory,second-seat.exchange.example=exchange,third-seat.exchange.example=exchange,fourth-seat.exchange.example=exchange"
     networks:
       default:
         ipv4_address: *capture-proxy-address
     healthcheck:
       <<: *health-timing
       test: ["CMD", "/capture-proxy", "healthcheck"]
+
+  # The stack's TLS endpoint: a Caddy that terminates TLS for every name a hosts
+  # entry (x-through-capture-proxy) or the wildcard-DNS sidecar points at its
+  # address, and forwards each request over plain http to the capture proxy, on
+  # the listener for the port the party serves on (tests/e2e/acme/Caddyfile).
+  # Every certificate is issued over ACME by Pebble at the first handshake for its
+  # name, as a deployment's Caddy obtains its certificates from a public CA.
+  # Caddy keeps its certificates and the locks it takes while issuing one under
+  # /data. A deployment keeps that on a volume, so a restart reuses them; here it
+  # is memory, because an issuance waits on those writes and the first request
+  # for a name waits on its issuance.
+  tls-front:
+    image: caddy:2.11.8-alpine
+    tmpfs:
+      - /data
+      - /config
+    volumes:
+      - ./tests/e2e/acme/Caddyfile:/etc/caddy/Caddyfile:ro
+      - acme-ca:/acme-ca:ro
+    depends_on:
+      pebble:
+        condition: service_started
+      acme-trust:
+        condition: service_completed_successfully
+      capture-proxy:
+        condition: service_healthy
+    networks:
+      default:
+        ipv4_address: *tls-front-address
+    # Caddy's admin endpoint answers once the configuration is loaded and every
+    # listener is up.
+    healthcheck:
+      <<: *health-timing
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
 
   # ───── Identity Service (registry / MCP adapter) ──────────────────
   # The Go service that replaced the Python shim. It custodies each agent's key
@@ -1727,6 +2019,14 @@ services:
       - --steps
       - /etc/zitadel/init-steps.yaml
     environment:
+      # ZITADEL's ID generator names its machine by a private IP address by
+      # default, and refuses to start without one. The stack's addresses are
+      # public (scripts/e2e-stack.sh), as a deployment on public addresses is,
+      # so it names the machine by its hostname instead and asks no cloud
+      # metadata service.
+      ZITADEL_MACHINE_IDENTIFICATION_PRIVATEIP_ENABLED: "false"
+      ZITADEL_MACHINE_IDENTIFICATION_HOSTNAME_ENABLED: "true"
+      ZITADEL_MACHINE_IDENTIFICATION_WEBHOOK_ENABLED: "false"
       ZITADEL_EXTERNALDOMAIN: zitadel
       ZITADEL_EXTERNALPORT: "8080"
       ZITADEL_EXTERNALSECURE: "false"
@@ -1745,18 +2045,24 @@ services:
       # the public key at the user's first call, so the key one-shot below may
       # write it after Zitadel has started.
       ZITADEL_SYSTEMAPIUSERS: '{"fora-instance-admin":{"Path":"/systemapi/public.pem"}}'
-      # Every instance's mail goes to mailpit. Zitadel reads these settings
-      # when it creates an instance: the developer one at its first start, the
-      # publisher one when the System API creates it.
+      # Every instance's mail goes to mailpit, over TLS: Zitadel dials it with a
+      # TLS handshake and verifies its certificate, issued for the name mailpit
+      # by the stack's ACME CA, which Zitadel trusts through SSL_CERT_FILE.
+      # Zitadel reads these settings when it creates an instance: the developer
+      # one at its first start, the publisher one when the System API creates
+      # it.
       ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_HOST: mailpit:1025
       ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_USER: ""
       ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_PASSWORD: ""
-      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_TLS: "false"
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_TLS: "true"
       ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_FROM: noreply@zitadel.example
       ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_FROMNAME: FORA
+      # Trusts the stack's ACME CA (x-tls-ca-bundle).
+      SSL_CERT_FILE: *tls-ca-bundle
     user: "0"
     volumes:
       - ./deploy/zitadel/init-steps.yaml:/etc/zitadel/init-steps.yaml:ro
+      - tls-ca:/tls-ca:ro
       - zitadel-bootstrap:/bootstrap
       - zitadel-systemapi:/systemapi:ro
     networks:
@@ -1769,11 +2075,25 @@ services:
         condition: service_healthy
       mailpit:
         condition: service_healthy
+      acme-trust:
+        condition: service_completed_successfully
 
   # Catches every email both Zitadel instances send, so the sign-up suites can
   # read the codes in them: SMTP on 1025, its API on 8025, in-network only.
+  # SMTP is TLS only, under the certificate mailpit-cert obtained over ACME for
+  # the name mailpit: a client that does not start with a TLS handshake is never
+  # greeted. harness/test_guards_mail_tls.py fails when it is not.
   mailpit:
     image: axllent/mailpit:v1.31.4
+    environment:
+      MP_SMTP_TLS_CERT: "/certs/certificates/mailpit.crt"
+      MP_SMTP_TLS_KEY: "/certs/certificates/mailpit.key"
+      MP_SMTP_REQUIRE_TLS: "true"
+    volumes:
+      - mailpit-tls:/certs:ro
+    depends_on:
+      mailpit-cert:
+        condition: service_completed_successfully
     healthcheck:
       <<: *health-timing
       test: ["CMD", "/mailpit", "readyz"]
@@ -1797,6 +2117,7 @@ services:
       WAIT_SECONDS: 180
     volumes:
       - ./deploy/zitadel/bootstrap:/zitadel:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
       - zitadel-bootstrap:/bootstrap
     depends_on:
       zitadel:
@@ -1814,6 +2135,7 @@ services:
       KEY_DIR: /systemapi
     volumes:
       - ./deploy/zitadel/bootstrap:/zitadel:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
       - zitadel-systemapi:/systemapi
     depends_on:
       zitadel-init:
@@ -1840,11 +2162,39 @@ services:
       ZITADEL_ADMIN_PASSWORD: Publisher-Admin-1!
     volumes:
       - ./deploy/zitadel/bootstrap:/zitadel:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
       - zitadel-systemapi:/systemapi:ro
       - zitadel-publishers:/publishers
       - console-oidc:/console-oidc
     depends_on:
       zitadel-system-key:
+        condition: service_completed_successfully
+
+  # One-shot, e2e only: the sign-in client of the console's second hostname,
+  # console-b, which serves exchange-a's second seat (tenant-seat-a2, whose
+  # boot fixture names console-b as its console hostname). The bootstrap's
+  # tenant mode, as a seat setup runs it: it creates the client
+  # fora-console-tenant-seat-a2 in the publishers' instance and writes the
+  # console's credentials file for that seat into console-tenants.
+  console-b-oidc-init:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["sh", "/zitadel/bootstrap.sh"]
+    user: "0"
+    environment:
+      ZITADEL_INSTANCE_ROLE: tenant
+      ZITADEL_BASE_URL: http://zitadel:8080
+      ZITADEL_INSTANCE_HOST: zitadel-publishers
+      ZITADEL_PAT_FILE: /publishers/bootstrap.pat
+      TENANT_ID: tenant-seat-a2
+      TENANT_CONSOLE_ORIGIN: *console-b-origin
+      CONSOLE_OUT_DIR: /tenants
+    volumes:
+      - ./deploy/zitadel/bootstrap:/zitadel:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
+      - zitadel-publishers:/publishers:ro
+      - console-tenants:/tenants
+    depends_on:
+      zitadel-publishers-init:
         condition: service_completed_successfully
 
   identity:
@@ -1861,11 +2211,19 @@ services:
     # Broker/Exchange resolve from the signed Signature-Agent header. The distroless
     # nonroot default cannot bind a privileged port; e2e overrides it.
     user: "0"
+    # Sign-up reads each new agent's key directory at its public address, under
+    # foramcp.org, before it hands the agent out, as the Broker and the
+    # Exchanges read it: through the wildcard-DNS sidecar, the TLS front and the
+    # capture proxy, back to this service.
+    dns: *wildcard-dns
     # Its requests to the Broker and the Exchanges run through the capture
     # proxy; see x-through-capture-proxy.
     extra_hosts: *through-capture-proxy
     environment:
       IDENTITY_ADDR: ":80"
+      # The certificate ask's listener, which the TLS front's ask router asks
+      # (tests/e2e/acme/Caddyfile).
+      IDENTITY_ASK_ADDR: ":8087"
       IDENTITY_DSN: "postgres://fora:fora@postgres:5432/identity?sslmode=disable"
       IDENTITY_LOG_LEVEL: "INFO"
       VAULT_ADDR: "http://identity-vault:8200"
@@ -1874,29 +2232,20 @@ services:
       VAULT_TOKEN: *identity-vault-token
       IDENTITY_KV_MOUNT: *identity-kv-mount
       IDENTITY_BASE_DOMAIN: "foramcp.org"
-      IDENTITY_WELLKNOWN_SCHEME: "https"
       IDENTITY_OIDC_ISSUER: "http://zitadel:8080"
       IDENTITY_OIDC_CLIENT_ID_FILE: "/bootstrap/identity_client_id"
       IDENTITY_OIDC_CLIENT_SECRET_FILE: "/bootstrap/identity_client_secret"
       IDENTITY_OIDC_SCOPES: "openid profile email"
       <<: *identity-auth
-      IDENTITY_MCP_BROKER_URL: "http://broker:8082"
+      IDENTITY_MCP_BROKER_URL: "https://broker:8082"
       # No Exchange is configured, deliberately: the account tools take the
       # target per call and resolve its endpoint from that Exchange's own
-      # manifest. What IS set is the policy — which Exchanges this deployment
-      # will speak to at all. It names all four in this stack, so the lever is
-      # exercised in its production posture rather than left empty; another
-      # Exchange added to this file has to be added here too.
-      IDENTITY_MCP_EXCHANGE_ALLOWLIST: "exchange:8081,exchange-b:8081,exchange-c:8081,exchange-d:8081"
-      IDENTITY_MCP_WELLKNOWN_SCHEME: "http"
-      # The report leg fetches the offer's exchange well-known over the private
-      # compose network, so allow private targets (as the exchanges/broker do).
-      # The SSRF guard is SDK-owned and reads these two flags; the old
-      # FORA_FETCH_INSECURE_ALLOW_PRIVATE knob left with the in-repo guard.
-      # Both MUST stay unset in production.
-      SKIP_SSRF: "true"
-      ALLOW_INSECURE: "true"
-      # Trusts the local CA tls-keygen mints (x-tls-ca-bundle).
+      # manifest. No Exchange allowlist is set either, which is the posture the
+      # deployment runs: an agent may reach any compatible Exchange, and that
+      # Exchange's own registration rules decide.
+      # The report leg fetches the offer's exchange well-known through the SDK's
+      # guarded client, with the SSRF guard and the https-only check on.
+      # Trusts the stack's ACME CA (x-tls-ca-bundle).
       SSL_CERT_FILE: *tls-ca-bundle
     volumes:
       - zitadel-bootstrap:/bootstrap:ro
@@ -1912,7 +2261,7 @@ services:
     # no wget/curl (same as exchange/broker). Readiness is gated by the harness,
     # which polls /healthz before driving the MCP endpoint.
     depends_on:
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       postgres:
         condition: service_healthy
@@ -1945,35 +2294,53 @@ services:
       CONSOLE_SESSION_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
       CONSOLE_SIGNING_KEY_FILE: "/keys/console-signing-key.pem"
       CONSOLE_PUBLIC_ORIGIN: *console-origin
-      # The https origin the console signs its Exchange calls as; the capture
-      # proxy answers https for "console" and forwards to this service.
+      # The https origin the console signs its Exchange calls as; the stack's TLS
+      # front answers https for "console" and forwards to this service.
       CONSOLE_DIRECTORY_ORIGIN: "https://console"
       # Publishers sign in through their own Zitadel instance.
       CONSOLE_OIDC_ISSUER: "http://zitadel-publishers:8080"
       CONSOLE_OIDC_CLIENT_ID_FILE: "/console-oidc/console_client_id"
       CONSOLE_OIDC_CLIENT_SECRET_FILE: "/console-oidc/console_client_secret"
       CONSOLE_OIDC_SCOPES: "openid profile email"
-      CONSOLE_OIDC_REDIRECT_URL: "http://console:8085/auth/callback"
-      CONSOLE_EXCHANGE_URL: "http://exchange:8081"
-      CONSOLE_EXCHANGE_DOMAIN: "exchange:8081"
-      CONSOLE_EXCHANGE_WBA_URL: "http://exchange:8081/.well-known/http-message-signatures-directory"
+      CONSOLE_OIDC_REDIRECT_URL: "https://console:8085/auth/callback"
+      # One credentials file per further tenant hostname: the seat directory's
+      # console folder, as on a deployment. console-b-oidc-init writes the
+      # second seat's and seat-console-init the fourth seat's; the console
+      # reads the directory on every refresh.
+      CONSOLE_TENANT_CREDENTIALS_DIR: "/seats/console"
+      # The tenant lookup answers each tenant's Exchange hostname, which the
+      # generated files name and every call carries as its Host. The current
+      # tenant's is exchange:8081, the second's second-seat.exchange.example,
+      # called at port 8081 like this address. Both names reach exchange-a
+      # through the capture proxy (x-through-capture-proxy), and the Exchange
+      # selects the tenant by the Host.
+      CONSOLE_EXCHANGE_URL: "https://exchange:8081"
       CONSOLE_CONTRIBUTOR_HOST: "catalog-contributor-e2e"
       CONSOLE_EDGE_RELEASE_REF: "e2e"
       CONSOLE_SUPPORT_EMAIL: "help@exchange.example"
-      CONSOLE_FETCH_SCHEME: "http"
-      # The console reads publishers' own sites over this private network, so
-      # the address guard and the plaintext refusal are both relaxed here. Both
-      # MUST stay unset in production.
-      SKIP_SSRF: "true"
-      ALLOW_INSECURE: "true"
-      # Trusts the local CA tls-keygen mints (x-tls-ca-bundle).
+      # The console reads publishers' own sites over https, with the SSRF guard
+      # on.
+      # Trusts the stack's ACME CA (x-tls-ca-bundle).
       SSL_CERT_FILE: *tls-ca-bundle
+      # The status listener (:8086) serves TLS only, under the stack's private
+      # CA (internal-tls), as on a deployment.
+      CONSOLE_STATUS_TLS_CERT_FILE: "/status-tls/status-tls.crt"
+      CONSOLE_STATUS_TLS_KEY_FILE: "/status-tls/status-tls.key"
     volumes:
       - console-oidc:/console-oidc:ro
       - console-keys:/keys:ro
+      - console-tenants:/seats/console:ro
       - tls-ca:/tls-ca:ro
+      - console-status-tls:/status-tls:ro
+    # console-b is the second tenant hostname and console-c the fourth seat's.
+    # The console picks the tenant from the request's Host. Both are reached
+    # over https through the TLS front, whose capture proxy forwards each here
+    # by its name.
+    networks:
+      default:
+        aliases: [console-b, console-c]
     depends_on:
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       dns:
         condition: service_healthy
@@ -1981,7 +2348,11 @@ services:
         condition: service_healthy
       zitadel-publishers-init:
         condition: service_completed_successfully
+      console-b-oidc-init:
+        condition: service_completed_successfully
       console-keygen:
+        condition: service_completed_successfully
+      internal-tls:
         condition: service_completed_successfully
 
   console-keygen:
@@ -1993,6 +2364,7 @@ services:
     user: "0"
     volumes:
       - ./deploy/console-keys/keygen.sh:/console-keygen.sh:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
       - console-keys:/keys
 
   # The automatic catalog importer, shaped as the production template shapes it
@@ -2010,9 +2382,8 @@ services:
   # key-directories, which mounts the same key file to publish the public half;
   # no other service mounts it, the Exchange included.
   #
-  # SKIP_SSRF and ALLOW_INSECURE let the sitemap fetch reach the publisher sites
-  # on this private, plain-http network, as they let every other service here
-  # fetch over it. Both MUST stay unset in production.
+  # The sitemap fetch reaches the publisher sites over https, with the SSRF
+  # guard on.
   importer:
     build:
       context: .
@@ -2023,13 +2394,21 @@ services:
     profiles: ["importer"]
     restart: "no"
     dns: *wildcard-dns
+    # Each push goes to its seat's own hostname over https, through the capture
+    # proxy, as a deployment's importer reaches its Exchange's public names; see
+    # x-through-capture-proxy.
+    extra_hosts: *through-capture-proxy
     environment:
       EXCHANGE_DSN: "postgres://fora:fora@postgres:5432/fora?sslmode=disable"
-      EXCHANGE_DOMAIN: "exchange:8081"
       EXCHANGE_LOG_LEVEL: "INFO"
-      # Dialled at the exchange's own address on this network, the authority
-      # every other contributor's push here is signed over.
-      IMPORT_EXCHANGE_URL: "http://exchange:8081"
+      # The importer reads every seat from exchange-a's database and pushes to
+      # each active one at https://<its hostname>. That database holds three
+      # active seats: exchange-a's own (exchange:8081) and the two hosted seats
+      # its boot fixture declares (second-seat.exchange.example and
+      # third-seat.exchange.example). All three resolve to the TLS front, whose
+      # capture proxy forwards them to exchange-a, and the Exchange selects the seat by
+      # the Host. So one run visits every seat; a seat with no eligible listing
+      # is sent nothing.
       IMPORT_KEY_FILE: "/keys/contributor-key.json"
       # The binary's own defaults, written out as the production template does.
       IMPORT_REQUEST_TIMEOUT: "10s"
@@ -2038,10 +2417,82 @@ services:
       IMPORT_MAX_RESOURCES: "10000"
       IMPORT_LISTING_TIMEOUT: "5m"
       <<: *terms-denomination
-      SKIP_SSRF: "true"
-      ALLOW_INSECURE: "true"
+      # Trusts the stack's ACME CA (x-tls-ca-bundle).
+      SSL_CERT_FILE: *tls-ca-bundle
     volumes:
+      - tls-ca:/tls-ca:ro
       - ./tests/e2e/harness/fixtures/catalog_contributor_key.json:/keys/contributor-key.json:ro
+
+  # The seat setup program (src/exchange/cmd/fora-seat), shaped as the
+  # production template shapes it: the Exchange's own image through its seat
+  # entrypoint, as root, behind a profile so `docker compose up` never starts
+  # it, with the whole seat directory mounted at /seats. The deployment values
+  # are the ones the matching services here have: exchange-a's own domain,
+  # the console's issuer and status route, and no legal path (this stack
+  # serves no shared terms page). It is a job: the runner runs it once per
+  # subcommand (harness/seat_setup.py) from this definition and the image the
+  # running exchange service was built from, as it runs the importer. The
+  # fourth seat's two hostnames resolve to the TLS front, as a seat's public
+  # hostnames resolve to the platform's address, so the DNS check finds them
+  # there and the https checks trust the stack's CA. Only those two: the
+  # console's status route is reached by its service name, on its own port,
+  # which the proxy does not serve.
+  seat-setup:
+    build:
+      context: .
+      dockerfile: src/exchange/Dockerfile
+      target: e2e
+      args: *go-build-args
+    entrypoint: ["/fora-seat"]
+    user: "0"
+    profiles: ["seat-setup"]
+    restart: "no"
+    extra_hosts:
+      fourth-seat.exchange.example: *tls-front-address
+      console-c: *tls-front-address
+    environment:
+      EXCHANGE_DSN: "postgres://fora:fora@postgres:5432/fora?sslmode=disable"
+      EXCHANGE_LOG_LEVEL: "INFO"
+      SEAT_DIR: "/seats"
+      EXCHANGE_DOMAIN: "exchange:8081"
+      CONSOLE_OIDC_ISSUER: "http://zitadel-publishers:8080"
+      # The console's status listener, TLS under the stack's private CA, which
+      # the run trusts alone for it.
+      CONSOLE_STATUS_URL: "https://console:8086/tenants"
+      CONSOLE_STATUS_CA_FILE: "/internal-ca/ca.pem"
+      SSL_CERT_FILE: *tls-ca-bundle
+    volumes:
+      - seats:/seats
+      - console-tenants:/seats/console
+      - tls-ca:/tls-ca:ro
+      - internal-ca:/internal-ca:ro
+
+  # The bootstrap's tenant mode for the fourth seat, tenant-seat-a4, which the
+  # seat setup runs between its prepare and activate phases: the sign-in client
+  # of console-c in the publishers' instance, and the seat's credentials file.
+  # A job like seat-setup, run by the runner (harness/seat_setup.py). The
+  # origin has the scheme of the console's own public origin, https, which the
+  # console requires of every tenant origin, as console-b's has. The program's
+  # checks reach console-c over https, through the TLS front.
+  seat-console-init:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["sh", "/zitadel/bootstrap.sh"]
+    user: "0"
+    profiles: ["seat-setup"]
+    restart: "no"
+    environment:
+      ZITADEL_INSTANCE_ROLE: tenant
+      ZITADEL_BASE_URL: http://zitadel:8080
+      ZITADEL_INSTANCE_HOST: zitadel-publishers
+      ZITADEL_PAT_FILE: /publishers/bootstrap.pat
+      TENANT_ID: tenant-seat-a4
+      TENANT_CONSOLE_ORIGIN: https://console-c:8085
+      CONSOLE_OUT_DIR: /tenants
+    volumes:
+      - ./deploy/zitadel/bootstrap:/zitadel:ro
+      - ./scripts/lib/private-key.sh:/scripts/lib/private-key.sh:ro
+      - zitadel-publishers:/publishers:ro
+      - console-tenants:/tenants
 
   # ───── Web Bot Auth conformance oracle (TypeScript) ─────────────
   # Cloudflare's web-bot-auth library behind POST /sign, /verify and /import (and
@@ -2067,19 +2518,12 @@ services:
       # version tests/e2e/pyproject.toml pins, so no sibling build-context is
       # mirrored in.
     environment:
-      # The harness now drives some paths through the SDK's own FORA client, and
-      # that client refuses to dial anything the rule below does not permit.
-      # SKIP_SSRF drops the dial-time address guard, which would otherwise refuse
-      # this network's private addresses; ALLOW_INSECURE permits plaintext http,
-      # which every service here serves. The Go FORA services that dial out already
-      # set both for the same reason — exchange, exchange-b, exchange-c, broker and
-      # identity. The runner did not, because its calls used to bypass the guard
-      # entirely by not going through the SDK. Those six are the whole set: a
-      # reader auditing which containers run with the address guard off should not
-      # have to take "all of them" on trust.
-      SKIP_SSRF: "true"
-      ALLOW_INSECURE: "true"
-      # Trusts the local CA tls-keygen mints (x-tls-ca-bundle).
+      # The harness drives its calls through the SDK's own FORA client, with the
+      # SSRF guard and the https-only check on: the stack's peers have public
+      # addresses (scripts/e2e-stack.sh) and every party is reached over https.
+      # A test that must reach a plain-http service gives the call a client of
+      # its own.
+      # Trusts the stack's ACME CA (x-tls-ca-bundle).
       SSL_CERT_FILE: *tls-ca-bundle
       # The CA alone, for the harness to build a context that trusts nothing
       # else (tests/e2e/harness/local_ca.py).
@@ -2097,12 +2541,11 @@ services:
       IDENTITY_VAULT_ROOT_TOKEN: *identity-vault-root-token
       # exchange-a's Ed25519 delivery-URL signing key, the private half of the
       # key it publishes in its WBA directory. The Lambda@Edge suite signs its
-      # own delivery URLs with it because that runtime cannot be handed one the
-      # Exchange minted: CloudFront terminates TLS, so the Lambda adapter always
-      # rebuilds the request URL as https, while the Exchange here mints its
-      # delivery URLs on http demo domains and the signature covers the scheme.
-      # The verify side stays the production path — the edge resolves the key by
-      # thumbprint from the Exchange's directory over the network.
+      # own delivery URLs with it because no Exchange here sells that runtime's
+      # publisher, so no purchase issues one, and the expired-URL cases need a
+      # URL no Exchange would issue. The verify side stays the production path:
+      # the edge resolves the key by thumbprint from the Exchange's directory
+      # over the network.
       FORA_EXCHANGE_ED25519_PEM_FILE: "/rsa-keys/ed25519-private.pem"
     volumes:
       # Read-only, for the signing key named above. Written by the rsa-keygen
@@ -2125,6 +2568,14 @@ services:
       # because COPY brought .gitkeep in, so the write succeeds and the Broker
       # never sees a byte.
       - revocations:/runner/harness/revocations
+      # The seat directory, read and written the way the seat setup program
+      # sees it: the Broker's registry file, which the runtime-publish test
+      # writes; the key, proxy and credentials files the seat setup tests read;
+      # and the key copies of exchange-a's boot-fixture seats, which
+      # test_exchange_keys.py reads. The console folder is the console-tenants
+      # volume, at the path the program sees it.
+      - seats:/seats
+      - console-tenants:/seats/console
       # Read-only, for each login-provider instance's admin token, which the
       # suites mint each test's own user with (harness/publisher_accounts.py):
       # the developers' instance's (zadmin.pat) for the MCP agents, the
@@ -2137,7 +2588,7 @@ services:
     # publisher-site hosts the way the Exchanges do: the publisher suites read a
     # buying agent's key directory at the agent's own host.
     dns: *wildcard-dns
-    # https to every party reaches the capture proxy, as in the services; see
+    # https to every party reaches the TLS front, as in the services; see
     # x-through-capture-proxy for why the admin listeners are reached by
     # their -admin aliases instead.
     extra_hosts: *through-capture-proxy
@@ -2148,7 +2599,7 @@ services:
     depends_on:
       wba-oracle-ts:
         condition: service_healthy
-      capture-proxy:
+      tls-front:
         condition: service_healthy
       exchange:
         condition: service_started
@@ -2174,6 +2625,8 @@ services:
         condition: service_healthy
       lambda-edge-no-wba:
         condition: service_healthy
+      seat-a4-edge:
+        condition: service_healthy
       key-directories:
         condition: service_healthy
       agent-directory:
@@ -2193,9 +2646,12 @@ services:
 # scripts/e2e-stack.sh, which also sets the two variables this file reads:
 #   FORA_E2E_NETWORK  the network's name, which is the compose project's name;
 #   FORA_E2E_NET      the first three octets of the network's /24.
-# Every stack gets a /24 of its own, allocated by the Docker daemon from its
-# address pools, so two stacks never claim the same subnet. The address plan is
-# the same in each, only the prefix differs:
+# Every stack gets a /24 of its own from public address space (STACK_BLOCK in
+# that script; the header says why), and the Docker daemon refuses an
+# overlapping subnet, so two stacks never claim the same one. The SDK's SSRF
+# guard refuses every private range, so a stack's peers have public addresses,
+# as a real deployment's do. The address plan is the same in each stack, only
+# the prefix differs:
 #   .0/25 (.1-.127)   Docker's automatic range (--ip-range): every container
 #                     that names no address of its own;
 #   .153              the wildcard-DNS sidecar (x-wildcard-dns);
@@ -2203,10 +2659,14 @@ services:
 #   .184              agent-directory, which serves the agents.example zone;
 #   .185              sites, which serves the sites.example zone;
 #   .186              the Exchange impostor (misbehaving-exchange);
-#   .187              the capture proxy, which the x-through-capture-proxy
-#                     hosts entries point at (x-capture-proxy-address) and the
-#                     sidecar answers all three zones with; it routes each zone
-#                     on to the service above that serves it (CAPTURE_ZONES);
+#   .187              the TLS front, which the x-through-capture-proxy hosts
+#                     entries point at (x-tls-front-address) and the sidecar
+#                     answers all four zones with; the capture proxy behind it
+#                     routes each zone on to the service above that serves it
+#                     (CAPTURE_ZONES);
+#   .188              the capture proxy, behind the TLS front, which the edges
+#                     and the sites service believe X-Forwarded-Proto from
+#                     (x-capture-proxy-address);
 #   .211              the ledger (tigerbeetle), which every Exchange dials by
 #                     address (EXCHANGE_BILLING_TB_ADDRESS): the TigerBeetle
 #                     client does not resolve hostnames;
@@ -2234,6 +2694,10 @@ volumes:
   zitadel-systemapi:
   zitadel-publishers:
   console-oidc:
+  # The console's credentials files, one per further tenant hostname: the seat
+  # directory's console/ folder. Written by console-b-oidc-init and
+  # seat-console-init, read by the console and the seat setup program.
+  console-tenants:
   # The console's Ed25519 signing key, minted at stack-up and never committed.
   # The console reads the private half and publishes the public one at its own
   # key directory, which the Exchange fetches.
@@ -2241,14 +2705,32 @@ volumes:
   # The ledger's data file. `make e2e-down` runs `down -v`, which deletes it, so
   # each stack starts with an empty ledger.
   tigerbeetle-data:
-  # The local CA, minted at stack-up by tls-keygen and never committed: the CA
-  # certificate and the bundle every client trusts it through.
+  # The stack's trust anchor, the root of its ACME CA, which acme-trust writes
+  # at stack-up and nothing commits: the root and the bundle every client
+  # trusts it through.
   tls-ca:
-  # The capture proxy's TLS certificate and private key, from the same one-shot.
-  # Only the proxy mounts it.
-  tls-proxy-keys:
+  # Pebble's image's certificate folder: the test certificate its ACME directory
+  # serves under, and the CA the front and acme-trust verify that by.
+  acme-ca:
+  # Elasticsearch's CA certificate, for the index's clients, and its certificate
+  # and key, which only Elasticsearch mounts; both from es-certs.
+  es-ca:
+  es-tls:
+  # The stack's private CA for its internal TLS listeners, for their clients,
+  # and the console status listener's certificate and key, which only the
+  # console mounts; both from internal-tls.
+  internal-ca:
+  console-status-tls:
+  # The mail server's certificate and key, which mailpit-cert obtains over ACME
+  # and only mailpit mounts besides it.
+  mailpit-tls:
   # The Broker's revocation file, shared with the runner; see the broker service.
   revocations:
+  # The seat directory (tenants/, proxy/, broker/, locks/), as a deployment
+  # keeps it under /var/lib/fora/seats. Its console/ folder is the
+  # console-tenants volume above, mounted at console/ by everything that reads
+  # or writes that folder, so the tenant-mode init steps keep their own mount.
+  seats:
   # The Elasticsearch node's data, and the read-only API key es-seed mints, which
   # only broker-es reads.
   es-data:

@@ -2,25 +2,16 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 )
-
-// defaultTenantDomain resolves the single default tenant's domain the Register
-// flow reads its activation policy from: EXCHANGE_DEFAULT_TENANT, falling back to
-// EXCHANGE_DOMAIN when the operator's tenant domain and the Exchange domain
-// coincide (ADR-021 §5 decision 1).
-func defaultTenantDomain() string {
-	return runhttp.EnvOr("EXCHANGE_DEFAULT_TENANT", exchangeDomain())
-}
 
 // tenantBoot is what the tenant boot step acts on.
 type tenantBoot struct {
@@ -33,16 +24,26 @@ type tenantBoot struct {
 	ledgerCurrencies []string
 	// fixture is the boot fixture's plan, nil when none is configured.
 	fixture *service.BootPlan
+	// accounts is the Postgres system of record, whose accounts without a seat
+	// the registrations step assigns; nil when the SoR keeps nothing between
+	// starts.
+	accounts service.UnownedAccounts
+	// seat is what the one-time steps resolve the current seat from
+	// (bootSettings.seat).
+	seat service.CurrentTenantSettings
 }
 
 // bootTenantConfig runs the tenant boot steps, in this order. It parses the
 // EXCHANGE_DEFAULT_AGENT_CREDIT configuration (unset means no grant), whose
 // malformed values fail boot. It then creates what the boot fixture declares and
-// is not stored yet, if one is configured, and finally surfaces a missing
-// default tenant (warns and continues — a deployment may seed tenants after the
-// process starts). Credits come first so a bad credit setting stops the boot
-// before the fixture writes anything; the fixture comes before the warning so
-// the warning reports what the fixture left. The parsed credits are returned for
+// is not stored yet, if one is configured, and finally runs the one-time
+// current-seat step, the one-time step that gives that seat its ledger
+// namespace, the one-time step that gives that seat the request claims stored
+// without a seat, and the one-time step that moves the registrations to that
+// seat.
+// Credits come first so a bad credit setting stops the boot before the fixture
+// writes anything; the steps come after the fixture, so a deployment whose
+// fixture declares its seat finds it there. The parsed credits are returned for
 // ExchangeConfig.DefaultAgentCredits; nothing is written to the seat, so the
 // credit applies whenever the seat is created.
 //
@@ -58,27 +59,55 @@ func bootTenantConfig(ctx context.Context, logger *slog.Logger, b tenantBoot) (m
 	if err := applyBootFixture(ctx, logger, b); err != nil {
 		return nil, err
 	}
-	warnIfDefaultTenantMissing(ctx, logger, repo.NewTenantReadRepo(b.queries))
+	runner := db.PoolRunner{Pool: b.pool}
+	for _, step := range oneTimeSteps(ctx, b, b.seat) {
+		ran, attrs, err := step.run(runner)
+		if err != nil {
+			return nil, fmt.Errorf("%s step: %w", step.name, err)
+		}
+		if ran {
+			logger.Info(step.name+" step ran", attrs...)
+		}
+	}
 	return credits, nil
 }
 
-// warnIfDefaultTenantMissing probes the configured default tenant at boot and
-// logs a clear warning if it is not seeded yet. It deliberately does NOT fail
-// boot: a deployment may seed tenants after the process starts, and the first
-// Register then succeeds. Without this probe an unseeded default tenant surfaces
-// only as an error on the first Register; the warning makes the setup gap
-// visible at startup instead.
-func warnIfDefaultTenantMissing(ctx context.Context, logger *slog.Logger, tenants repo.TenantReadRepo) {
-	domain := defaultTenantDomain()
-	_, err := tenants.ByDomain(ctx, domain)
-	switch {
-	case err == nil:
-		return
-	case errors.Is(err, repo.ErrTenantNotFound):
-		logger.Warn("default tenant not found yet — Register will fail until it is seeded",
-			"default_tenant_domain", domain)
-	default:
-		logger.Warn("could not verify default tenant at boot",
-			"default_tenant_domain", domain, "err", err)
+// oneTimeStep is a one-time boot step: the name its error and its log line
+// carry, and a call that runs it or skips it when it has run. The call returns
+// whether the step ran and the attributes to log when it did. A refusal stops
+// the boot.
+type oneTimeStep struct {
+	name string
+	run  func(runner db.TxRunner) (ran bool, attrs []any, err error)
+}
+
+// oneTimeSteps are the one-time boot steps on the current seat, in the order
+// they run: fill the current seat's row, give it the empty ledger namespace
+// when it has none, give it the request claims stored without a seat, and move
+// the registrations and the system-of-record accounts to it.
+func oneTimeSteps(ctx context.Context, b tenantBoot, settings service.CurrentTenantSettings) []oneTimeStep {
+	return []oneTimeStep{
+		{"current-seat", func(r db.TxRunner) (bool, []any, error) {
+			ran, err := service.RunCurrentTenantStep(ctx, r, settings)
+			return ran, []any{
+				"exchange_domain", settings.ExchangeDomain,
+				"console_hostname", settings.ConsoleHostname,
+			}, err
+		}},
+		{"ledger-namespace", func(r db.TxRunner) (bool, []any, error) {
+			res, err := service.RunCurrentTenantLedgerNamespaceStep(ctx, r, settings)
+			return res.Ran, []any{"tenant_id", res.TenantID, "empty_namespace_assigned", res.Assigned}, err
+		}},
+		{"request-claims", func(r db.TxRunner) (bool, []any, error) {
+			res, err := service.RunCurrentTenantRequestClaimsStep(ctx, r, settings)
+			return res.Ran, []any{"tenant_id", res.TenantID, "claims", res.Assigned}, err
+		}},
+		{"agent-registrations", func(r db.TxRunner) (bool, []any, error) {
+			res, err := service.RunAgentRegistrationsStep(ctx, r, settings, b.accounts)
+			return res.Ran, []any{
+				"tenant_id", res.TenantID,
+				"registrations", res.Registrations, "accounts", res.Accounts,
+			}, err
+		}},
 	}
 }

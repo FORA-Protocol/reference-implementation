@@ -16,9 +16,15 @@ type ValidationOutcome string
 const (
 	ValidationOutcomeValidated         ValidationOutcome = "VALIDATED"
 	ValidationOutcomeRejectedFields    ValidationOutcome = "REJECTED_FIELDS"
-	ValidationOutcomeRejectedTolerance ValidationOutcome = "REJECTED_TOLERANCE"
 	ValidationOutcomeRejectedBillingID ValidationOutcome = "REJECTED_BILLING_ID"
 	ValidationOutcomeRejectedTimestamp ValidationOutcome = "REJECTED_TIMESTAMP"
+	// ValidationOutcomeRejectedTolerance is no longer produced. A report is now
+	// accepted whatever quantity it states: the pinned protocol says the
+	// reported quantity is unrestricted, so no difference from the estimate, and
+	// no zero or negative value, is a reason to refuse one. The constant stays
+	// because the PG enum still carries the value and historical rows still hold
+	// it.
+	ValidationOutcomeRejectedTolerance ValidationOutcome = "REJECTED_TOLERANCE"
 	// ValidationOutcomeRejectedWindow is no longer produced. A report is now
 	// accepted whatever the time: rejecting a late report left the obligation
 	// PENDING, and a PENDING obligation past its deadline is what the execute

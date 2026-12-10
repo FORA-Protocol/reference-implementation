@@ -10,6 +10,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/pagefetch"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/publicerr"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/termspreset"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // File names, which are also the download paths a page links to.
@@ -90,7 +91,11 @@ func NewBuilder(d Deployment, pages PageReader, defaults termspreset.Source) *Bu
 // registration is the source, and the same registration produces the same
 // files a week later.
 func (b *Builder) Build(ctx context.Context, s Site) (Bundle, error) {
-	manifest, err := Manifest(b.deployment, s)
+	t, err := exchangeOf(ctx)
+	if err != nil {
+		return Bundle{}, err
+	}
+	manifest, err := Manifest(ctx, b.deployment, s)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -98,7 +103,7 @@ func (b *Builder) Build(ctx context.Context, s Site) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	edge, err := b.edgeConfig(s)
+	edge, err := b.edgeConfig(t, s)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -106,7 +111,7 @@ func (b *Builder) Build(ctx context.Context, s Site) (Bundle, error) {
 		Name: FileManifest, ContentType: "application/json", Body: pretty,
 		Description: "Serve this at " + s.Domain + "/.well-known/fora.json.",
 	}}}
-	pkg, err := b.edgePackage(s)
+	pkg, err := b.edgePackage(t, s)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -143,11 +148,11 @@ func (b *Builder) Build(ctx context.Context, s Site) (Bundle, error) {
 // is not a reason to refuse them their discovery document: they get the
 // configuration file and the written procedure, which is where every publisher
 // was before the packages existed.
-func (b *Builder) edgePackage(s Site) (*File, error) {
+func (b *Builder) edgePackage(t tenant.Tenant, s Site) (*File, error) {
 	if !b.packages.Available() {
 		return nil, nil
 	}
-	settings, err := b.edgeSettings(s)
+	settings, err := b.edgeSettings(t, s)
 	if err != nil {
 		return nil, err
 	}
@@ -197,16 +202,17 @@ type edgeConfigNotes struct {
 	Keys    string `json:"keys"`
 }
 
-// edgeConfig renders the settings this site's edge package needs.
+// edgeConfig renders the settings this site's edge package needs, naming the
+// Exchange of the tenant t.
 //
 // No key material is in it, and that is the design rather than an omission: the
 // package verifies a delivered address against the Exchange's public keys,
 // which it fetches from the address named here. Nothing secret ever reaches a
 // publisher, and a key rotation needs no redeploy on their side.
-func (b *Builder) edgeConfig(s Site) ([]byte, error) {
+func (b *Builder) edgeConfig(t tenant.Tenant, s Site) ([]byte, error) {
 	body := edgeConfigBody{
-		ExchangeURL:    b.deployment.ExchangeEndpoint,
-		ExchangeWBAURL: b.deployment.ExchangeWBAURL,
+		ExchangeURL:    t.ExchangeURL,
+		ExchangeWBAURL: t.KeyDirectoryURL,
 		EnforceBinding: "true",
 		LicensedPaths:  s.ContentPathScope,
 		Notes: edgeConfigNotes{
@@ -228,8 +234,8 @@ func (b *Builder) edgeConfig(s Site) ([]byte, error) {
 // configuration file shows them to a person; this is what goes into the
 // package. Both come from edgeConfig, so the file a publisher reads and the
 // settings their function runs on cannot say different things.
-func (b *Builder) edgeSettings(s Site) (map[string]string, error) {
-	raw, err := b.edgeConfig(s)
+func (b *Builder) edgeSettings(t tenant.Tenant, s Site) (map[string]string, error) {
+	raw, err := b.edgeConfig(t, s)
 	if err != nil {
 		return nil, err
 	}

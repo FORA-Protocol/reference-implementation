@@ -12,14 +12,22 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/session"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // returnTo is what a sign-in carries across the trip to the provider: the path
-// to come back to, so a link into a deep page survives the trip. It is always a
-// path on this console, checked by safeReturn before it is sealed.
+// to come back to, so a link into a deep page survives the trip, and the
+// console hostname the sign-in started on. The path is always a path on this
+// console, checked by safeReturn before it is sealed.
 type returnTo struct {
 	Path string `json:"path"`
+	Host string `json:"host"`
 }
+
+// errOtherHost is a callback on another hostname than the one its sign-in
+// started on. The code is never exchanged, and the sign-in starts again on this
+// hostname.
+var errOtherHost = errors.New("auth: the sign-in started on another console hostname")
 
 // Route paths.
 const (
@@ -33,28 +41,20 @@ const (
 )
 
 // Upstream is the login provider: it signs a person in, and ends their session
-// there when they sign out.
-type Upstream interface {
-	oidcup.Authenticator
-	oidcup.Logouter
-	// Issuer is the provider's issuer. It is the only one a session may carry:
-	// a deployment that moves its publishers to another provider ends every
-	// session sealed under the old one.
-	Issuer() string
-}
+// there when they sign out. It is declared in the tenant package, because each
+// console hostname has its own.
+type Upstream = tenant.Upstream
 
 // Handler serves the sign-in and sign-out routes and gates every other page.
+//
+// Each console hostname has its own login client. The handler holds none of
+// them: every route takes the client of the request's tenant, which the tenant
+// middleware put in the request context.
 type Handler struct {
-	// flow is the trip to the login provider and back.
-	flow     *oidcup.Flow[returnTo]
-	upstream oidcup.Logouter
 	// issuer is the provider's issuer, the only one a session may carry.
 	issuer   string
 	accounts repo.AccountRepo
 	cookies  cookieWriter
-	// signedOut is SignedOutPath as an absolute address on this console, the
-	// form the provider needs to send the browser back to it.
-	signedOut string
 	// renderSignedOut draws the page a sign-out ends on when the provider has
 	// no logout address to send the browser to.
 	renderSignedOut http.HandlerFunc
@@ -68,10 +68,11 @@ type Handler struct {
 
 // Config wires the handler.
 type Config struct {
-	Upstream Upstream
-	// PublicOrigin is the console's own address, which the post-logout
-	// address the provider sends the browser back to is built on.
-	PublicOrigin    string
+	// Upstream is the current tenant's configured login client. Only its
+	// issuer is kept: every hostname's client has that same issuer, and a
+	// session must name it. Each sign-in goes through the client of the
+	// request's own tenant.
+	Upstream        Upstream
 	RenderSignedOut http.HandlerFunc
 	Accounts        repo.AccountRepo
 	Codec           *session.Codec
@@ -91,8 +92,6 @@ func New(cfg Config) (*Handler, error) {
 		return nil, errors.New("auth: an upstream authenticator is required")
 	case cfg.Upstream.Issuer() == "":
 		return nil, errors.New("auth: the upstream must name its issuer")
-	case cfg.PublicOrigin == "":
-		return nil, errors.New("auth: the console's public origin is required")
 	case cfg.RenderSignedOut == nil:
 		return nil, errors.New("auth: a signed-out page renderer is required")
 	case cfg.Accounts == nil:
@@ -108,20 +107,10 @@ func New(cfg Config) (*Handler, error) {
 	if after == "" {
 		after = "/"
 	}
-	cookies := cookieWriter{codec: cfg.Codec, secure: cfg.SecureCookies, clk: cfg.Clk}
-	flow, err := oidcup.NewFlow[returnTo](oidcup.FlowConfig{
-		Upstream: cfg.Upstream, Jar: cookies, Cookie: flowCookie, TTL: flowTTL,
-	})
-	if err != nil {
-		return nil, err
-	}
 	return &Handler{
-		flow:            flow,
-		upstream:        cfg.Upstream,
 		issuer:          cfg.Upstream.Issuer(),
 		accounts:        cfg.Accounts,
-		cookies:         cookies,
-		signedOut:       strings.TrimSuffix(cfg.PublicOrigin, "/") + SignedOutPath,
+		cookies:         cookieWriter{codec: cfg.Codec, secure: cfg.SecureCookies, clk: cfg.Clk},
 		renderSignedOut: cfg.RenderSignedOut,
 		afterLogin:      after,
 		renderError:     cfg.RenderError,
@@ -136,10 +125,37 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+SignedOutPath, h.signedOutReturn)
 }
 
-// login starts a sign-in: the shared flow mints the state, the nonce and the
-// PKCE pair, seals them with the return path, and names the provider's address.
+// tenantOf is the request's tenant and the sign-in flow through its login
+// client. It answers 503 and reports false when the request carries no tenant
+// or the tenant has no client loaded. The tenant middleware answers 503 for
+// both before a request gets here; this keeps the handler from failing on a
+// nil client if it ever runs without it.
+func (h *Handler) tenantOf(w http.ResponseWriter, r *http.Request) (tenant.Tenant, *oidcup.Flow[returnTo], bool) {
+	t, ok := tenant.FromContext(r.Context())
+	if !ok || t.Upstream == nil {
+		h.renderError(w, r, http.StatusServiceUnavailable,
+			"Sign-in is not available on this address yet. Please try again in a minute.")
+		return tenant.Tenant{}, nil, false
+	}
+	flow, err := oidcup.NewFlow[returnTo](oidcup.FlowConfig{
+		Upstream: t.Upstream, Jar: h.cookies, Cookie: flowCookie, TTL: flowTTL,
+	})
+	if err != nil {
+		h.fail(w, r, "could not build the sign-in flow", err)
+		return tenant.Tenant{}, nil, false
+	}
+	return t, flow, true
+}
+
+// login starts a sign-in through the tenant's own login client: the shared
+// flow mints the state, the nonce and the PKCE pair, seals them with the
+// return path and the hostname, and names the provider's address.
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
-	dest, err := h.flow.Start(w, returnTo{Path: safeReturn(r.URL.Query().Get("next"))})
+	t, flow, ok := h.tenantOf(w, r)
+	if !ok {
+		return
+	}
+	dest, err := flow.Start(w, returnTo{Path: safeReturn(r.URL.Query().Get("next")), Host: t.ConsoleHostname})
 	if err != nil {
 		h.fail(w, r, "could not start the sign-in", err)
 		return
@@ -154,20 +170,36 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 // third party caused would carry a state this browser never minted, and
 // exchanging its code first would sign the person in as whoever that party
 // authenticated.
+//
+// A sign-in that started on another console hostname is sent back to this
+// hostname's sign-in, and its code is never exchanged. Its flow cookie is
+// host-only, so it reaches this hostname only if somebody carried it here. The
+// hostname is sealed in the flow's data, and the shared flow checks it right
+// after the state, before the provider is asked anything.
 func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
-	back, claims, err := h.flow.Finish(w, r)
+	t, flow, ok := h.tenantOf(w, r)
+	if !ok {
+		return
+	}
+	back, claims, err := flow.FinishChecked(w, r, func(sealed returnTo) error {
+		if sealed.Host != t.ConsoleHostname {
+			return errOtherHost
+		}
+		return nil
+	})
 	if err == nil {
 		// On success startSession has answered the request. Its refusals go
 		// through the same classification as the flow's, below.
-		err = h.startSession(w, r, claims, back.Path)
+		err = h.startSession(w, r, t.ClientID, claims, back.Path)
 	}
 	switch {
 	case err == nil:
 		return
-	case errors.Is(err, oidcup.ErrNoFlow):
-		// Expired, cleared, or a callback nobody started here. Sending them to
-		// /login rather than showing an error is right for the common case,
-		// which is a person who left the tab open too long.
+	case errors.Is(err, oidcup.ErrNoFlow), errors.Is(err, errOtherHost):
+		// Expired, cleared, a callback nobody started here, or one that
+		// started on another hostname. Sending them to /login rather than
+		// showing an error is right for the common case, which is a person who
+		// left the tab open too long.
 		http.Redirect(w, r, LoginPath, http.StatusFound)
 		return
 	case errors.Is(err, oidcup.ErrStateMismatch):
@@ -189,9 +221,18 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 // person around the sign-in forever. The refusal is classified as the
 // client's own refusal of the same token is, oidcup.ErrExchange, and the
 // callback answers both through one switch, so they get one answer.
+//
+// Claims whose azp is not this hostname's client, clientID, are refused the
+// same way, and so are claims with no azp: a token issued to another tenant's
+// client must not open a session here. The provider's client checks only the
+// token's audience, so this check is the console's own.
 func (h *Handler) startSession(
-	w http.ResponseWriter, r *http.Request, claims oidcup.Claims, returnTo string,
+	w http.ResponseWriter, r *http.Request, clientID string, claims oidcup.Claims, returnTo string,
 ) error {
+	if claims.AuthorizedParty != clientID {
+		return fmt.Errorf("%w: a sign-in issued to client %q, not %q",
+			oidcup.ErrExchange, claims.AuthorizedParty, clientID)
+	}
 	if claims.Issuer != h.issuer {
 		return fmt.Errorf("%w: a sign-in from issuer %q, not %q", oidcup.ErrExchange, claims.Issuer, h.issuer)
 	}
@@ -236,9 +277,16 @@ func (h *Handler) startSession(
 // A provider with no logout address leaves only the console's session to end.
 // Sending that browser to sign in would sign it straight back in, so it is
 // shown the signed-out page instead.
+//
+// The provider's logout goes through the tenant's own client and returns to
+// SignedOutPath on the hostname the sign-out was made on.
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	t, _, ok := h.tenantOf(w, r)
+	if !ok {
+		return
+	}
 	h.cookies.Clear(w, SessionCookie)
-	dest := h.upstream.LogoutURL(h.signedOut)
+	dest := t.Upstream.LogoutURL(t.ConsoleOrigin + SignedOutPath)
 	if dest == "" {
 		h.renderSignedOut(w, r)
 		return

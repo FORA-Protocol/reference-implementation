@@ -61,6 +61,42 @@ variable "origin_discovery_document" {
   }
 }
 
+variable "extra_origin_sites" {
+  description = "More origin hostnames for the demo publisher, each with its own discovery document: a map from the public full domain name to the JSON that hostname serves at /.well-known/fora.json. Each hostname is a second publisher site's origin, served by the same publisher container. Requires origin_hostname. Empty by default, which renders the bundle unchanged."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for host in keys(var.extra_origin_sites) : can(regex(local.hostname_pattern, host))])
+    error_message = "Each extra_origin_sites key must be a DNS name."
+  }
+
+  validation {
+    condition     = alltrue([for doc in values(var.extra_origin_sites) : try(jsondecode(doc).role == "ROLE_PUBLISHER", false)])
+    error_message = "Each extra_origin_sites value must be a publisher's fora.json: a JSON object whose role is ROLE_PUBLISHER."
+  }
+}
+
+variable "origin_publisher_ports" {
+  description = "The publisher container's port each origin hostname forwards to, for an origin hostname that must not get port 80. The container picks per port which pages and documents answer (deploy/publisher/nginx.conf), so a second publisher site gets its own landing page this way. A map from an origin hostname (origin_hostname or a key of extra_origin_sites) to the port. Empty by default: every origin hostname forwards to port 80."
+  type        = map(number)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for host in keys(var.origin_publisher_ports) : host == var.origin_hostname || contains(keys(var.extra_origin_sites), host)
+    ])
+    error_message = "Each origin_publisher_ports key must be origin_hostname or a key of extra_origin_sites."
+  }
+
+  validation {
+    condition     = alltrue([for port in values(var.origin_publisher_ports) : port == floor(port) && port >= 1 && port <= 65535])
+    error_message = "Each origin_publisher_ports value must be a TCP port number."
+  }
+}
+
 variable "static_wba_directories" {
   description = "Static Web Bot Auth key directories Caddy serves itself, for identities whose private keys deliberately never reach the VM, e.g. an operator-held smoke signer. A verifier resolves such a signer's key by fetching https://<hostname>/.well-known/http-message-signatures-directory. Map of hostname => that hostname's directory PRE-SIGNED, as the JSON object {body, content_digest, signature_input, signature}: body is the JWK Set document (public keys only), and the other three are the Content-Digest, Signature-Input and Signature header values of its response signatures — the WBA_SIGNED_DIRECTORY_JSON format the edge worker takes. The Web Bot Auth profile has a verifier take a key only from a directory response signed by that key for the host it fetched from, and this VM holds no key, so whoever holds the keys signs offline (gen-keys.sh does it for the stacks' identities, through src/exchange/cmd/fora-sign-directory). Caddy serves body byte for byte as application/http-message-signatures-directory+json, with the three headers. The plan checks the shape of every value, that content_digest is the digest of body, and that the signers are exactly the listed keys. It cannot verify the signatures, so signing for exactly this hostname, with every listed key, inside a window that has not closed, is the signer's responsibility. Each hostname needs its own DNS record pointing at this VM."
   type        = map(string)
@@ -351,10 +387,12 @@ variable "exa_api_key" {
 }
 
 variable "query_discovery" {
-  description = "Optional catalog search for the Broker: a free-text query is matched against catalog_feed (the JSONL feed ingested into the Exchange, as text) through the Bedrock model, in aws_region. The access key pair must be allowed to invoke that model and nothing else: it is written to the Broker's own key directory and read by the Broker alone. Null (the default) leaves the setting off, and a query goes to the search provider as before. Excludes elasticsearch_search: a Broker runs one catalog search."
+  description = "Optional catalog search for the Broker: a free-text query is matched against catalog_feed (the JSONL feed ingested into the Exchange, as text), and against the feed at catalog_feed_url when set, through the Bedrock model, in aws_region. The Broker fetches catalog_feed_url at start, over https, following no redirect; both sources load into one index. result_limit is the most tracks one search returns, from 1 to 256, and has no default on purpose. The access key pair must be allowed to invoke that model and nothing else: it is written to the Broker's own key directory and read by the Broker alone. Null (the default) leaves the setting off, and a query goes to the search provider as before. Excludes elasticsearch_search: a Broker runs one catalog search."
   type = object({
     catalog_feed          = string
+    catalog_feed_url      = optional(string)
     model                 = string
+    result_limit          = number
     aws_region            = string
     aws_access_key_id     = string
     aws_secret_access_key = string
@@ -364,9 +402,28 @@ variable "query_discovery" {
 
   validation {
     condition = var.query_discovery == null ? true : alltrue([
-      for v in values(var.query_discovery) : trimspace(v) != ""
+      for v in [
+        var.query_discovery.catalog_feed, var.query_discovery.model, var.query_discovery.aws_region,
+        var.query_discovery.aws_access_key_id, var.query_discovery.aws_secret_access_key,
+      ] : trimspace(v) != ""
     ])
     error_message = "query_discovery needs a non-empty catalog_feed, model, aws_region and access key pair; the Broker refuses to start without them."
+  }
+
+  validation {
+    condition = var.query_discovery == null ? true : (
+      var.query_discovery.result_limit >= 1 &&
+      var.query_discovery.result_limit <= 256 &&
+      floor(var.query_discovery.result_limit) == var.query_discovery.result_limit
+    )
+    error_message = "query_discovery.result_limit must be a whole number from 1 to 256, the protocol's cap on the URIs of one query."
+  }
+
+  validation {
+    condition = var.query_discovery == null ? true : (
+      var.query_discovery.catalog_feed_url == null ? true : can(regex("^https://[^/@]+/", var.query_discovery.catalog_feed_url))
+    )
+    error_message = "query_discovery.catalog_feed_url must be an https URL with a path and no credentials; the Broker refuses any other."
   }
 }
 
@@ -417,7 +474,7 @@ variable "elasticsearch_search" {
 
   validation {
     condition     = var.elasticsearch_search == null ? true : startswith(var.elasticsearch_search.url, "https://")
-    error_message = "elasticsearch_search.url must be an https URL: every search carries the API key, and this module never sets BROKER_ES_ALLOW_HTTP, the Broker's opt-in for plain http."
+    error_message = "elasticsearch_search.url must be an https URL: every search carries the API key, and the Broker refuses a plain http URL at start-up."
   }
 
   validation {
@@ -841,6 +898,15 @@ variable "vault_kv_mount" {
     condition     = can(regex("^[a-z0-9-]+$", var.vault_kv_mount))
     error_message = "vault_kv_mount must be lowercase letters, digits and hyphens only."
   }
+}
+
+# ── Seats ────────────────────────────────────────────────────────────────────
+
+variable "seat_key_folders" {
+  description = "Mount the seat key folders (/var/lib/fora/seats/tenants) read-only into the Exchange at /seats/tenants and set EXCHANGE_TENANT_DIR to it. Off by default, because an Exchange with EXCHANGE_TENANT_DIR set reads every seat's keys from the folders only and no longer uses the single key under /keys: turned on before the current seat's key file is copied into its folder, it makes that seat unavailable. Turn it on in the migration window, together with that copy. Every other seat mount and variable is rendered whatever this says."
+  type        = bool
+  default     = false
+  nullable    = false
 }
 
 # ── Automatic catalog import ─────────────────────────────────────────────────

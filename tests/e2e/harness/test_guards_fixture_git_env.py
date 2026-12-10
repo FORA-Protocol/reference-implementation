@@ -41,8 +41,7 @@ from pathlib import Path
 
 import pytest
 
-from .conftest import REPO_ROOT
-from .guard_harness import guard_marks
+from .guard_harness import REPOSITORY_CHECKOUT, guard_marks
 from .hook_env import HOOK_SHAPES, assert_untouched, build_stand_in, snapshot
 
 _E2E_DIR = Path(__file__).resolve().parent.parent
@@ -60,7 +59,7 @@ _SAMPLE = (
 # The child run takes a few seconds. This bounds a hang, not the normal case.
 _CHILD_TIMEOUT = 300
 
-pytestmark = guard_marks(skip_when=not (REPO_ROOT / "scripts").is_dir())
+pytestmark = guard_marks(skip_when=not REPOSITORY_CHECKOUT)
 
 
 @pytest.mark.parametrize("shape", HOOK_SHAPES)

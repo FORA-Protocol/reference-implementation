@@ -1,11 +1,9 @@
 """Exercise the actual stale-name guard against isolated source trees."""
 
-import subprocess
-
 import pytest
 
 from .conftest import REPO_ROOT
-from .guard_harness import guard_marks, install_gate
+from .guard_harness import guard_marks, install_gate, run_command
 
 GATE = REPO_ROOT / "scripts/check-stale-proto-names.sh"
 pytestmark = guard_marks(skip_when=not GATE.is_file())
@@ -19,8 +17,8 @@ def test_guard_rejects_obsolete_name(tmp_path, prefix, suffix):
     guard = install_gate(tmp_path, GATE.name)
     source = tmp_path / "src/example.go"
     source.write_text("// DiscoveryRequest DiscoveryResponse\n")
-    assert subprocess.run(["bash", str(guard)], capture_output=True).returncode == 0
+    assert run_command(["bash", str(guard)]).returncode == 0
     source.write_text(f"// {prefix}{suffix}\n")
-    result = subprocess.run(["bash", str(guard)], capture_output=True, text=True)
+    result = run_command(["bash", str(guard)])
     assert result.returncode == 1, result.stdout + result.stderr
     assert f"{prefix}{suffix}" in result.stdout

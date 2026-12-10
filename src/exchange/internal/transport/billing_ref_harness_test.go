@@ -4,10 +4,15 @@ package transport_test
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"testing"
 
 	connect "connectrpc.com/connect"
 	foraconnect "github.com/FORA-Protocol/protocol/gen/go/fora/v1/forav1connect"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 )
 
 // defaultCallerBillingRef is the billing_ref the default transport harness
@@ -19,16 +24,40 @@ import (
 // ref-keyed account cannot pass by accident against the old agent-id-keyed one.
 const defaultCallerBillingRef = "billing-agent-test"
 
+// harnessBillingRefGen returns defaultCallerBillingRef on its first call, which
+// is the default caller's registration at bring-up, and a new reference on every
+// later call. A billing_ref names one registration in the whole deployment, so
+// a second registration (another agent, or the same agent on another seat)
+// gets its own, as the production uuid generator gives it.
+func harnessBillingRefGen() service.BillingRefGen {
+	var n atomic.Int64
+	return func() string {
+		if i := n.Add(1); i > 1 {
+			return fmt.Sprintf("%s-%d", defaultCallerBillingRef, i)
+		}
+		return defaultCallerBillingRef
+	}
+}
+
 // registerCaller registers an agent through the public Register RPC — the same
 // production path (ADR-021) a real agent takes to mint its billing_ref, create
-// its ledger account, and store the ref on its agents row. It returns the minted
+// its ledger account, and store the ref as its registration on the seat. It returns the minted
 // ref without asserting its value; harnesses whose billing_ref generator is a
 // plain uuid (no seeded balance to match) use this. The client must sign as the
 // agent being registered — Register keys on the verified caller identity, and a
 // broker caller is refused.
 func registerCaller(t *testing.T, ctx context.Context, client foraconnect.ExchangeServiceClient) string {
 	t.Helper()
-	resp, err := client.Register(ctx, connect.NewRequest(newRegisterRequest(nil)))
+	return registerCallerAt(t, ctx, client, harnessExchangeDomain)
+}
+
+// registerCallerAt is registerCaller for a request addressed to the seat at
+// exchange.
+func registerCallerAt(
+	t *testing.T, ctx context.Context, client foraconnect.ExchangeServiceClient, exchange string,
+) string {
+	t.Helper()
+	resp, err := client.Register(ctx, connect.NewRequest(exchangetest.RegisterRequest(exchange, nil, "")))
 	if err != nil {
 		t.Fatalf("register caller: %v", err)
 	}

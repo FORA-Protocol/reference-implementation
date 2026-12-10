@@ -27,19 +27,19 @@ func TestTigerBeetleRegister_DefaultCreditGrantedOnce(t *testing.T) {
 
 	a := h.newAgent(t, "tb-credit-agent.example")
 	ref := registerCaller(t, h.ctx, a.client)
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "25.00")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "25.00")
 
 	if again := registerCaller(t, h.ctx, a.client); again != ref {
 		t.Fatalf("repeat billing_ref = %q, want %q", again, ref)
 	}
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "25.00")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "25.00")
 }
 
 // TestTigerBeetleRegister_ScriptPrefundSharesWelcomeSlot: an agent already
 // funded by the operator script under the reserved service-welcome label is
 // NOT double-credited by Register. The prefund posts the exact transfer id the
-// service derives (salt + WelcomeCreditKey), so the service's grant finds the slot
-// occupied and no-ops — the balance stays the prefund amount, not prefund +
+// service derives (Scope(salt, seat namespace) + WelcomeCreditKey), so the service's
+// grant finds the slot occupied and no-ops — the balance stays the prefund amount, not prefund +
 // configured credit. The billing_ref generator is deterministic ("billing-ref-1"),
 // which is what lets the prefund land before the agent registers, exactly like
 // an operator funding a known account ahead of onboarding.
@@ -51,11 +51,11 @@ func TestTigerBeetleRegister_ScriptPrefundSharesWelcomeSlot(t *testing.T) {
 	})
 
 	const expectedRef = "billing-ref-1"
-	tbLedger().MustFundAgentWelcome(t, salt, expectedRef, "55.00")
+	tbLedger().MustFundAgentWelcome(t, salt, h.ledgerSeat(t).LedgerNamespace, expectedRef, "55.00")
 
 	ref := registerCaller(t, h.ctx, h.newAgent(t, "tb-prefunded-agent.example").client)
 	if ref != expectedRef {
 		t.Fatalf("billing_ref = %q, want %q (deterministic generator)", ref, expectedRef)
 	}
-	assertBalanceThrough(t, h.ctx, h.billing, ref, "55.00")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, ref), "55.00")
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/offerkeys"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/probe"
@@ -31,8 +33,8 @@ import (
 // resolveDeps.Endpoints and consumed by both): each routed exchange's endpoint
 // is resolved from the exchange's OWN /.well-known/fora.json (the registry is a
 // trust allowlist only; no backfilled registry endpoint is ever queried).
-// Scheme is deploy-aware (https prod, http e2e) via FORA_WELLKNOWN_SCHEME.
-// The fetch client is the env-guarded SSRF client: the GetByDomain /
+// Every manifest is fetched over https, the SDK resolver's default, since no
+// scheme is named. The fetch client is the env-guarded SSRF client: the GetByDomain /
 // endpointAllowed registry checks only bound the host STRING, so the guard's
 // dial-time public-IP enforcement is what refuses a registered domain that
 // rebinds to a private/metadata address. This matches the broker's other
@@ -42,18 +44,8 @@ import (
 // by SKIP_SSRF / ALLOW_INSECURE).
 func newDiscoveryEndpointResolver() *resolvers.WellKnownEndpointResolver {
 	return resolvers.NewWellKnownEndpointResolver(resolvers.WellKnownOptions{
-		HTTP:   resolvers.NewGuardedClientFromEnv(),
-		Scheme: wellKnownScheme(),
+		HTTP: resolvers.NewGuardedClientFromEnv(),
 	})
-}
-
-// wellKnownScheme is the scheme every broker well-known fetch uses: the
-// publisher probe, the endpoint resolver, the offer-key resolver and the health
-// refresher's manifest fetch. https in production; FORA_WELLKNOWN_SCHEME=http on
-// a stack with no TLS. Read in one place so the fetches cannot come to disagree
-// about which scheme an exchange's documents are served over.
-func wellKnownScheme() string {
-	return runhttp.EnvOr("FORA_WELLKNOWN_SCHEME", "https")
 }
 
 // newHealthProbeClient builds the registry health refresher's probe client from
@@ -73,12 +65,35 @@ func newHealthProbeClient() *http.Client {
 // newRegistryRefresher builds the registry health refresher over the SAME
 // endpoint resolver the discovery and purchase paths route through, so the
 // probe measures the address routing uses. Its manifest fetches and health
-// checks go through newHealthProbeClient over wellKnownScheme.
+// checks go through newHealthProbeClient. Each pass also
+// applies the hosted-tenant registry file BROKER_SEAT_REGISTRY_FILE names.
 func newRegistryRefresher(
-	exchangeRepo repo.ExchangeHealthRepo, endpoints registry.EndpointResolver, logger *slog.Logger,
+	ctx context.Context, exchangeRepo *repo.PgxExchangeRepo, endpoints registry.EndpointResolver,
+	logger *slog.Logger,
 ) *registry.Refresher {
-	reach := registry.ProbeTransport{HTTP: newHealthProbeClient(), Scheme: wellKnownScheme()}
-	return registry.NewRefresher(exchangeRepo, endpoints, reach, logger, 0)
+	reach := registry.ProbeTransport{HTTP: newHealthProbeClient()}
+	refresher := registry.NewRefresher(exchangeRepo, endpoints, reach, logger, 0)
+	if tenants := newTenantRegistryFile(ctx, exchangeRepo, logger); tenants != nil {
+		refresher.WithTenantRegistry(tenants)
+	}
+	return refresher
+}
+
+// tenantRegistryFileEnv names the hosted-tenant registry file the refresher
+// re-reads at run time. Unset means no hosted tenants.
+const tenantRegistryFileEnv = "BROKER_SEAT_REGISTRY_FILE"
+
+// newTenantRegistryFile reads BROKER_SEAT_REGISTRY_FILE. Unset, it logs once
+// and returns nil, so the refresher seeds nothing from it.
+func newTenantRegistryFile(
+	ctx context.Context, exchangeRepo repo.ExchangeRepo, logger *slog.Logger,
+) *registry.TenantRegistryFile {
+	path := runhttp.EnvOr(tenantRegistryFileEnv, "")
+	if path == "" {
+		logger.InfoContext(ctx, "broker.registry.no_tenant_file")
+		return nil
+	}
+	return registry.NewTenantRegistryFile(path, exchangeRepo, logger)
 }
 
 // newOfferVerifier builds the fail-closed offer Verifier the resolve core sorts
@@ -86,8 +101,7 @@ func newRegistryRefresher(
 // unverified offers on the typed path). Keys resolve per exchange DOMAIN from
 // the exchange's OWN WBA directory (the offer-signing key's only home after the
 // WBA split), read through the SDK's directory fetcher over the same guarded
-// client the endpoint resolver uses, and always over https:
-// FORA_WELLKNOWN_SCHEME shapes manifest reads, never a key directory. The clock
+// client the endpoint resolver uses, and always over https. The clock
 // is injected (never time.Now inline) so the Verifier's expiry decisions are
 // deterministic under test, matching every other broker wiring site.
 func newOfferVerifier(clk clock.Clock) core.Verifier {
@@ -160,16 +174,60 @@ type brokerIdentity struct {
 // applies to EXCHANGE_PUBLIC_ORIGIN.
 const brokerPublicOriginEnv = "BROKER_PUBLIC_ORIGIN"
 
-// brokerPublicOrigin reads BROKER_PUBLIC_ORIGIN and refuses the boot when the
-// value is not an https origin (helpers.CheckHTTPSOrigin): scheme https, a
-// lowercase host, a port only when it is not 443, and nothing else. A Broker
-// that started with such a value would sign every request with a
-// Signature-Agent every verifier refuses.
-func brokerPublicOrigin(brokerDomain string) (string, error) {
-	origin := runhttp.EnvOr(brokerPublicOriginEnv, "https://"+brokerDomain)
-	if err := helpers.CheckHTTPSOrigin(origin); err != nil {
-		return "", fmt.Errorf("%s: %w", brokerPublicOriginEnv, err)
+// retiredRevocationURLEnv named the revocation_url the Broker's key directory
+// advertised, published as written, until the Broker derived it from its origin.
+// A value that differs from the derived URL stops the boot
+// (errRevocationURLRetired). The same value is accepted with a warning, so a
+// deployment that still sets it keeps starting, and a deployment can keep it
+// while an image from before the derivation, which advertises its list only
+// from this setting, is a rollback target.
+const retiredRevocationURLEnv = "BROKER_REVOCATION_URL"
+
+// errRevocationURLRetired refuses a boot whose retired BROKER_REVOCATION_URL
+// names another address than the one the Broker advertises. It names the
+// settings and no address: the refused value may carry credentials, and the boot
+// log must not keep a copy of it.
+var errRevocationURLRetired = errors.New(retiredRevocationURLEnv + " is retired: refusing to boot on a value " +
+	"other than the revocation_url the Broker derives from " + brokerPublicOriginEnv +
+	" and the route it serves its revocation list on; unset it")
+
+// brokerOriginFromEnv reads BROKER_PUBLIC_ORIGIN and refuses the boot when the
+// value is not an https origin (runhttp.EnvHTTPSOrigin). A Broker that started
+// with such a value would sign every request with a Signature-Agent every
+// verifier refuses.
+//
+// The origin is also where the key directory names its revocation list:
+// buildBrokerMux derives the revocation_url it advertises from the origin and
+// forawellknown.RevocationPath, the route it mounts the list at, so the
+// advertised address and the served route cannot drift apart. The URL keeps any
+// port the origin names, and a verifier on the pinned SDK polls a list on the
+// directory's own host and port. With BROKER_PUBLIC_ORIGIN unset the origin is
+// https://BROKER_DOMAIN, port included, so BROKER_DOMAIN decides the URL only
+// then; once the origin is set, BROKER_DOMAIN, which may carry the port the
+// service listens on behind its TLS front, plays no part in it.
+//
+// This function derives the same URL, through the same function and from the
+// same origin, before anything connects. It needs it for two things only: to
+// refuse a retired BROKER_REVOCATION_URL that names another address, and to log
+// the address the directory will advertise. The value the directory advertises
+// is the one buildBrokerMux derives.
+func brokerOriginFromEnv(logger *slog.Logger, brokerDomain string) (string, error) {
+	origin, err := runhttp.EnvHTTPSOrigin(brokerPublicOriginEnv, "https://"+brokerDomain, "https://BROKER_DOMAIN")
+	if err != nil {
+		return "", err
 	}
+	revocationURL, err := forawellknown.RevocationURL(origin)
+	if err != nil {
+		return "", fmt.Errorf("revocation_url from %s: %w", brokerPublicOriginEnv, err)
+	}
+	switch retired := runhttp.EnvTrimmed(retiredRevocationURLEnv); retired {
+	case "":
+	case revocationURL:
+		logger.Warn("broker.revocation.retired_setting", "setting", retiredRevocationURLEnv)
+	default:
+		return "", errRevocationURLRetired
+	}
+	logger.Info("broker.revocation.advertised", "revocation_url", revocationURL)
 	return origin, nil
 }
 

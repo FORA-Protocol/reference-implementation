@@ -21,6 +21,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/session"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/app"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/dirready"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/keystore"
 	identitymcp "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/mcp"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/publisher"
@@ -62,6 +63,10 @@ type fixture struct {
 	trust  *helpers.StaticKeyResolver
 	keys   *keystore.VaultStore
 	signUp *signup.Service
+	// published is the directory publisher the server built and serves agents'
+	// directories from.
+	published *publisher.Service
+	clk       clock.Clock
 	// pool is the service's own database handle, kept so a test can close it and
 	// drive a store outage through the tools. On the two account legs the only
 	// thing behind it is the note store — the bearer is a signed token and the
@@ -120,17 +125,7 @@ func newBoundedFixture(t *testing.T, mut func(*app.MCPConfig, peerSet)) *fixture
 // assuming the wiring calls it.
 func buildFixture(t *testing.T, mut func(*app.MCPConfig, peerSet)) (*fixture, error) {
 	t.Helper()
-	// Armed for EVERY fixture, not by the tests that happen to notice they need
-	// it. Every peer here is an httptest server on loopback speaking plaintext
-	// http, and every outbound Exchange leg — the account RPCs, the report, the
-	// manifest reads behind both — now dials under the SDK's guard. A fixture
-	// that left these unset would refuse each of those, so this is the fixture's
-	// own precondition rather than a per-test opt-in.
-	//
-	// It must run before app.Build, because the SDK reads the two flags when it
-	// constructs a guarded transport, not when it dials. And t.Setenv is why no
-	// test that builds a fixture may be parallel.
-	testutil.AllowLoopbackFetch(t)
+	openLoopbackLegs(t)
 	ctx := t.Context()
 	if err := sharedVault.Reset(ctx); err != nil {
 		t.Fatalf("reset vault: %v", err)
@@ -166,7 +161,6 @@ func buildFixture(t *testing.T, mut func(*app.MCPConfig, peerSet)) (*fixture, er
 		// Each peer is reached by the domain a tool call names, resolved through
 		// the manifest that peer serves about itself — which is why every peer
 		// here publishes one. Every peer is served over https.
-		WellKnownScheme: "https",
 	}
 	if mut != nil {
 		mut(mcpCfg, peerSet{broker: broker, exchange: exchange, issuer: issuer})
@@ -178,15 +172,14 @@ func buildFixture(t *testing.T, mut func(*app.MCPConfig, peerSet)) (*fixture, er
 	// shape to keep in step with this one.
 	logs, logger := testutil.NewLogCapture()
 
-	handler, _, err := app.Build(app.Config{
-		Pool:            pool,
-		Keys:            store,
-		Logger:          logger,
-		BaseDomain:      baseZone,
-		DirectoryTTL:    publisher.DefaultTTL,
-		WellKnownScheme: "http",
-		Clock:           clk,
-		Health:          func(context.Context) error { return nil },
+	handler, published, err := app.Build(app.Config{
+		Pool:         pool,
+		Keys:         store,
+		Logger:       logger,
+		BaseDomain:   baseZone,
+		DirectoryTTL: publisher.DefaultTTL,
+		Clock:        clk,
+		Health:       func(context.Context) error { return nil },
 		Auth: &app.AuthConfig{
 			Issuer:     authIssue,
 			Upstream:   stubUpstream{},
@@ -201,48 +194,51 @@ func buildFixture(t *testing.T, mut func(*app.MCPConfig, peerSet)) (*fixture, er
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
-	return &fixture{
+	f := &fixture{
 		srv: srv, tokens: tokens, broker: broker, exchange: exchange, issuer: issuer,
-		trust: trust, keys: store, logs: logs, pool: pool,
-		signUp: newSignUp(t, pool, store, clk),
-	}, nil
+		trust: trust, keys: store, logs: logs, pool: pool, published: published, clk: clk,
+	}
+	f.signUp = f.newSignUp(t, f.signUpConfig(signup.RandomSlugGen{}, f.addressCheck(t, f.srv, 0)))
+	return f, nil
 }
 
-// newSignUp builds the provisioning service the fixture arranges agents through.
-// Arranging via signup rather than by writing rows keeps the setup on a
-// production surface: it mints the subdomain, the custodied key, and the card in
-// exactly the order a real sign-up does, so a test never depends on a state the
-// service could not actually reach.
-func newSignUp(
-	t *testing.T, pool *pgxpool.Pool, store *keystore.VaultStore, clk clock.Clock,
-) *signup.Service {
-	t.Helper()
-	svc, err := publisher.New(publisher.Config{
-		Keys:          store,
-		Signers:       store,
-		Cards:         repo.NewCardRepo(pool),
-		Revocations:   repo.NewRevocationRepo(pool),
-		Registrations: repo.NewDeveloperRepo(pool),
-		Clock:         clk,
-	})
-	if err != nil {
-		t.Fatalf("publisher.New: %v", err)
-	}
-	signUp, err := signup.New(signup.Config{
-		Keys:       store,
-		Cards:      repo.NewCardRepo(pool),
-		Developers: repo.NewDeveloperRepo(pool),
-		// A random slug, as production uses: the subdomain a developer gets is the
-		// service's to choose, and provision() reads back whichever it minted.
-		Slugs:       signup.RandomSlugGen{},
-		Invalidator: svc,
-		Clock:       clk,
+// signUpConfig is the provisioning service's wiring over the fixture's real
+// stores, minting slugs from slugs and checking addresses with check.
+func (f *fixture) signUpConfig(slugs signup.SlugGen, check signup.AddressAwaiter) signup.Config {
+	return signup.Config{
+		Keys:        f.keys,
+		Cards:       repo.NewCardRepo(f.pool),
+		Developers:  repo.NewDeveloperRepo(f.pool),
+		Slugs:       slugs,
+		Invalidator: f.published,
+		Addresses:   check,
+		Clock:       f.clk,
 		BaseDomain:  baseZone,
-	})
+	}
+}
+
+// newSignUp builds the provisioning service from cfg.
+func (f *fixture) newSignUp(t *testing.T, cfg signup.Config) *signup.Service {
+	t.Helper()
+	signUp, err := signup.New(cfg)
 	if err != nil {
 		t.Fatalf("signup.New: %v", err)
 	}
 	return signUp
+}
+
+// addressCheck is sign-up's address check, reading through a TLS front that
+// forwards every agent name to front, with the given budget (zero is the
+// default).
+func (f *fixture) addressCheck(t *testing.T, front *httptest.Server, budget time.Duration) *dirready.Checker {
+	t.Helper()
+	check, err := dirready.New(dirready.Config{
+		Client: testutil.TLSFrontClient(t, front.Listener.Addr().String()), Clock: f.clk, Budget: budget,
+	})
+	if err != nil {
+		t.Fatalf("dirready.New: %v", err)
+	}
+	return check
 }
 
 // registerArgsAt is a well-formed fora_register call at exchange.
@@ -277,6 +273,16 @@ type agent struct {
 	Token      string
 }
 
+// claimsFor is the upstream identity provision signs subject in with.
+func claimsFor(subject string) oidcup.Claims {
+	return oidcup.Claims{
+		Issuer:  "https://idp.example",
+		Subject: subject,
+		Email:   subject + "@acme.example",
+		Name:    "Dev " + subject,
+	}
+}
+
 // provision creates a developer identified upstream by subject and publishes its
 // active key to the peers' trust store so a signature it makes verifies there. The
 // subdomain is whatever sign-up minted — the test reads it back rather than
@@ -285,13 +291,7 @@ type agent struct {
 func (f *fixture) provision(t *testing.T, subject string) agent {
 	t.Helper()
 	ctx := t.Context()
-	claims := oidcup.Claims{
-		Issuer:  "https://idp.example",
-		Subject: subject,
-		Email:   subject + "@acme.example",
-		Name:    "Dev " + subject,
-	}
-	subdomain, err := f.signUp.SignIn(ctx, claims)
+	subdomain, err := f.signUp.SignIn(ctx, claimsFor(subject))
 	if err != nil {
 		t.Fatalf("sign in %s: %v", subject, err)
 	}
@@ -381,3 +381,43 @@ func fixedSessionKey() []byte {
 // systemClock is the wall clock the credentials in these tests are judged
 // against; see the note in newFixture on why nothing here freezes time.
 func systemClock() clock.Clock { return clock.System{} }
+
+// openLoopbackLegs opens the SDK's two environment opt-outs for one fixture, so
+// the service reaches its peers: httptest servers on loopback speaking plain
+// http.
+//
+// This is the one Go fixture that sets them to reach its peers, and it is exempt
+// by path in the SSRF opt-out guard (internal/guards/test_switch_guard_test.go).
+// The reason is in the SDK, not here. The SDK's Go client builds its own guarded
+// transport for the offer-derived RPC pool (the account RPCs and the usage
+// report) and for the content fetch, and it takes no caller-supplied transport
+// for those legs, only a base it composes the guard over. So no client a test
+// injects can reach a loopback peer on those legs, and the switches stay until
+// the SDK or the placement of these tests changes. The refusal on each of those
+// legs, with the service's own transports passed in, is pinned by
+// TestGuardedLegs_DialUnderTheSSRFGuard in src/identity/internal/forasdk; that
+// the SDK has no other transport slot on them is read from its source. Every
+// other Go test that reaches a peer injects a client built for the test
+// instead. Outside the Go
+// tests, the e2e compose files, docker-compose.e2e.yml among them, still set
+// both variables on their services, until the stack reaches every peer over TLS
+// by a real-shaped name.
+//
+// It runs for EVERY fixture rather than for the tests that happen to need it,
+// and before app.Build, because the SDK reads both variables when it constructs
+// a guarded transport. t.Setenv scopes them to one test and restores them
+// after, and it is why no test that builds a fixture may be parallel.
+func openLoopbackLegs(t *testing.T) {
+	t.Helper()
+	t.Setenv("SKIP_SSRF", "1")
+	t.Setenv("ALLOW_INSECURE", "1")
+}
+
+// armAddressGuard undoes openLoopbackLegs's address opt-out for one test, so the
+// service it builds dials under the SDK's address guard as a deployment does.
+// Plain http stays permitted, so a refusal can only be the address guard's. It
+// must run before app.Build, inside the fixture's configuration hook.
+func armAddressGuard(t *testing.T) {
+	t.Helper()
+	t.Setenv("SKIP_SSRF", "")
+}

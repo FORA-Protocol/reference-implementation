@@ -242,6 +242,7 @@ they need outbound internet access.
 | Exchange, admin | 8082 (`ADMIN_ADDR`) | **Operators only** | Source-address allowlist only — there is **no login** on this port. |
 | Broker | 8082 (`BROKER_ADDR`) | Public internet | Request signatures. |
 | Identity | 8083 (`IDENTITY_ADDR`) | Public internet | OAuth bearer token on `/mcp`; key directories are public by design. |
+| Identity, certificate ask | 8087 (`IDENTITY_ASK_ADDR`) | **Must not be published** | None. The ask port must not be published. |
 | Publisher console | 8085 (`CONSOLE_ADDR`) | Public internet, through a TLS proxy | Sign-in through the sign-in provider: every publisher page needs a session with a confirmed email address. Health and the key directory are public by design. |
 | Edge worker | 443 on the CDN | Public internet | Verifies signed URLs before serving content. |
 | PostgreSQL | 5432 | Services only | Password. Whether TLS is needed follows the network path (§3.3). |
@@ -306,15 +307,11 @@ the settings that switch a protection off completely:
 
 - `SKIP_SSRF` and `ALLOW_INSECURE` (Exchange, Broker, Identity,
   publisher console, catalog importer): leave unset.
-- Any `*_WELLKNOWN_SCHEME=http`, and the console's
-  `CONSOLE_FETCH_SCHEME=http`: keep the `https` default.
 - `sslmode=disable` in a database connection string that crosses a
   network you do not control exclusively — a managed database service,
   a shared cloud network. On your own private network it is a risk you
   are choosing knowingly, and on the database host itself it is the
   correct setting (§3.3).
-- `BROKER_ALLOW_EPHEMERAL_KEY=true`: the Broker's published identity
-  would change on every restart.
 - `FORA_BILLING_ADAPTER=inmemory`: balances disappear on every restart
   and no payment is permanently recorded.
 - TigerBeetle's `--development` flag: a host crash can lose committed

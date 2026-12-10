@@ -21,13 +21,15 @@ var errCreditLiquidityCap = errors.New("billing: credit exceeds platform liquidi
 // currency must be one the deployment bills in; anything else is rejected by the
 // shared argument gate.
 //
-// The transfer id is derived from the caller's idempotency key alone —
-// TransferID(idNS + key) — which is the same derivation the operator funding
-// scripts use for their reserved service-welcome label (WelcomeCreditKey), so a
-// service grant and an operator prefund that share the key occupy one ledger slot
-// and can never both apply. Idempotency is check-then-act: an existing transfer
-// under the id (whatever its amount — the first credit wins) is a no-op success,
-// and the create maps a duplicate-id race to success the same way.
+// The transfer id is derived from the seat and the caller's idempotency key —
+// TransferID(seatPrefix + key) — which is the same derivation the operator
+// funding scripts use for their reserved service-welcome label
+// (WelcomeCreditKey), so a service grant and an operator prefund that share the
+// seat and the key occupy one ledger slot and can never both apply. Two seats
+// have two slots for the same key, so each seat grants its own welcome credit.
+// Idempotency is check-then-act: an existing transfer under the id (whatever
+// its amount — the first credit wins) is a no-op success, and the create maps a
+// duplicate-id race to success the same way.
 //
 // Because a TigerBeetle transfer id is unique per CLUSTER and not per ledger, the
 // key alone names ONE slot across every currency. A caller that grants the same
@@ -43,10 +45,10 @@ var errCreditLiquidityCap = errors.New("billing: credit exceeds platform liquidi
 // transfer carries CodeSettlement, matching the code the funding scripts stamp
 // on their transfers.
 func (a *TigerBeetleAdapter) Credit(
-	ctx context.Context, billingRef string, amount Amount, idempotencyKey string,
+	ctx context.Context, acct AgentAccount, amount Amount, idempotencyKey string,
 ) (err error) {
 	defer func() { err = classifyUnavailable(err) }()
-	if err := validateCreditArgs(billingRef, amount, idempotencyKey, a.currencies); err != nil {
+	if err := validateCreditArgs(acct, amount, idempotencyKey, a.currencies); err != nil {
 		return err
 	}
 	currency := amount.Currency
@@ -55,15 +57,15 @@ func (a *TigerBeetleAdapter) Credit(
 	if err != nil {
 		return err
 	}
-	transferID, err := tigerbeetle.TransferID(a.idNS + idempotencyKey)
+	transferID, err := a.transferID(acct.Seat, idempotencyKey)
 	if err != nil {
 		return fmt.Errorf("billing: derive credit id: %w", err)
 	}
-	agentAcct, err := a.accountID(tigerbeetle.PrefixAgent, currency, billingRef)
+	agentAcct, err := a.accountID(acct.Seat, tigerbeetle.PrefixAgent, currency, acct.BillingRef)
 	if err != nil {
 		return err
 	}
-	liquidity, err := a.accountID(tigerbeetle.PrefixPlatform, currency, tigerbeetle.PlatformLiquidityID)
+	liquidity, err := a.accountID(acct.Seat, tigerbeetle.PrefixPlatform, currency, tigerbeetle.PlatformLiquidityID)
 	if err != nil {
 		return err
 	}

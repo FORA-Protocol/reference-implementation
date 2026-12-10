@@ -30,7 +30,7 @@ from ..obligation_registry import Obligation, obligation
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 
-_RESOURCE_URI = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
+_RESOURCE_URI = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
 
 
 @obligation(Obligation.PAID_003)

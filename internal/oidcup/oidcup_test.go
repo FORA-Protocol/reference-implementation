@@ -34,7 +34,10 @@ func TestNew_RejectsIncompleteConfig(t *testing.T) {
 func TestZitadel_LogoutURL(t *testing.T) {
 	cfg := oidcup.Config{ClientID: "console", ClientSecret: "s", RedirectURL: "https://console.example/auth/callback"}
 
-	cfg.Issuer = testutil.StartOIDCProvider(t, map[string]string{"end_session_endpoint": "https://idp.example/oidc/v1/end_session"}).URL
+	cfg.Issuer = testutil.StartOIDCProvider(
+		t,
+		map[string]string{"end_session_endpoint": "https://idp.example/oidc/v1/end_session"},
+	).URL
 	z, err := oidcup.New(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)

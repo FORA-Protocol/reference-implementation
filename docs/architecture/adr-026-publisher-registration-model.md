@@ -50,6 +50,13 @@ domain. See the
 [Amendment (2026-10-29)](#amendment-2026-10-29--the-business-is-named-on-the-wizards-first-step)
 section.
 
+**Amended 2026-10-30.** One deployment hosts several seats. The seat is
+chosen by the hostname a request arrives on; agent registrations, accounts and money
+are per seat; each seat has its own key; and an operator adds a seat with a command that
+is safe to run again. This replaces D1's "a second seat is a second deployment". See the
+[Amendment (2026-10-30)](#amendment-2026-10-30--several-seats-in-one-deployment)
+section.
+
 **Relates to:** ADR-010 (publisher payout — the resource-owner payee and the commission
 registry; amended by this ADR), ADR-017 (the agent-side identity service, which the
 console deliberately does not extend; its account key and its "a link is a hint, the
@@ -938,3 +945,309 @@ is added here.
 - **Opening the wizard on the first sign-in only.** It needs a record of whether the
   person has signed in before. The console decides where a sign-in lands from what the
   Exchange holds, and an account that left on the business step has not started yet.
+
+## Amendment (2026-10-30) — several seats in one deployment
+
+### What changed before this
+
+D1 makes a tenant an Exchange seat. It designs the path to a second seat in one
+deployment without building it: the seat from the request `Host`,
+`UNIQUE (tenant_id, uri)` and a per-seat discovery index. The out-of-scope list repeats
+that. Everything else in the deployment also assumes one seat. One `EXCHANGE_DOMAIN`
+names the seat, one key signs for it, the console serves it on one hostname, and the
+Broker and the MCP adapter know one Exchange.
+
+The platform now has to host further seats. Each seat sells under its own two
+hostnames, has its own agents' accounts and its own publishers, and is added without a
+deployment of its own. The design keeps to these limits:
+
+- All seats run on the shared services. Adding a seat needs no new container, no
+  Terraform apply and no service restart. One-time changes at the platform upgrade are
+  allowed. After that upgrade, every step for one seat is a runtime step.
+- The current seat keeps its hostnames, identities, keys, billing references, balances,
+  terms acceptances, listings and history. The migration may pause writes. It never
+  removes, drops or resets data.
+- Operators add seats, after the seat's owner has set up DNS. Publishers authorize
+  their seats themselves, and the existing sign-in infrastructure is reused.
+
+The decisions are numbered S1–S8 (seat decisions), so that they are not confused with
+D1–D7 above.
+
+### S1 — The seat is chosen by the hostname the request arrives on
+
+Every seat has two hostnames: an Exchange hostname for agents and a console hostname
+for publishers, for example `exchange.tenant.example` and `console.tenant.example`. Both
+reach the shared services through the shared reverse proxy, and both map to the same
+seat. `tenants.domain` stays the Exchange hostname: it is the identity the seat
+publishes, stamps into offers, and is named by in a publisher's manifest (D1). A new
+column, `tenants.console_hostname`, is unique across seats. The current seat keeps both
+of its hostnames.
+
+- The Exchange selects the seat from the `Host` of every public request, as the reverse
+  proxy forwards it. It ignores `X-Forwarded-Host` and every other client-supplied
+  header. The health check, the admin listener of ADR-022 and the console's seat lookup
+  need no seat from `Host`.
+- The recipient check compares the recipient a request names with the selected seat's
+  domain. A request whose `Host` selects seat A and that names seat B is refused, as a
+  request naming another Exchange is refused today.
+- A public request that arrives by IP address or by an unknown hostname has no seat and
+  is refused.
+- The catalog changes D1 designed are made: `UNIQUE (tenant_id, uri)` and a discovery
+  index per seat.
+
+**Shared hostnames.** Only the two hostnames above are per seat, and only they select a
+seat. In the examples the operator's deployment runs under `operator.example`.
+
+| Hostname (example) | What answers there | Per seat |
+|---|---|---|
+| `exchange.tenant.example` | The seat's Exchange | Yes, `tenants.domain` |
+| `console.tenant.example` | The seat's publisher console | Yes, `tenants.console_hostname` |
+| `login.console.operator.example` | The publishers' Zitadel instance, the console's OIDC issuer | No |
+| `contributor.operator.example` | The catalog importer's signing identity and its key directory | No |
+| `mcp.operator.example`, `<agent>.mcp.operator.example` | The identity service, the MCP endpoint and the agents' key directories | No |
+| `broker.operator.example` | The Broker | No |
+| `login.operator.example` | The developers' Zitadel instance | No |
+
+Three of the shared names will appear in front of a new seat's users, and those users
+see the operator's domain:
+
+1. **Publisher sign-in.** A publisher who opens `console.tenant.example` is sent to
+   `login.console.operator.example` to sign in. S7 gives the seat its own OIDC app, so
+   sign-in works, but the sign-in page shows the operator's hostname.
+2. **The catalog contributor.** Every publisher's `fora.json` names the one contributor
+   hostname, `contributor.operator.example`, and the Exchange confirms a site only when
+   its file names that contributor.
+3. **Agent access.** Agents of every seat connect through `mcp.operator.example` and
+   `broker.operator.example`. This follows from S2: agent identity is global.
+
+A sign-in or contributor hostname per seat belongs to branded login, which this
+amendment leaves out.
+
+Two hostnames per seat means two certificates and two DNS records for the seat's
+owner. Publisher traffic and agent traffic stay on separate hostnames, as they are
+today.
+
+**Supersedes** the last paragraph of D1 ("a second seat is a second deployment") and
+the out-of-scope bullet "Multi-seat resolution from `Host`".
+
+### S2 — Agent identity is global; registration, accounts and money are per seat
+
+An agent has one identity in the whole deployment, as today. Each seat it registers
+with gives it a separate registration: its own billing reference, terms acceptance,
+system-of-record account and ledger accounts.
+
+- A new seat-owned table, `fora.agent_registrations`, keyed `(tenant_id, agent_id)`,
+  holds `billing_ref` and `accepted_terms_digest`. The Exchange reads it in the same
+  query as the agent row, so a paid request still makes one read for the agent. The
+  two columns on `fora.agents` are copied by the migration and then left unused, not
+  dropped.
+- The system of record's accounts carry the seat, and their `subdomain` is unique per
+  seat.
+- All seats share one TigerBeetle cluster. Each seat's ledger ids are derived with its
+  own `tenants.ledger_namespace`, written once when the seat is created. The current
+  seat has the empty namespace, so every existing account, transfer and balance keeps
+  its id. The namespace always comes from the seat row, never from the environment.
+
+An agent registered on two seats has two balances and funds each one. That is the
+intended separation: money on one seat is never spent on another.
+
+**Supersedes** ADR-021 D3, which keeps `billing_ref` on `fora.agents`. Its reason, one
+read per request, is kept by the join. ADR-021 D4 and D5 now read the billing reference
+from the seat's registration.
+
+### S3 — Platform capabilities are shared; business settings and keys are per seat
+
+Protocol profiles, supported CDN integrations, the guarded fetch and request limits are
+shared. The business settings already on `fora.tenants` stay per seat. The agent terms
+URI, the terms digest and the welcome credit, which are environment settings today,
+become nullable seat columns: a value on the seat row wins, and NULL means the
+environment setting applies.
+
+Each seat has its own Ed25519 key, which signs its offers and delivery URLs and is
+published in the seat's own key directory. The key is a file on the host's data volume,
+backed up with the volume. Rotation publishes the next key, waits longer than the
+longest verifier cache before signing with it, and keeps the previous key while
+anything it signed is still valid. A purchase accepts an offer signed by the current
+key or by a retained previous key.
+
+Key files tie the keys to one host, which matches the single-host deployment. Keys in
+Vault wait until a second application host needs them.
+
+### S4 — Three states: pending, active, suspended
+
+A seat is `pending` from creation until every activation check passes, then `active`.
+An operator can make it `suspended` and later `active` again, each time with a
+reason. A change of state takes effect within 60 seconds. A seat row is never deleted:
+a delete would remove the seat's catalog, listings and grants with it, so a trigger
+refuses it.
+
+| | `pending` | `active` | `suspended` |
+|---|---|---|---|
+| New business: agent registration, discovery, purchase, catalog push, console writes | Refused | Allowed | Refused |
+| Manifest, key directory, console sign-in | Served, so setup can check them | Served | Served |
+| Delivery of URLs already paid | None exist | Allowed | Allowed until each URL expires |
+| Usage reports, refunds, retries of earlier requests | None exist | Allowed | Allowed under their normal rules |
+| History reads in the console | None exist | Allowed | Allowed |
+
+A refusal answers `failed_precondition`. It carries one of two new kinds of the
+Exchange's domain error, `KindTenantNotActive` or `KindTenantSuspended`, so logs tell a
+pending seat from a suspended one. They are not protocol denial reasons: the protocol
+module has none for a seat's state.
+
+Suspension stops new business and does not undo old business. An offer issued before a
+suspension cannot be bought after it, because a purchase is new business.
+
+### S5 — One seat per publisher at onboarding; delivery trusts the configured seat
+
+A publisher onboards through one seat's console. The data model, which already allows
+one publisher and one site on several seats, stays unchanged, and so do the
+relationships that exist today. A site's edge trusts the one key directory its setup
+files name, which is the seat it was onboarded on. The console's setup files name the
+Exchange hostname and key directory of the seat it was reached on.
+
+A person who signs in on a second seat's console gets a new, empty publisher there. A
+site already owned by their first publisher is refused there, as a site owned by
+another payee is refused today. Selling one site through two seats needs an operator
+until a flow for it exists.
+
+D4 describes the console as a hub where one account connects to several Exchanges. This
+release builds a narrower form: the one console service serves every seat, each on its
+own hostname, and on each hostname the account works with that seat only. D4's trust
+model is unchanged: the Exchange trusts one console directory, because all seats share
+the one console service and its key.
+
+### S6 — Application seat checks and database constraints; row-level security later
+
+Every operation on a seat-owned record filters by the seat in the repository query, and
+the authorization gate in front of it requires the selected seat. Every repository
+method on a seat-owned table takes the seat as an argument. Foreign keys and uniqueness
+rules keep relationships valid and stop duplicates. Request claims are keyed by seat
+too, so a retry on another seat is a new request there and never receives another
+seat's stored answer. Integration tests try to cross seats through every public read
+surface.
+
+Constraints cannot stop an unfiltered read from returning another seat's rows. Until
+PostgreSQL row-level security adds a second layer, code review and the cross-seat tests
+are the only controls against that. Row-level security needs database roles, a seat
+setting in every transaction and changes to background jobs, so it is its own work.
+
+### S7 — An operator-run setup command that is safe to run again
+
+After the seat's owner has set up DNS, an operator runs one shared setup command. It
+creates the seat or finds it, configures what the seat needs, checks it from outside
+the host, and activates it only when every check passes. Each step does only what is
+missing. On a failure the command records the reason and exits with a non-zero status;
+a new seat stays `pending`, and the operator runs the same command again. An ordinary
+run never changes the state of an `active` or `suspended` seat; `suspend` and `resume`
+are explicit subcommands. Two runs for one seat never overlap.
+
+The command runs on the host. The publishers' Zitadel instance token stays with the
+sign-in bootstrap, which gains a tenant mode for the seat's sign-in. No other service
+receives that token or the Docker socket. At the platform upgrade, a seat directory on
+the data volume, outside the release directory, is added for the seat keys, the seat
+proxy files, the seats' console credentials and the Broker's seat registry. The
+upgrade does this once; the command then writes only files.
+
+**Sign-in is one OIDC app per seat** in the publishers' instance and project. Each app
+has one redirect URI and one post-logout URI, on its console hostname. The current
+seat keeps its app, as the ordinary bootstrap manages it today.
+
+- The console holds one client per console hostname, all with the one issuer, and picks
+  the client by the `Host` the sign-in started on.
+- Zitadel lists every client of the project in an ID token's `aud`. The console
+  therefore also refuses an ID token whose `azp` is not the hostname's client.
+- The session cookie is host-only, and a sign-in state issued on one hostname is
+  refused on another.
+- A seat's credentials are published whole, never half-written, and the console uses
+  only complete ones. A seat whose client cannot be loaded affects no other seat. The
+  command reports success only after the console has loaded the seat's client.
+- A suspended seat keeps its app, so its publishers can still sign in and read their
+  history.
+
+Each seat has a client secret of its own. If the secret is lost or refused, the next
+run creates a new one, and the seat's sign-ins fail until the console loads it. A
+shared app was considered and rejected (see below), because the bootstrap rewrites a
+shared app's redirect list on every run.
+
+**Supersedes** nothing. ADR-022 D4 stays: the admin plane gives no per-seat
+administration, and the setup command does not use it.
+
+### S8 — MCP may reach any compatible Exchange; the Broker knows hosted seats automatically
+
+The MCP adapter stops restricting agents to the platform's one Exchange. Guarded
+fetching and the compatible-version check stay in force for every Exchange.
+Recognizing an agent, registering it with a seat and approving an Exchange for purchases
+stay three separate checks.
+
+The Broker learns every hosted seat from a registry file the setup command writes, and
+re-reads it when it changes, without a restart. A seat is `BLOCKED` while it is
+pending or suspended, and `VERIFIED` while it is active. Entries are never removed,
+because past selections refer to them. For up to the refresh deadline the Broker may
+still route a purchase to a seat that was just suspended. The Exchange refuses it, so
+the delay costs a refused request, never a wrong sale.
+
+### Migration
+
+The current seat moves to the new model in one rehearsed maintenance window. The
+window pauses the Exchange's writes and stops the Broker. It never removes data.
+
+- The schema migrations only add tables, nullable columns, indexes and the delete
+  trigger. A one-time step in the new Exchange fills the current seat's values from
+  the settings that name it today, and refuses to run if they are ambiguous.
+- The current seat keeps its `tenant_id`, hostnames, key, sign-in app and ledger ids.
+  Its agents' billing references and terms acceptances become its registrations.
+- Before the first write resumes, a rollback removes only what the migrations added,
+  or restores the Exchange database, the system of record and the ledger to one
+  recovery point taken after the writes stopped. After writes resume, recovery is
+  forward only: ledger history is never undone, and money is corrected by new
+  transfers.
+- The old global indexes are dropped by a later migration, before a second seat is
+  activated.
+
+### Rejected alternatives
+
+- **A seat selected by a path prefix or a header on one shared hostname.** The protocol
+  names a seat by its domain (`exchanges[].domain` in a manifest, the recipient in a
+  request), so a seat without its own hostname cannot be named by publishers or agents.
+- **Trusting `X-Forwarded-Host`.** Any client can set it, so the caller would choose its
+  seat.
+- **A ledger cluster per seat.** It needs more hosts and backups and gives no separation
+  that the id namespace does not already give.
+- **Salting the current seat's ledger ids too.** Every existing account id would change,
+  which means moving balances and rewriting history.
+- **`billing_ref` on `fora.agents` with a seat column beside it.** One row per agent
+  cannot hold one reference per seat.
+- **One key for all seats.** A URL signed for seat A would verify at a site that trusts
+  seat B, so S5's delivery trust would mean nothing.
+- **Deleting a seat to end it.** The delete removes data that history and money depend
+  on.
+- **Two states only.** A seat being set up would be either public or missing, and a
+  failed setup would leave no record of why.
+- **A database rule of one seat per publisher.** It would break relationships that
+  exist today.
+- **One database per seat.** It breaks the records that stay global: agents,
+  publishers and sites.
+- **A scheduled worker that provisions seats from database rows.** It adds a job and its
+  failure handling for an event that happens a few times a year and needs an operator
+  anyway.
+- **On-demand TLS for seat hostnames.** A seat hostname still needs a route to the
+  console or the Exchange, so the proxy changes in any case.
+- **One shared console app with every seat's URIs.** The bootstrap writes the app's
+  full URI list on every run, so the setup command and the bootstrap would both write
+  one list. One wrong write would break sign-in for every seat at once. With one app per
+  seat, each list has one writer.
+- **A Zitadel project per seat.** `aud` would then name only the seat's own client, but
+  every seat would need a project and its settings. The `azp` check gives the same
+  guarantee.
+- **A registration API on the Broker.** It adds a second write path into the registry,
+  with its own authentication, for a change that happens a few times a year.
+
+### Out of scope
+
+- Seat keys in Vault, until a second application host needs them.
+- Connecting an existing publisher to a second seat, and delivery that trusts several
+  seats' key directories.
+- Row-level security.
+- Coordinated recovery of PostgreSQL, the ledger and Vault outside the migration window.
+- Administration screens for the seat's owner, branded login, payouts, invoices and
+  KYC.

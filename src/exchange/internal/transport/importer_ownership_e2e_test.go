@@ -96,7 +96,7 @@ func TestImporter_EverythingSkippedIsComplete(t *testing.T) {
 	r := newImportRig(t, nil)
 	pages := []string{"https://" + importDomain + "/news/by-hand-a", "https://" + importDomain + "/news/by-hand-b"}
 	r.pushManual(r.h.server.URL, handRecord("/news/by-hand-a"), handRecord("/news/by-hand-b"))
-	proxy := r.viaProxy(nil)
+	proxy := r.viaProxy()
 	r.sitemap.serve(sitemaptest.Urlset(pages...))
 
 	want(t, r.run(), repo.ImportOutcome{Outcome: repo.ImportOutcomeComplete, Entries: 2, Skipped: 2})

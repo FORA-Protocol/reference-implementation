@@ -88,7 +88,7 @@ func TestExecuteTransaction_TwoOffersForSameURLInOneBatch(t *testing.T) {
 	}
 
 	// Both purchases really billed: two 0.05 charges against the 10.00 seed.
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}

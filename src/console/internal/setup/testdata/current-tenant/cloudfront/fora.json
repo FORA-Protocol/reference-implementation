@@ -1,0 +1,24 @@
+{
+  "catalog_contributors": [
+    {
+      "domain": "catalog-contributor.exchange.example",
+      "relationship": "operator"
+    }
+  ],
+  "domain": "stoa.example",
+  "exchanges": [
+    {
+      "domain": "exchange.example",
+      "endpoint": "https://exchange.example",
+      "ext": {
+        "resource_owner_id": "pub_2f1c"
+      },
+      "relationship": "PROVIDER_RELATIONSHIP_DIRECT"
+    }
+  ],
+  "role": "ROLE_PUBLISHER",
+  "supported_profiles": [
+    "fora-news-v1"
+  ],
+  "ver": "1.0"
+}

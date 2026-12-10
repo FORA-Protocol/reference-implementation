@@ -6,13 +6,22 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
+	// Gives every account written before accounts carried a seat to the given
+	// seat. Accounts that have a seat are not touched, so a repeat changes nothing.
+	//
+	// admin:cross_tenant — DELIBERATELY not filtered by tenant: the rows it changes
+	// have no tenant yet. Only the one-time step that moves an older deployment's
+	// accounts to its current tenant runs it.
+	AssignUnownedAgentAccounts(ctx context.Context, tenantID pgtype.Text) (int64, error)
 	GetAgentAccountActive(ctx context.Context, billingRef string) (bool, error)
-	GetAgentAccountBySubdomain(ctx context.Context, subdomain string) (SorAgentAccount, error)
+	GetAgentAccountBySubdomain(ctx context.Context, arg GetAgentAccountBySubdomainParams) (SorAgentAccount, error)
 	// Inserts a new account, or does NOTHING when one already exists for the
-	// subdomain (never DO UPDATE: a repeat registration must have zero side
+	// (tenant, subdomain) pair (never DO UPDATE: a repeat registration must have zero side
 	// effects, per ADR-021 D4). When the conflict fires, RETURNING yields zero
 	// rows, so the caller sees pgx.ErrNoRows — the repo maps that to the
 	// "already exists" success signal, not an error.

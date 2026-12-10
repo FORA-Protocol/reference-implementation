@@ -26,7 +26,7 @@ func (foreignFilters) Empty() bool { return false }
 // refused before the model is asked, rather than read as no filter, and so is
 // a missing value.
 func TestSearcher_RefusesFiltersItDidNotParse(t *testing.T) {
-	s := tagsearch.NewSearcher(testIndex(t), refusingExtractor{t})
+	s := tagsearch.NewSearcher(testIndex(t), refusingExtractor{t}, 20)
 	for name, f := range map[string]catalogsearch.Filters{
 		"another vocabulary's value": foreignFilters{},
 		"no value":                   nil,

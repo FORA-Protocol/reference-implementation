@@ -40,12 +40,6 @@ func IDFromContext(ctx context.Context) string {
 }
 
 // IDOrNew returns the request id on ctx, minting one when it carries none.
-//
-// This is the policy every OUTBOUND leg needs: threading the inbound id is what
-// lets a tool call and the calls it causes be read as one story, and an outbound
-// request that travelled with an EMPTY id leaves the peer's own log with nothing
-// to join back to. Both the FORA leg and the content leg reach for it, which is
-// why it lives here rather than being spelled twice.
 func IDOrNew(ctx context.Context) string {
 	if id := IDFromContext(ctx); id != "" {
 		return id
@@ -192,4 +186,27 @@ func RequestIDMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 		scoped.DebugContext(ctx, "http request", "method", r.Method, "path", r.URL.Path)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// Transport returns a round-tripper that sets HeaderRequestID to the request
+// id the request's context carries (IDFromContext), then hands the request to
+// base. A nil base is http.DefaultTransport. A context with no id sends none,
+// and a header the caller set is left as it is.
+func Transport(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return idTransport{base: base}
+}
+
+type idTransport struct{ base http.RoundTripper }
+
+func (t idTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	id := IDFromContext(req.Context())
+	if id == "" || req.Header.Get(HeaderRequestID) != "" {
+		return t.base.RoundTrip(req)
+	}
+	req = req.Clone(req.Context())
+	req.Header.Set(HeaderRequestID, id)
+	return t.base.RoundTrip(req)
 }

@@ -46,7 +46,10 @@ func TestDecodeTimedJWK_SkipsTypoedWindow(t *testing.T) {
 		t.Fatal("entry with unparseable not_after decoded; a typo must never widen a key's validity")
 	}
 
-	valid := fmt.Sprintf(`{"kty":"OKP","crv":"Ed25519","x":%q,"not_before":"2026-08-01T00:00:00Z","not_after":"2026-10-30T00:00:00Z"}`, x)
+	valid := fmt.Sprintf(
+		`{"kty":"OKP","crv":"Ed25519","x":%q,"not_before":"2026-08-01T00:00:00Z","not_after":"2026-10-30T00:00:00Z"}`,
+		x,
+	)
 	tk, ok := DecodeTimedJWK(json.RawMessage(valid))
 	if !ok {
 		t.Fatal("valid entry rejected")

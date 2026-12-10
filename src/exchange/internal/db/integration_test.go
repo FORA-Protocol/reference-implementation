@@ -34,6 +34,16 @@ func TestExchangeMigrationsSmoke(t *testing.T) {
 	if tenant.TenantID != tenantID {
 		t.Errorf("tenant_id roundtrip: got %q want %q", tenant.TenantID, tenantID)
 	}
+	if !tenant.LedgerNamespace.Valid || tenant.LedgerNamespace.String != tenantID+":" {
+		t.Errorf("ledger_namespace: got %+v want %q", tenant.LedgerNamespace, tenantID+":")
+	}
+	_, err = q.InsertTenant(ctx, sqlc.InsertTenantParams{
+		TenantID:        "t:colon",
+		Domain:          "colon.example",
+		Ed25519KeyRef:   "secret://ed25519/colon",
+		ReportingPolicy: []byte(`{}`),
+	})
+	requireViolation(t, err, "23514", "InsertTenant with a colon in the tenant id")
 
 	got, err := q.GetTenantByDomain(ctx, tenant.Domain)
 	if err != nil {

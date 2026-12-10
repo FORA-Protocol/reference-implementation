@@ -59,7 +59,11 @@ func newJournalFixture(t *testing.T, ctx context.Context) journalFixture {
 
 // denial is a valid event for publisher on the fixture's seat, refused for
 // reason at journalAt plus offset.
-func (f journalFixture) denial(agentID, key, publisher string, reason repo.DenialReason, offset time.Duration) repo.DenialEvent {
+func (f journalFixture) denial(
+	agentID, key, publisher string,
+	reason repo.DenialReason,
+	offset time.Duration,
+) repo.DenialEvent {
 	return repo.DenialEvent{
 		EventID:         uuid.NewString(),
 		CreatedAt:       journalAt.Add(offset),

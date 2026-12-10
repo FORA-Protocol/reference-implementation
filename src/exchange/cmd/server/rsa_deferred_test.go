@@ -7,11 +7,10 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 )
 
@@ -52,7 +51,7 @@ func TestSetupDemoKeys_BootsWithoutRSAKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("boot must succeed with no RSA key configured: %v", err)
 	}
-	if keys.offerSigner == nil || keys.keystore == nil {
+	if keys.tenants == nil || keys.keystore == nil {
 		t.Fatal("boot returned an incomplete key set")
 	}
 }
@@ -118,12 +117,8 @@ func TestSetupDemoKeys_LoadsConfiguredRSAKey(t *testing.T) {
 		Type:  "RSA PRIVATE KEY",
 		Bytes: x509.MarshalPKCS1PrivateKey(priv),
 	})
-	path := filepath.Join(t.TempDir(), "rsa.pem")
-	if err := os.WriteFile(path, pemBytes, 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
 	t.Setenv("FORA_RSA_PRIVATE_PEM", "")
-	t.Setenv("FORA_RSA_PRIVATE_PEM_FILE", path)
+	t.Setenv("FORA_RSA_PRIVATE_PEM_FILE", testfile.Write(t, "rsa.pem", pemBytes))
 	t.Setenv("FORA_DEMO_RSA_KEY_REF", "cf-rsa-primary")
 
 	keys, err := setupDemoKeys(discardLogger())

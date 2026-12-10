@@ -27,7 +27,7 @@ from collections.abc import Callable
 import pytest
 import yaml
 
-from ._compose import COMPOSE_FILE, stack_files
+from ._compose import COMPOSE_FILE, stack_documents
 from .guard_harness import guard_marks
 
 pytestmark = guard_marks(
@@ -58,8 +58,8 @@ def _anchor() -> dict:
 def _checks() -> dict[str, dict]:
     """Every service's health check, by service name, from every file the stack loads."""
     checks: dict[str, dict] = {}
-    for path in stack_files():
-        for name, service in (yaml.safe_load(path.read_text()).get("services") or {}).items():
+    for _, document in stack_documents():
+        for name, service in (document.get("services") or {}).items():
             if isinstance(service, dict) and isinstance(service.get("healthcheck"), dict):
                 checks[name] = service["healthcheck"]
     return checks
@@ -141,8 +141,8 @@ def _anchor_edit(key: str, value: str) -> Callable[[dict, dict], None]:
             id="own-interval",
         ),
         pytest.param(
-            _anchor_edit("interval", "25s"),
-            [f"{_ANCHOR} checks a healthy container every 25s, not 30s or more"],
+            _anchor_edit("interval", "29s"),
+            [f"{_ANCHOR} checks a healthy container every 29s, not 30s or more"],
             id="anchor-checks-healthy-often",
         ),
         pytest.param(

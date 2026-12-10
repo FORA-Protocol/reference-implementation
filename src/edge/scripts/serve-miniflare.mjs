@@ -2,15 +2,25 @@
 // Reads env vars and exposes them to the worker as bindings, matching the
 // shape parseEnv() expects in src/config.ts.
 //
+// Miniflare listens on loopback, one port above PORT, and PORT is served by the
+// scheme front (scheme-front.mjs), which hands the worker the URL the client
+// used: behind a TLS-terminating proxy that is an https URL, as on Cloudflare.
+// SCHEME_FRONT_TRUSTED_PEER is that proxy's address, the one peer whose
+// X-Forwarded-Proto the front takes.
+//
 // Usage:
-//   EXCHANGE_URL=... ORIGIN_URL=... node scripts/serve-miniflare.mjs
+//   EXCHANGE_URL=... EXCHANGE_WBA_URL=... ORIGIN_URL=... SCHEME_FRONT_TRUSTED_PEER=... \
+//     node scripts/serve-miniflare.mjs
 
 import process from 'node:process';
 import { Miniflare } from 'miniflare';
 
+import { startSchemeFront } from './scheme-front.mjs';
+
 import { WORKERS_COMPAT } from './workers-compat.mjs';
 
 const port = Number.parseInt(process.env.PORT ?? '8787', 10);
+const runtimePort = port + 1;
 
 function requireEnv(name) {
   const value = process.env[name];
@@ -24,8 +34,8 @@ function requireEnv(name) {
 const mf = new Miniflare({
   modules: true,
   scriptPath: process.env.WORKER_SCRIPT ?? 'dist/worker.mjs',
-  host: '0.0.0.0',
-  port,
+  host: '127.0.0.1',
+  port: runtimePort,
   ...WORKERS_COMPAT,
   bindings: {
     EXCHANGE_URL: requireEnv('EXCHANGE_URL'),
@@ -53,10 +63,20 @@ const mf = new Miniflare({
 });
 
 await mf.ready;
-const url = await mf.ready;
-console.log(`miniflare ready on ${url?.href ?? `http://0.0.0.0:${port}`}`);
+const front = startSchemeFront({
+  port,
+  runtimePort,
+  style: 'original-url',
+  trustedPeer: requireEnv('SCHEME_FRONT_TRUSTED_PEER'),
+});
+front.on('listening', () => {
+  console.log(
+    `edge ready: scheme front on http://0.0.0.0:${port}, Miniflare on http://127.0.0.1:${runtimePort}`,
+  );
+});
 
 const shutdown = async () => {
+  front.close();
   await mf.dispose();
   process.exit(0);
 };

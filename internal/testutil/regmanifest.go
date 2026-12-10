@@ -167,7 +167,16 @@ var MalformedTermsDigests = []MalformedTermsDigest{
 // rather than a broken document.
 func FetchManifest(tb testing.TB, baseURL string, role forawellknown.Role) (*forawellknown.Manifest, []byte) {
 	tb.Helper()
-	body := fetchOK(tb, baseURL+forawellknown.Path)
+	return FetchManifestWith(tb, http.DefaultClient, baseURL, role)
+}
+
+// FetchManifestWith is FetchManifest over client, for a manifest served by a
+// TLS test server whose certificate only that server's client trusts.
+func FetchManifestWith(
+	tb testing.TB, client *http.Client, baseURL string, role forawellknown.Role,
+) (*forawellknown.Manifest, []byte) {
+	tb.Helper()
+	body := fetchOK(tb, client, baseURL+forawellknown.Path)
 	m, err := forawellknown.ParseManifest(body, role)
 	if err != nil {
 		tb.Fatalf("served manifest invalid: %v", err)
@@ -175,16 +184,16 @@ func FetchManifest(tb testing.TB, baseURL string, role forawellknown.Role) (*for
 	return m, body
 }
 
-// fetchOK GETs url, drains and closes the body, and returns it, failing the
-// test on a transport error or a non-200 status.
-func fetchOK(tb testing.TB, url string) []byte {
+// fetchOK GETs url with client, drains and closes the body, and returns it,
+// failing the test on a transport error or a non-200 status.
+func fetchOK(tb testing.TB, client *http.Client, url string) []byte {
 	tb.Helper()
 	ctx := tb.Context()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		tb.Fatalf("new request %s: %v", url, err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		tb.Fatalf("get %s: %v", url, err)
 	}

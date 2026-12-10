@@ -102,7 +102,7 @@ output "resource_owner_id" {
 output "caddy_hostnames" {
   description = "Space-separated hostnames Caddy holds a certificate for from startup (the wildcard agent hostnames get theirs on demand and are left out). redeploy-demo.sh checks HTTPS on each before the identity bootstrap."
   value = join(" ", concat(
-    [local.exchange_fqdn, local.broker_fqdn, local.identity_fqdn, local.zitadel_fqdn, local.origin_fqdn, local.smoke_agent_fqdn, local.catalog_contributor_fqdn],
+    [local.exchange_fqdn, local.broker_fqdn, local.identity_fqdn, local.zitadel_fqdn, local.origin_fqdn, local.music_origin_fqdn, local.smoke_agent_fqdn, local.catalog_contributor_fqdn, local.evidence_fqdn],
     local.onboarding_enabled ? [local.onboarding_fqdn] : [],
     local.mcp_split ? [local.mcp_fqdn] : [],
   ))
@@ -111,6 +111,11 @@ output "caddy_hostnames" {
 output "origin_url" {
   description = "Demo publisher origin URL — the custom origin CloudFront fetches verified content from."
   value       = "https://${local.origin_fqdn}"
+}
+
+output "evidence_url" {
+  description = "The public evidence page: a buyer pastes a transaction id and reads its evidence chain."
+  value       = "https://${local.evidence_fqdn}"
 }
 
 output "onboarding_url" {
@@ -172,6 +177,39 @@ output "lambda_edge_domain" {
   # deploy_edge = false, when publisher_hostname is still null.
   description = "Publisher hostname to pass build-lambda-edge.sh beside the lambda_edge_config output. Available from the first apply."
   value       = local.publisher_fqdn
+}
+
+output "music_publisher_hostname" {
+  description = "The music sample catalog's publisher hostname (bare, no scheme), served by its own CloudFront distribution. Null while deploy_edge = false."
+  value       = var.deploy_edge ? local.music_publisher_fqdn : null
+}
+
+output "music_resource_owner_id" {
+  # Same contract as resource_owner_id, for the music site: the second seed
+  # call registers the music publisher under this id.
+  description = "Payee id the music site's manifest attests; pass it to seed-staging.sh as PUBLISHER_ID for the music site."
+  value       = var.music_resource_owner_id
+}
+
+output "music_lambda_edge_config" {
+  # Same contract as lambda_edge_config, for the music site's bundle.
+  description = "Per-deployment config JSON for the music site's Lambda bundle. Available from the first apply."
+  value       = jsonencode(local.music_lambda_edge_config)
+}
+
+output "music_lambda_edge_domain" {
+  description = "Publisher hostname to pass build-lambda-edge.sh beside the music_lambda_edge_config output. Available from the first apply."
+  value       = local.music_publisher_fqdn
+}
+
+output "music_origin_url" {
+  description = "The music site's origin URL: the custom origin its CloudFront distribution fetches verified content from."
+  value       = "https://${local.music_origin_fqdn}"
+}
+
+output "music_audio_bucket" {
+  description = "The bucket holding the music catalog's clips (tracks/) and its feed (feed/): the target of scripts/music-catalog-bucket.py upload, and the source its verify downloads the feed from for the seed."
+  value       = aws_s3_bucket.music_audio.bucket
 }
 
 output "cloudfront_distribution_id" {

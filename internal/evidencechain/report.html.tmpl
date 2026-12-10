@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FORA evidence chain{{if .TransactionID}} — {{.TransactionID}}{{end}}</title>
+<style>
+/* The look of the demo pages: a serif face on a warm background under a navy
+   header bar. The verdict colours are the one addition, picked to read on that
+   background. */
+:root {
+  --text: #2b2b2b; --muted: #6b6b6b; --bg: #faf8f4; --bg-code: #eee7da; --rule: #d8cfc0;
+  --navy: #1f3a5f; --white: #ffffff;
+  --green: #5a8f4e; --green-high: #2e5e28; --green-low: #e6efdc;
+  --orange: #c98a1b; --orange-high: #7a4b00; --orange-low: #f6e7c8;
+  --red: #b8473a; --red-high: #8a1c1c; --red-low: #f5dcd6;
+  --font: Georgia, "Times New Roman", serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); line-height: 1.6; }
+header { background: var(--navy); color: var(--white); padding: 2rem 1.5rem; }
+header h1 { margin: 0; font-size: 1.8rem; }
+main { max-width: 84rem; margin: 0 auto; padding: 1.5rem; }
+h2 { border-bottom: 2px solid var(--rule); padding-bottom: 0.3rem; margin-top: 2rem; }
+a { color: var(--navy); }
+code { font-family: var(--font-mono); font-size: 0.85em; background: var(--bg-code);
+  padding: 0.1rem 0.3rem; border-radius: 3px; overflow-wrap: anywhere; }
+form.lookup { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 1.5rem; }
+form.lookup input { flex: 1 1 20rem; font-family: var(--font-mono); font-size: 0.95rem; padding: 0.4rem 0.5rem;
+  border: 1px solid var(--rule); border-radius: 3px; background: var(--white); color: var(--text); }
+form.lookup button { font-family: var(--font); font-size: 1rem; padding: 0.4rem 1rem; border: 0;
+  border-radius: 3px; background: var(--navy); color: var(--white); cursor: pointer; }
+dl.ids { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0 0 1.5rem; }
+dl.ids dt { color: var(--muted); }
+dl.ids dd { margin: 0; }
+.aside { padding: 1rem; border-inline-start: 0.25rem solid var(--aside-border); background: var(--aside-bg); margin: 1.5rem 0; }
+.aside-title { font-size: 1.1rem; font-weight: bold; line-height: 1.2; color: var(--aside-accent); margin: 0 0 0.5rem; }
+.aside p { margin: 0; }
+.aside-note { --aside-accent: var(--green-high); --aside-border: var(--green); --aside-bg: var(--green-low); }
+.aside-danger { --aside-accent: var(--red-high); --aside-border: var(--red); --aside-bg: var(--red-low); }
+p.notice { color: var(--muted); font-style: italic; }
+p.legend { color: var(--muted); font-size: 0.9em; }
+table { border-collapse: collapse; width: 100%; display: block; overflow: auto; font-size: 0.9rem; }
+th, td { border-bottom: 1px solid var(--rule); padding: 0.4rem 0.6rem; vertical-align: top; text-align: left; }
+th { background: var(--bg-code); white-space: nowrap; }
+td.step { white-space: nowrap; }
+td.absence { color: var(--muted); font-style: italic; }
+ol.assertions { list-style: none; padding: 0; margin: 0; }
+ol.assertions li { display: grid; grid-template-columns: 6.5rem 1fr; gap: 0.25rem 1rem;
+  padding: 0.75rem 0; border-bottom: 1px solid var(--rule); }
+.badge { display: inline-block; font-size: 0.8rem; font-weight: bold; line-height: 1.5; text-align: center;
+  padding: 0.1rem 0.5rem; border-radius: 3px; border: 1px solid var(--badge-border);
+  background: var(--badge-bg); color: var(--badge-text); align-self: start; }
+.badge-held { --badge-border: var(--green); --badge-bg: var(--green-low); --badge-text: var(--green-high); }
+.badge-failed { --badge-border: var(--red); --badge-bg: var(--red-low); --badge-text: var(--red-high); }
+.badge-unchecked { --badge-border: var(--orange); --badge-bg: var(--orange-low); --badge-text: var(--orange-high); }
+.assertion-name { font-weight: bold; }
+.assertion-detail { overflow-wrap: anywhere; }
+footer { max-width: 84rem; margin: 0 auto; padding: 1rem 1.5rem 2rem; border-top: 1px solid var(--rule);
+  color: var(--muted); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<header><h1>FORA evidence chain</h1></header>
+<main>
+{{if .Form -}}
+<form class="lookup" method="get">
+<label for="tx">Transaction id</label>
+<input id="tx" name="tx" type="text" value="{{.TransactionID}}" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off" spellcheck="false">
+<button type="submit">Show evidence</button>
+</form>
+{{end -}}
+{{if .Error -}}
+<div class="aside aside-danger" role="alert"><p>{{.Error}}</p></div>
+{{- else if .Rows -}}
+{{if not .Form -}}
+<dl class="ids">
+  <dt>Transaction</dt><dd><code>{{.TransactionID}}</code></dd>
+  <dt>Tenant</dt><dd><code>{{.TenantID}}</code></dd>
+</dl>
+{{- end}}
+
+{{if gt .Tally.Failed 0 -}}
+<div class="aside aside-danger" role="status"><p class="aside-title">Failed: {{.Tally.Failed}} assertion(s) did not hold</p>
+<p>{{.Summary}}</p>
+</div>
+{{- else if gt .Tally.Skipped 0 -}}
+<p class="summary">{{.Summary}}</p>
+{{- else -}}
+<div class="aside aside-note" role="status"><p class="aside-title">Verified: every checked assertion holds</p>
+<p>{{.Summary}}</p>
+</div>
+{{- end}}
+
+<h2>Chain</h2>
+{{if .Notice}}<p class="notice">{{.Notice}}</p>
+{{end -}}
+<table>
+<thead><tr><th>Party</th><th>Step</th><th>Event</th><th>Reference id</th><th>Backed by</th></tr></thead>
+<tbody>
+{{range .Rows -}}
+<tr><td>{{.Party}}</td><td class="step">{{.Step}}</td>
+{{- if .Absence}}<td class="absence" colspan="3">— {{.Absence}}</td>
+{{- else}}<td>{{.Event}}</td>
+{{- with .ReferenceID}}<td>{{.Label}}{{if .Value}}<br><code>{{.Value}}</code>{{end}}</td>{{end}}
+{{- with .BackedBy}}<td>{{.Label}}{{if .Value}}<br><code>{{.Value}}</code>{{end}}</td>{{end}}{{end}}</tr>
+{{end -}}
+</tbody>
+</table>
+<p class="legend">Reference id: the id under which the party recorded this step. The same id in two rows links those steps. The assertions below show every value in full.</p>
+
+<h2>Assertions</h2>
+<ol class="assertions">
+{{range .Assertions -}}
+<li><span class="badge badge-{{.State}}">{{if eq .State "held"}}Holds{{else if eq .State "failed"}}Failed{{else}}Unchecked{{end}}</span>
+<span class="assertion-name">{{.Name}}</span> <span></span><span class="assertion-detail">{{.Detail}}</span></li>
+{{end -}}
+</ol>
+{{- else -}}
+<p>Paste the transaction id your purchase returned and choose "Show evidence" to read what the Exchange, the Broker and the agent recorded about it.</p>
+{{- end}}
+</main>
+{{if and .Rows (not .Error) -}}
+<footer>Generated {{.Generated}} by fora-ledger. Both Ed25519 signatures were re-verified offline from the stored bytes and keys;
+"Unchecked" means a source was not read, which is not a failed check.</footer>
+{{end -}}
+</body>
+</html>

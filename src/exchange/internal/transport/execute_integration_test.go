@@ -134,7 +134,7 @@ func TestExecuteTransaction_BindsAgentIdentity(t *testing.T) {
 // and TestExecuteTransaction_MultisigRejectsBrokerWithoutAllowRelay were retired
 // in the v1.1 merge.
 // Their orthogonal behavior (delivery URL binds to the AGENT key, not the broker;
-// broker relay refused when allow_broker_relay=false) is covered against OUR
+// broker relay denied per item when allow_broker_relay=false) is covered against OUR
 // re-package execute model by TestExecuteRelayR4_BrokerRelayBindsAgentNotBroker
 // and TestExecuteRelayR4_BrokerRelayDeniedWhenDisabled in
 // execute_relay_r4_integration_test.go.
@@ -143,14 +143,17 @@ func TestExecuteTransaction_BindsAgentIdentity(t *testing.T) {
 
 func seedCatalog(t *testing.T, h *testHarness) {
 	t.Helper()
-	_, err := h.catalogClient.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
-		Domain: h.siteDomain,
-		Path:   "/articles/hello",
-		// Pricing is derived from the selected term: an entry needs
-		// at least one eligible priced term to yield an offer. This unrestricted
-		// PER_UNIT term projects for any requester.
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}})))
+	_, err := h.catalogClient.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
+			Domain: h.siteDomain,
+			Path:   "/articles/hello",
+			// Pricing is derived from the selected term: an entry needs
+			// at least one eligible priced term to yield an offer. This unrestricted
+			// PER_UNIT term projects for any requester.
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	)
 	if err != nil {
 		t.Fatalf("seed push: %v", err)
 	}
@@ -160,13 +163,13 @@ func seedCatalog(t *testing.T, h *testHarness) {
 // catalog-seeding helpers attach so an offer is produced under term-derived
 // pricing. It carries no restrictions, so it projects for every
 // requester, and a concrete PER_UNIT price the billing path can charge. Its
-// estimate is one access: a metered offer must carry a positive estimate at the
-// pinned protocol, and one unit is what the biller charges an unset estimate.
+// estimate is one access, which is also what the biller charges an offer that
+// states no estimate, so the charge is one unit either way.
 func seedPricedTerm() *forav1.LicenseTerm { return seedPricedTermEst(1) }
 
 // seedPricedTermEst is seedPricedTerm with an estimated_quantity on the term's
-// Pricing (the source the reporting-tolerance check reads now that pricing is
-// term-derived). est <= 0 omits the field.
+// Pricing, which the offer carries and the reporting obligation records. est <=
+// 0 omits the field.
 func seedPricedTermEst(est int32) *forav1.LicenseTerm {
 	return exchangetest.PerUnitTerm("0.05", est)
 }

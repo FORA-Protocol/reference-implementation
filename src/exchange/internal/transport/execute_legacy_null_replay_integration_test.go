@@ -82,7 +82,7 @@ func TestLegacyNullClaim_ZeroRowsViaCancellationExecutesFresh(t *testing.T) {
 	rec.mu.Unlock()
 	assertNoTransaction(t, h, derivedTxKey(idem, offer))
 
-	if err := h.billing.Credit(h.ctx, h.billingRef,
+	if err := h.billing.Credit(h.ctx, h.seatAccount(),
 		mustBillingAmount(t, "100.00", "USD"), "topup-legacy-null-cancel-zero"); err != nil {
 		t.Fatalf("credit top-up: %v", err)
 	}
@@ -112,11 +112,12 @@ func TestLegacyNullClaim_CompleteRowsViaCancellationReconstructsWithoutRebilling
 	rec.beforeRecord, rec.afterRecord = nil, nil
 	rec.mu.Unlock()
 
-	committed, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(idem, offer))
+	committed, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(idem, offer))
 	if err != nil {
 		t.Fatalf("original committed row must exist: %v", err)
 	}
-	balAfterOriginal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	balAfterOriginal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after original: %v", err)
 	}
@@ -128,7 +129,7 @@ func TestLegacyNullClaim_CompleteRowsViaCancellationReconstructsWithoutRebilling
 	if got := retry.Msg.GetItems()[0].GetTransactionId(); got != committed.TransactionID {
 		t.Fatalf("reconstructed transaction_id = %q, want %q", got, committed.TransactionID)
 	}
-	balAfterRetry, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	balAfterRetry, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after retry: %v", err)
 	}
@@ -158,7 +159,7 @@ func TestLegacyNullClaim_PartialRowsViaCancellationRefusesSafely(t *testing.T) {
 	rec.mu.Lock()
 	rec.beforeRecord, rec.afterRecord = nil, nil
 	rec.mu.Unlock()
-	balAfterOriginal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	balAfterOriginal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after original: %v", err)
 	}
@@ -166,7 +167,7 @@ func TestLegacyNullClaim_PartialRowsViaCancellationRefusesSafely(t *testing.T) {
 	_, err = h.exchangeClient.ExecuteTransaction(h.ctx,
 		connect.NewRequest(signedExecuteRequest(t, h, idem, dire, cheap)))
 	assertConnectCode(t, err, connect.CodeAlreadyExists)
-	balAfterRetry, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	balAfterRetry, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after retry: %v", err)
 	}

@@ -2,26 +2,27 @@ package service
 
 import (
 	"context"
+	"math/big"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/money"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
 )
 
 // The welcome-credit half of the Register flow. The rest of registration is in
 // register.go; this is separate because the grant is the only part that has to
 // reason about currencies.
 
-// grantWelcomeCredits grants the configured welcome credit
-// (ExchangeConfig.DefaultAgentCredits) in every currency this deployment bills
-// in, one Credit call per currency. A currency with no configured amount, and a
+// grantWelcomeCredits grants the seat's welcome credit (its own
+// default_agent_credits, or ExchangeConfig.DefaultAgentCredits when the seat
+// sets none) in every currency this deployment bills in, one Credit call per
+// currency. A currency with no configured amount, and a
 // configured amount of zero, are both skipped.
 //
-// It runs before SetBillingRef, so a failed grant fails the RPC while the row
-// still has no billing_ref — the retry re-enters firstRegister instead of the
-// fast path. Each currency has its OWN welcome slot
+// It runs before the registration is stored, so a failed grant fails the RPC
+// while the seat still has no registration — the retry re-enters firstRegister
+// instead of the fast path. Each currency has its OWN welcome slot
 // (billing.WelcomeCreditKey carries the currency), so a retry after a partial
 // grant is safe in both directions: the currencies that already landed are
 // no-ops on their slots, and the ones that did not are granted exactly once.
@@ -39,18 +40,20 @@ import (
 // does not bill in is skipped instead of being sent to a billing gate that
 // would reject it. Boot already refuses such a configuration; the walk keeps
 // the service safe when it is constructed some other way.
-func (s *ExchangeService) grantWelcomeCredits(ctx context.Context, acct sor.Account) error {
-	if !acct.Active {
+func (s *ExchangeService) grantWelcomeCredits(
+	ctx context.Context, acct billing.AgentAccount, active bool, credits map[string]*big.Rat,
+) error {
+	if !active {
 		return nil
 	}
 	for _, currency := range s.cfg.LedgerCurrencies {
-		amount := s.cfg.DefaultAgentCredits[currency]
+		amount := credits[currency]
 		if amount == nil || amount.Sign() <= 0 {
 			continue
 		}
 		grant := billing.Amount{Value: amount, Currency: currency}
 		key := billing.WelcomeCreditKey(acct.BillingRef, currency)
-		if err := s.billing.Credit(ctx, acct.BillingRef, grant, key); err != nil {
+		if err := s.billing.Credit(ctx, acct, grant, key); err != nil {
 			return exchange.Wrap(billingErrorKind(err), err, "grant default credit in "+currency)
 		}
 		// The welcome credit has no aggregate cap, so this request-correlated

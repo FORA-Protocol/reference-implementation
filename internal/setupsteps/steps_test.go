@@ -254,7 +254,11 @@ func TestHostIsSubstitutedEverywhere(t *testing.T) {
 				assertNoPlaceholder(t, step.Title)
 				assertNoPlaceholder(t, step.Summary)
 				assertNoPlaceholder(t, step.Note)
-				for _, c := range step.Commands {
+				if part := step.ZoneSecurity; part != nil {
+					assertNoPlaceholder(t, part.Title)
+					assertNoPlaceholder(t, part.Summary)
+				}
+				for _, c := range allCommands(step) {
 					assertNoPlaceholder(t, c.Run)
 					assertNoPlaceholder(t, c.Expect)
 				}
@@ -332,6 +336,10 @@ func TestEmptyHostLeavesTheTextIntact(t *testing.T) {
 	if !found {
 		t.Fatal("no command still carries the placeholder; an empty host was substituted in")
 	}
+	part := edgeStep(t, got).ZoneSecurity
+	if part == nil || len(part.Commands) == 0 || !strings.Contains(part.Commands[len(part.Commands)-1].Run, "<host>") {
+		t.Fatal("the zone-security check lost its placeholder; an empty host was substituted into the part")
+	}
 }
 
 func edgeStep(t *testing.T, path []setupsteps.Step) setupsteps.Step {
@@ -350,6 +358,15 @@ func assertNoPlaceholder(t *testing.T, text string) {
 	if strings.Contains(text, "<host>") {
 		t.Fatalf("a placeholder survived into the text shown to a publisher: %q", text)
 	}
+}
+
+// allCommands is every command a step shows: its own, then its zone-security
+// part's. It is a new slice, so a test never writes into the shared data.
+func allCommands(step setupsteps.Step) []setupsteps.Command {
+	if step.ZoneSecurity == nil {
+		return step.Commands
+	}
+	return slices.Concat(step.Commands, step.ZoneSecurity.Commands)
 }
 
 // A command naming one of the files the console hands over has to name one
@@ -380,7 +397,7 @@ func TestCommandsNameFilesTheConsoleHandsOver(t *testing.T) {
 	named := 0
 	for _, provider := range allProviders {
 		for _, step := range setupsteps.For(provider, "publisher.example", nil) {
-			for _, c := range step.Commands {
+			for _, c := range allCommands(step) {
 				for _, word := range fileNames(c.Run + " " + c.Expect) {
 					named++
 					if !handedOver[word] {
@@ -424,7 +441,8 @@ func fileNames(text string) []string {
 // RunnableByHand drops the commands a caller answers by asking the site, and
 // keeps everything that needs a person. The step itself survives either way:
 // its title, summary and note describe work that happened, and a note is where
-// an integration says its written procedure is not finished yet.
+// an integration says its written procedure is not finished yet. The
+// zone-security part survives whole, because all of it is work a person does.
 func TestRunnableByHandKeepsOnlyTheWorkAPersonDoes(t *testing.T) {
 	t.Parallel()
 	for _, provider := range allProviders {
@@ -437,7 +455,7 @@ func TestRunnableByHandKeepsOnlyTheWorkAPersonDoes(t *testing.T) {
 			}
 			for i, step := range trimmed {
 				if step.Title != full[i].Title || step.Summary != full[i].Summary ||
-					step.Note != full[i].Note {
+					step.Note != full[i].Note || !reflect.DeepEqual(step.ZoneSecurity, full[i].ZoneSecurity) {
 					t.Fatalf("step %q lost its text: %+v", step.ID, step)
 				}
 				for _, c := range step.Commands {
@@ -510,13 +528,18 @@ func TestCloudflareDeployLogsInFirst(t *testing.T) {
 // in it would reach them as source: bold marks, a link's brackets, an
 // autolink's angle brackets, a code span's backticks. The README inside each
 // package adds its own formatting and links in its own template instead. A
-// command's run line is exempt: it is shown as a command, never as prose.
+// command's run line is exempt: it is shown as a command, never as prose. The
+// zone-security part is drawn and returned the same way, so its text is held
+// to the same rule.
 func TestStepTextIsPlainText(t *testing.T) {
 	t.Parallel()
 	for _, provider := range allProviders {
 		for _, step := range setupsteps.For(provider, "publisher.example", nil) {
 			texts := []string{step.Title, step.Summary, step.Note}
-			for _, c := range step.Commands {
+			if part := step.ZoneSecurity; part != nil {
+				texts = append(texts, part.Title, part.Summary)
+			}
+			for _, c := range allCommands(step) {
 				texts = append(texts, c.Label, c.Expect)
 			}
 			for _, text := range texts {

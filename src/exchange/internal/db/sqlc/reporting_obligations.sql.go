@@ -77,9 +77,9 @@ func (q *Queries) CountObligationsByStateAndDueness(ctx context.Context, arg Cou
 const createObligation = `-- name: CreateObligation :one
 INSERT INTO fora.reporting_obligations (
     obligation_id, transaction_id, state, window_seconds, deadline,
-    required_fields, estimated_quantity, quantity_tolerance
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, quantity_tolerance, validation_outcome, validated_at, source_report_id, issued_report_id
+    required_fields, estimated_quantity
+) VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, validation_outcome, validated_at, source_report_id, issued_report_id
 `
 
 type CreateObligationParams struct {
@@ -90,7 +90,6 @@ type CreateObligationParams struct {
 	Deadline          pgtype.Timestamptz  `json:"deadline"`
 	RequiredFields    []string            `json:"required_fields"`
 	EstimatedQuantity int64               `json:"estimated_quantity"`
-	QuantityTolerance pgtype.Numeric      `json:"quantity_tolerance"`
 }
 
 func (q *Queries) CreateObligation(ctx context.Context, arg CreateObligationParams) (ForaReportingObligation, error) {
@@ -102,7 +101,6 @@ func (q *Queries) CreateObligation(ctx context.Context, arg CreateObligationPara
 		arg.Deadline,
 		arg.RequiredFields,
 		arg.EstimatedQuantity,
-		arg.QuantityTolerance,
 	)
 	var i ForaReportingObligation
 	err := row.Scan(
@@ -116,7 +114,6 @@ func (q *Queries) CreateObligation(ctx context.Context, arg CreateObligationPara
 		&i.CreatedAt,
 		&i.RequiredFields,
 		&i.EstimatedQuantity,
-		&i.QuantityTolerance,
 		&i.ValidationOutcome,
 		&i.ValidatedAt,
 		&i.SourceReportID,
@@ -126,16 +123,19 @@ func (q *Queries) CreateObligation(ctx context.Context, arg CreateObligationPara
 }
 
 const findAcceptedObligationBySourceReportID = `-- name: FindAcceptedObligationBySourceReportID :one
-SELECT obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, quantity_tolerance, validation_outcome, validated_at, source_report_id, issued_report_id FROM fora.reporting_obligations
- WHERE transaction_id = $1
-   AND source_report_id = $2
-   AND issued_report_id IS NOT NULL
+SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.deadline, ro.consumed_quantity, ro.received_at, ro.created_at, ro.required_fields, ro.estimated_quantity, ro.validation_outcome, ro.validated_at, ro.source_report_id, ro.issued_report_id FROM fora.reporting_obligations ro
+  JOIN fora.transaction_log tl ON tl.transaction_id = ro.transaction_id
+ WHERE ro.transaction_id   = $1
+   AND ro.source_report_id = $2
+   AND ro.issued_report_id IS NOT NULL
+   AND tl.tenant_id        = $3
  LIMIT 1
 `
 
 type FindAcceptedObligationBySourceReportIDParams struct {
 	TransactionID  string      `json:"transaction_id"`
 	SourceReportID pgtype.Text `json:"source_report_id"`
+	TenantID       string      `json:"tenant_id"`
 }
 
 // Idempotent-retry probe for ReportUsage: returns the obligation row whose
@@ -152,8 +152,12 @@ type FindAcceptedObligationBySourceReportIDParams struct {
 // empty report_id, and never re-validate -- the obligation would stay PENDING
 // while the agent believed it had reported. issued_report_id is written only on
 // acceptance, so it already means exactly "there is a result to replay".
+//
+// The join to transaction_log carries the tenant filter: an accepted report of
+// one tenant's transaction is not replayed at another tenant, which answers
+// not found instead.
 func (q *Queries) FindAcceptedObligationBySourceReportID(ctx context.Context, arg FindAcceptedObligationBySourceReportIDParams) (ForaReportingObligation, error) {
-	row := q.db.QueryRow(ctx, findAcceptedObligationBySourceReportID, arg.TransactionID, arg.SourceReportID)
+	row := q.db.QueryRow(ctx, findAcceptedObligationBySourceReportID, arg.TransactionID, arg.SourceReportID, arg.TenantID)
 	var i ForaReportingObligation
 	err := row.Scan(
 		&i.ObligationID,
@@ -166,7 +170,6 @@ func (q *Queries) FindAcceptedObligationBySourceReportID(ctx context.Context, ar
 		&i.CreatedAt,
 		&i.RequiredFields,
 		&i.EstimatedQuantity,
-		&i.QuantityTolerance,
 		&i.ValidationOutcome,
 		&i.ValidatedAt,
 		&i.SourceReportID,
@@ -175,15 +178,58 @@ func (q *Queries) FindAcceptedObligationBySourceReportID(ctx context.Context, ar
 	return i, err
 }
 
-const getObligationByTransaction = `-- name: GetObligationByTransaction :one
-SELECT obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, quantity_tolerance, validation_outcome, validated_at, source_report_id, issued_report_id FROM fora.reporting_obligations
+const getObligationByTenantAndTransaction = `-- name: GetObligationByTenantAndTransaction :one
+SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.deadline, ro.consumed_quantity, ro.received_at, ro.created_at, ro.required_fields, ro.estimated_quantity, ro.validation_outcome, ro.validated_at, ro.source_report_id, ro.issued_report_id FROM fora.reporting_obligations ro
+  JOIN fora.transaction_log tl ON tl.transaction_id = ro.transaction_id
+ WHERE ro.transaction_id = $1
+   AND tl.tenant_id      = $2
+ ORDER BY ro.created_at DESC
+ LIMIT 1
+`
+
+type GetObligationByTenantAndTransactionParams struct {
+	TransactionID string `json:"transaction_id"`
+	TenantID      string `json:"tenant_id"`
+}
+
+// The publisher's evidence read. reporting_obligations has no tenant column,
+// so the tenant filter is on the joined transaction_log row. A transaction of
+// another tenant matches no row, the same answer as a transaction that does
+// not exist.
+func (q *Queries) GetObligationByTenantAndTransaction(ctx context.Context, arg GetObligationByTenantAndTransactionParams) (ForaReportingObligation, error) {
+	row := q.db.QueryRow(ctx, getObligationByTenantAndTransaction, arg.TransactionID, arg.TenantID)
+	var i ForaReportingObligation
+	err := row.Scan(
+		&i.ObligationID,
+		&i.TransactionID,
+		&i.State,
+		&i.WindowSeconds,
+		&i.Deadline,
+		&i.ConsumedQuantity,
+		&i.ReceivedAt,
+		&i.CreatedAt,
+		&i.RequiredFields,
+		&i.EstimatedQuantity,
+		&i.ValidationOutcome,
+		&i.ValidatedAt,
+		&i.SourceReportID,
+		&i.IssuedReportID,
+	)
+	return i, err
+}
+
+const getObligationByTransactionCrossTenant = `-- name: GetObligationByTransactionCrossTenant :one
+SELECT obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, validation_outcome, validated_at, source_report_id, issued_report_id FROM fora.reporting_obligations
  WHERE transaction_id = $1
  ORDER BY created_at DESC
  LIMIT 1
 `
 
-func (q *Queries) GetObligationByTransaction(ctx context.Context, transactionID string) (ForaReportingObligation, error) {
-	row := q.db.QueryRow(ctx, getObligationByTransaction, transactionID)
+// admin:cross_tenant: the operator plane's evidence read. The operator holds a
+// transaction id and no tenant id, so this read has no tenant filter. Every
+// other obligation read reaches the tenant through the transaction row.
+func (q *Queries) GetObligationByTransactionCrossTenant(ctx context.Context, transactionID string) (ForaReportingObligation, error) {
+	row := q.db.QueryRow(ctx, getObligationByTransactionCrossTenant, transactionID)
 	var i ForaReportingObligation
 	err := row.Scan(
 		&i.ObligationID,
@@ -196,86 +242,10 @@ func (q *Queries) GetObligationByTransaction(ctx context.Context, transactionID 
 		&i.CreatedAt,
 		&i.RequiredFields,
 		&i.EstimatedQuantity,
-		&i.QuantityTolerance,
 		&i.ValidationOutcome,
 		&i.ValidatedAt,
 		&i.SourceReportID,
 		&i.IssuedReportID,
-	)
-	return i, err
-}
-
-const getObligationWithTransaction = `-- name: GetObligationWithTransaction :one
-SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.deadline,
-       ro.consumed_quantity, ro.received_at, ro.created_at, ro.required_fields,
-       ro.estimated_quantity, ro.quantity_tolerance, ro.validation_outcome, ro.validated_at,
-       ro.source_report_id, ro.issued_report_id,
-       tl.created_at        AS tx_created_at,
-       tl.billing_id        AS tx_billing_id,
-       tl.tenant_id         AS tx_tenant_id,
-       tl.agent_id          AS tx_agent_id,
-       t.allow_broker_relay AS tenant_allow_broker_relay
-  FROM fora.reporting_obligations ro
-  JOIN fora.transaction_log tl ON tl.transaction_id = ro.transaction_id
-  JOIN fora.tenants          t ON t.tenant_id        = tl.tenant_id
- WHERE ro.transaction_id = $1
- ORDER BY ro.created_at DESC
- LIMIT 1
-`
-
-type GetObligationWithTransactionRow struct {
-	ObligationID           string                    `json:"obligation_id"`
-	TransactionID          string                    `json:"transaction_id"`
-	State                  ForaObligationState       `json:"state"`
-	WindowSeconds          pgtype.Int4               `json:"window_seconds"`
-	Deadline               pgtype.Timestamptz        `json:"deadline"`
-	ConsumedQuantity       pgtype.Numeric            `json:"consumed_quantity"`
-	ReceivedAt             pgtype.Timestamptz        `json:"received_at"`
-	CreatedAt              pgtype.Timestamptz        `json:"created_at"`
-	RequiredFields         []string                  `json:"required_fields"`
-	EstimatedQuantity      int64                     `json:"estimated_quantity"`
-	QuantityTolerance      pgtype.Numeric            `json:"quantity_tolerance"`
-	ValidationOutcome      NullForaValidationOutcome `json:"validation_outcome"`
-	ValidatedAt            pgtype.Timestamptz        `json:"validated_at"`
-	SourceReportID         pgtype.Text               `json:"source_report_id"`
-	IssuedReportID         pgtype.Text               `json:"issued_report_id"`
-	TxCreatedAt            pgtype.Timestamptz        `json:"tx_created_at"`
-	TxBillingID            pgtype.Text               `json:"tx_billing_id"`
-	TxTenantID             string                    `json:"tx_tenant_id"`
-	TxAgentID              string                    `json:"tx_agent_id"`
-	TenantAllowBrokerRelay bool                      `json:"tenant_allow_broker_relay"`
-}
-
-// Loads the most-recent obligation for a transaction together with the
-// transaction + tenant fields required for protocol validation AND for the
-// caller-identity / broker-relay authorization checks. Single round-trip
-// for ReportUsage's pre-persist validation; the *ForUpdate variant below
-// locks the obligation row so concurrent reports cannot race the state
-// transition.
-func (q *Queries) GetObligationWithTransaction(ctx context.Context, transactionID string) (GetObligationWithTransactionRow, error) {
-	row := q.db.QueryRow(ctx, getObligationWithTransaction, transactionID)
-	var i GetObligationWithTransactionRow
-	err := row.Scan(
-		&i.ObligationID,
-		&i.TransactionID,
-		&i.State,
-		&i.WindowSeconds,
-		&i.Deadline,
-		&i.ConsumedQuantity,
-		&i.ReceivedAt,
-		&i.CreatedAt,
-		&i.RequiredFields,
-		&i.EstimatedQuantity,
-		&i.QuantityTolerance,
-		&i.ValidationOutcome,
-		&i.ValidatedAt,
-		&i.SourceReportID,
-		&i.IssuedReportID,
-		&i.TxCreatedAt,
-		&i.TxBillingID,
-		&i.TxTenantID,
-		&i.TxAgentID,
-		&i.TenantAllowBrokerRelay,
 	)
 	return i, err
 }
@@ -283,7 +253,7 @@ func (q *Queries) GetObligationWithTransaction(ctx context.Context, transactionI
 const getObligationWithTransactionForUpdate = `-- name: GetObligationWithTransactionForUpdate :one
 SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.deadline,
        ro.consumed_quantity, ro.received_at, ro.created_at, ro.required_fields,
-       ro.estimated_quantity, ro.quantity_tolerance, ro.validation_outcome, ro.validated_at,
+       ro.estimated_quantity, ro.validation_outcome, ro.validated_at,
        ro.source_report_id, ro.issued_report_id,
        tl.created_at        AS tx_created_at,
        tl.billing_id        AS tx_billing_id,
@@ -294,10 +264,16 @@ SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.dead
   JOIN fora.transaction_log tl ON tl.transaction_id = ro.transaction_id
   JOIN fora.tenants          t ON t.tenant_id        = tl.tenant_id
  WHERE ro.transaction_id = $1
+   AND tl.tenant_id      = $2
  ORDER BY ro.created_at DESC
  LIMIT 1
  FOR UPDATE OF ro
 `
+
+type GetObligationWithTransactionForUpdateParams struct {
+	TransactionID string `json:"transaction_id"`
+	TenantID      string `json:"tenant_id"`
+}
 
 type GetObligationWithTransactionForUpdateRow struct {
 	ObligationID           string                    `json:"obligation_id"`
@@ -310,7 +286,6 @@ type GetObligationWithTransactionForUpdateRow struct {
 	CreatedAt              pgtype.Timestamptz        `json:"created_at"`
 	RequiredFields         []string                  `json:"required_fields"`
 	EstimatedQuantity      int64                     `json:"estimated_quantity"`
-	QuantityTolerance      pgtype.Numeric            `json:"quantity_tolerance"`
 	ValidationOutcome      NullForaValidationOutcome `json:"validation_outcome"`
 	ValidatedAt            pgtype.Timestamptz        `json:"validated_at"`
 	SourceReportID         pgtype.Text               `json:"source_report_id"`
@@ -322,13 +297,19 @@ type GetObligationWithTransactionForUpdateRow struct {
 	TenantAllowBrokerRelay bool                      `json:"tenant_allow_broker_relay"`
 }
 
-// Same join as GetObligationWithTransaction but locks the obligation row for
-// the duration of the surrounding transaction. ReportUsage uses this inside
-// pgx.BeginFunc so the load/validate/write happens atomically against a held
-// row. The transaction_log + tenants rows are read-only
-// on this path and need no lock.
-func (q *Queries) GetObligationWithTransactionForUpdate(ctx context.Context, transactionID string) (GetObligationWithTransactionForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, getObligationWithTransactionForUpdate, transactionID)
+// Loads the most-recent obligation for a transaction together with the
+// transaction and tenant fields required for protocol validation AND for the
+// caller-identity / broker-relay authorization checks, and locks the
+// obligation row for the duration of the surrounding transaction. ReportUsage
+// uses this inside its transaction so the load/validate/write happens
+// atomically against a held row. The transaction_log + tenants rows are
+// read-only on this path and need no lock.
+//
+// reporting_obligations has no tenant column, so the tenant filter is on the
+// joined transaction_log row: a report at one tenant for another tenant's
+// transaction matches no row and is answered as not found.
+func (q *Queries) GetObligationWithTransactionForUpdate(ctx context.Context, arg GetObligationWithTransactionForUpdateParams) (GetObligationWithTransactionForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getObligationWithTransactionForUpdate, arg.TransactionID, arg.TenantID)
 	var i GetObligationWithTransactionForUpdateRow
 	err := row.Scan(
 		&i.ObligationID,
@@ -341,7 +322,6 @@ func (q *Queries) GetObligationWithTransactionForUpdate(ctx context.Context, tra
 		&i.CreatedAt,
 		&i.RequiredFields,
 		&i.EstimatedQuantity,
-		&i.QuantityTolerance,
 		&i.ValidationOutcome,
 		&i.ValidatedAt,
 		&i.SourceReportID,
@@ -362,7 +342,7 @@ UPDATE fora.reporting_obligations
        source_report_id   = COALESCE($3, source_report_id)
  WHERE obligation_id = $4
    AND state         = 'PENDING'
-RETURNING obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, quantity_tolerance, validation_outcome, validated_at, source_report_id, issued_report_id
+RETURNING obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, validation_outcome, validated_at, source_report_id, issued_report_id
 `
 
 type MarkValidationRejectedParams struct {
@@ -412,7 +392,6 @@ func (q *Queries) MarkValidationRejected(ctx context.Context, arg MarkValidation
 		&i.CreatedAt,
 		&i.RequiredFields,
 		&i.EstimatedQuantity,
-		&i.QuantityTolerance,
 		&i.ValidationOutcome,
 		&i.ValidatedAt,
 		&i.SourceReportID,
@@ -432,7 +411,7 @@ UPDATE fora.reporting_obligations
        issued_report_id   = $4
  WHERE obligation_id = $5
    AND state         = 'PENDING'
-RETURNING obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, quantity_tolerance, validation_outcome, validated_at, source_report_id, issued_report_id
+RETURNING obligation_id, transaction_id, state, window_seconds, deadline, consumed_quantity, received_at, created_at, required_fields, estimated_quantity, validation_outcome, validated_at, source_report_id, issued_report_id
 `
 
 type MarkValidationValidatedParams struct {
@@ -475,7 +454,6 @@ func (q *Queries) MarkValidationValidated(ctx context.Context, arg MarkValidatio
 		&i.CreatedAt,
 		&i.RequiredFields,
 		&i.EstimatedQuantity,
-		&i.QuantityTolerance,
 		&i.ValidationOutcome,
 		&i.ValidatedAt,
 		&i.SourceReportID,

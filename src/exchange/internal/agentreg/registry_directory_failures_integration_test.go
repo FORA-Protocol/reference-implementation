@@ -31,7 +31,6 @@ import (
 
 	rwtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/agentreg"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 )
 
@@ -49,22 +48,22 @@ var registryNow = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 // zero is the registry's default.
 func setupRegistryWith(
 	t *testing.T, clock agentreg.Clock, timeout time.Duration,
-) (agentreg.Registry, *sqlc.Queries, *hostRewriter) {
+) (agentreg.Registry, repo.AgentRepo, *hostRewriter) {
 	t.Helper()
-	q := newTestQueries(t)
+	agents := newTestAgentRepo(t)
 	rw := newHostRewriter()
 	reg := agentreg.New(agentreg.Config{
-		Repo:    repo.NewAgentRepo(q),
+		Repo:    agents,
 		HTTP:    &http.Client{Transport: rw},
 		Clock:   clock,
 		Timeout: timeout,
 	})
-	return reg, q, rw
+	return reg, agents, rw
 }
 
-// agentOrigin starts a plaintext origin the rewriter routes the agent's identity
-// to: the registry dials https://agent.fixture.test, and the rewriter keeps that
-// Host, so a response signature over it still verifies.
+// agentOrigin starts an origin the rewriter routes the agent's identity to: the
+// registry dials https://agent.fixture.test, and the rewriter keeps that Host,
+// so a response signature over it still verifies.
 func agentOrigin(t *testing.T, rw *hostRewriter, host string) *rwtestutil.Origin {
 	t.Helper()
 	o := rwtestutil.NewOrigin(nil)
@@ -216,7 +215,7 @@ func TestRegistry_DirectoryFailures(t *testing.T) {
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			reg, q, rw := setupRegistryWith(t, &fixedClock{now: registryNow}, tc.timeout)
+			reg, agents, rw := setupRegistryWith(t, &fixedClock{now: registryNow}, tc.timeout)
 			check := tc.serve(t, rw)
 
 			start := time.Now()
@@ -225,7 +224,7 @@ func TestRegistry_DirectoryFailures(t *testing.T) {
 			if check != nil {
 				check(t)
 			}
-			requireNoAgentRow(t, t.Context(), q, failingAgentID, tc.name)
+			requireNoAgentRow(t, t.Context(), agents, failingAgentID, tc.name)
 		})
 	}
 }

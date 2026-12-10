@@ -26,20 +26,25 @@ import (
 )
 
 // The import job's run contract on the shared testcontainer: the lock, the
-// sequential loop, the exit signal. No listing here ever reaches a push: every
-// sitemap is empty (a complete run of zero) or unreadable (a failed run), so
-// the Exchange is never dialled and the catalog client is built but idle. What
-// the job sends -- the automatic import's label and the run's one request id,
-// on every push and on every importer.* line -- and that a partial or an
-// unconfirmed listing fails the run are proven against a real Exchange by the
-// transport package's job scenarios
-// (src/exchange/internal/transport/importer_label_e2e_test.go and
-// importer_e2e_test.go).
+// sequential loop, the exit signal. No listing in this file ever reaches a
+// push: every sitemap is empty (a complete run of zero) or unreadable (a failed
+// run), so no Exchange is dialled. What a run pushes, to each seat by its own
+// hostname, and a seat that does not answer, are proven on the e2e stack
+// (tests/e2e/harness/obligations/test_importer_seats.py); the run's plan and
+// verdict are unit-tested in plan_test.go.
 
 const (
 	seatDomain  = "exchange.example"
 	publisherID = "pub-import"
+	// contributorHost is the operator's contributor: the kid of the key every
+	// run signs with, for every seat.
+	contributorHost = "catalog-contributor.example"
 )
+
+// listingTerms is the licensing every listing here records, in the shape
+// registration stores it: charged per access, for search.
+const listingTerms = `{"pricing_model":"per_unit","rate":"0.05",` +
+	`"permitted_functions":["search"],"attribution_required":false}`
 
 // rig is one run's arrangement: the seat, a pool to list sites with, a sitemap
 // origin per site, and the config a run reads.
@@ -55,9 +60,6 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	// The walker's guarded client reaches the loopback sitemap origins only
-	// with the deployment opt-outs set, and reads them when it is built.
-	testutil.AllowLoopbackFetch(t)
 	ctx := context.Background()
 	dsn := sharedb.AcquireTestDSN(t, ctx, sharedPG)
 	pool := sharedb.OpenForTest(t, ctx, dsn)
@@ -68,27 +70,32 @@ func newRig(t *testing.T) *rig {
 		origins: map[string]*sitemapOrigin{},
 		cfg: importer.Config{
 			DSN:            dsn,
-			ExchangeDomain: seatDomain,
-			ExchangeURL:    "https://" + seatDomain,
-			KeyPath:        ingesttest.WriteContributorKeyFile(t, "catalog-contributor.example"),
-			RequestTimeout: 5 * time.Second,
+			KeyPath:        ingesttest.WriteContributorKeyFile(t, contributorHost),
 			ListingTimeout: 30 * time.Second,
+			Fetch:          sitemaptest.LoopbackClient(t, 5*time.Second),
 		},
 	}
 }
 
-// list registers a site ACTIVE on the seat, with its sitemap recorded on the
-// listing as registration records it: at its own sitemap origin, which serves
-// body. The licensing is the shared fixture document.
+// list registers a site ACTIVE on the rig's seat, with its sitemap recorded on
+// the listing as registration records it: at its own sitemap origin, which
+// serves body. The licensing is the shared fixture document.
 func (r *rig) list(domain, body string) *sitemapOrigin {
 	r.t.Helper()
 	o := newSitemapOrigin(r.t, body)
+	r.register(domain, o.URL+"/sitemap.xml")
 	r.origins[domain] = o
+	return o
+}
+
+// register lists domain ACTIVE on the rig's seat with sitemapURL recorded on
+// the listing.
+func (r *rig) register(domain, sitemapURL string) {
+	r.t.Helper()
 	repotest.SeedSite(r.t, r.ctx, r.pool, repotest.Site{
 		SeatTenantID: r.seat, Domain: domain, PublisherID: publisherID,
-		SitemapURL: o.URL + "/sitemap.xml",
+		Terms: []byte(listingTerms), SitemapURL: sitemapURL,
 	})
-	return o
 }
 
 // run drives one run of the job with the rig's config and returns what it
@@ -105,7 +112,13 @@ func (r *rig) run() (*testutil.LogCapture, error) {
 // so this is the documented repository fallback until one does.
 func (r *rig) lastImport(domain string) repo.ListingImport {
 	r.t.Helper()
-	l, err := repo.NewPublisherListingReadRepo(sqlc.New(r.pool)).ByDomain(r.ctx, r.seat, domain)
+	return r.lastImportOn(r.seat, domain)
+}
+
+// lastImportOn is lastImport for the listing of domain on seat.
+func (r *rig) lastImportOn(seat, domain string) repo.ListingImport {
+	r.t.Helper()
+	l, err := repo.NewPublisherListingReadRepo(sqlc.New(r.pool)).ByDomain(r.ctx, seat, domain)
 	if err != nil {
 		r.t.Fatalf("ByDomain %s: %v", domain, err)
 	}
@@ -176,7 +189,7 @@ func TestRunAll_SkipsWhileAnotherRunHoldsTheLock(t *testing.T) {
 // recorded its own outcome and the lock is free.
 func TestRunAll_HoldsTheLockUntilTheRunEnds(t *testing.T) {
 	r := newRig(t)
-	r.cfg.RequestTimeout = 30 * time.Second
+	r.cfg.Fetch = sitemaptest.LoopbackClient(t, 30*time.Second)
 	hit, open := r.listHeld("held.example")
 	wait := r.start()
 	// Registered after the origin, so it runs before the origin closes: the
@@ -331,15 +344,17 @@ func TestRunAll_ConfiguredLimitsReachTheWalker(t *testing.T) {
 	r.wantWalkStopped("slow.example", sitemapwalk.ReasonDeadline)
 }
 
-// TestRunAll_RequestTimeoutReachesTheWalker: the request timeout from the
-// config bounds each sitemap fetch on its own. A site slower than it fails the
+// TestRunAll_FetchTimeoutFailsTheListingAsRequestTimeout: the fetch client's
+// timeout bounds each sitemap fetch on its own. A site slower than it fails the
 // listing as request-timeout while the listing still has time left, which is
-// what tells the operator which of the two timeouts to raise.
-func TestRunAll_RequestTimeoutReachesTheWalker(t *testing.T) {
+// what tells the operator which of the two timeouts to raise. That the
+// command's IMPORT_REQUEST_TIMEOUT is the timeout of the client it fills
+// Config.Fetch with is pinned by the command's own config test.
+func TestRunAll_FetchTimeoutFailsTheListingAsRequestTimeout(t *testing.T) {
 	r := newRig(t)
 	slow := r.list("slow.example", emptySitemap)
 	slow.set(emptySitemap, http.StatusOK, 5*time.Second)
-	r.cfg.RequestTimeout = 200 * time.Millisecond
+	r.cfg.Fetch = sitemaptest.LoopbackClient(t, 200*time.Millisecond)
 	r.cfg.ListingTimeout = 30 * time.Second
 
 	if _, err := r.run(); !errors.Is(err, importer.ErrIncomplete) {
@@ -366,17 +381,19 @@ func (r *rig) wantWalkStopped(domain string, reason sitemapwalk.Reason) {
 }
 
 // TestRunAll_RefusesIncompleteConfig: each required setting is named when it
-// is missing, before anything connects.
+// is missing, before anything connects: the listing's sitemap is never fetched
+// and no outcome is written. A run given no fetch client is refused too: the
+// job builds no client of its own to fall back on.
 func TestRunAll_RefusesIncompleteConfig(t *testing.T) {
 	r := newRig(t)
+	o := r.list("stoapress.example", emptySitemap)
 	for _, tc := range []struct {
 		name, want string
 		mutate     func(*importer.Config)
 	}{
 		{"dsn", "EXCHANGE_DSN", func(c *importer.Config) { c.DSN = "" }},
-		{"domain", "EXCHANGE_DOMAIN", func(c *importer.Config) { c.ExchangeDomain = "" }},
-		{"url", "IMPORT_EXCHANGE_URL", func(c *importer.Config) { c.ExchangeURL = "" }},
 		{"key", "IMPORT_KEY_FILE", func(c *importer.Config) { c.KeyPath = "" }},
+		{"fetch client", "sitemap fetch client", func(c *importer.Config) { c.Fetch = nil }},
 	} {
 		cfg := r.cfg
 		tc.mutate(&cfg)
@@ -384,5 +401,37 @@ func TestRunAll_RefusesIncompleteConfig(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: run = %v; want an error naming %s", tc.name, err, tc.want)
 		}
+	}
+	if hits := o.Hits("/sitemap.xml"); hits != 0 {
+		t.Fatalf("a refused configuration fetched the sitemap %d times", hits)
+	}
+	if li := r.lastImport("stoapress.example"); li.Outcome != "" || li.AttemptAt != nil {
+		t.Fatalf("a refused configuration wrote an outcome: %+v", li)
+	}
+}
+
+// TestRunAll_TheGuardedClientRefusesALoopbackSitemap: a run given the client
+// the fora-import command fills Config.Fetch with, sitemapwalk.NewClient, reads
+// a listing's sitemap through it, so the address guard refuses a sitemap on
+// loopback. The origin speaks https, so the scheme guard lets the request
+// through and the address guard is the only refuser left. The listing records a
+// failed walk with the source reason and the guard's refusal, the run fails,
+// and the origin is never reached. If the run read the sitemap through any
+// client other than Config.Fetch, the dial would reach the origin.
+func TestRunAll_TheGuardedClientRefusesALoopbackSitemap(t *testing.T) {
+	r := newRig(t)
+	r.cfg.Fetch = sitemapwalk.NewClient(5 * time.Second)
+	const domain = "stoapress.example"
+	o := sitemaptest.NewTLSOrigin(t)
+	r.register(domain, o.Doc("/sitemap.xml", emptySitemap))
+
+	_, err := r.run()
+	if !errors.Is(err, importer.ErrIncomplete) {
+		t.Fatalf("run = %v; want ErrIncomplete for the refused listing", err)
+	}
+	r.wantWalkStopped(domain, sitemapwalk.ReasonSource)
+	testutil.AssertAddressGuardRefusalText(t, *r.lastImport(domain).FailureReason, o.Server)
+	if hits := o.Hits("/sitemap.xml"); hits != 0 {
+		t.Fatalf("the guarded client reached the loopback sitemap %d time(s)", hits)
 	}
 }

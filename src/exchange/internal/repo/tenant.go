@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -23,8 +24,9 @@ import (
 // the service from sqlc-generated pgtype values so tests can construct fixtures
 // without touching the DB layer.
 //
-// Domain is the hostname the seat answers on -- the value EXCHANGE_DOMAIN
-// carries, and what a publisher's manifest names in exchanges[].domain. It is
+// Domain is the hostname the seat answers on -- the Host every public request
+// to the seat arrives with, and what a publisher's manifest names in
+// exchanges[].domain. It is
 // NOT a publisher's site; that is PublisherDomain.Domain, a separate namespace.
 //
 // The seat holds the PRIVATE half of the URL-signing key material, one
@@ -60,7 +62,37 @@ type Tenant struct {
 	// registered agent starts active in the billing system-of-record. TRUE by
 	// default; set out of band like the other tenant configuration columns.
 	ActivateNewAgentsByDefault bool
+	// Status is the seat's lifecycle state; StatusReason is the operator's
+	// reason for it (empty when none was recorded) and StatusChangedAt when it
+	// was set.
+	Status          TenantStatus
+	StatusReason    string
+	StatusChangedAt time.Time
+	// ConsoleHostname is the hostname of the seat's publisher console, empty
+	// until the seat has one.
+	ConsoleHostname string
+	// TermsURI, TermsDigest and DefaultAgentCredits are the seat's own
+	// settings. nil is SQL NULL: the Exchange's environment setting applies.
+	TermsURI            *string
+	TermsDigest         *string
+	DefaultAgentCredits []byte
+	// LedgerNamespace is the text put in front of every ledger id the seat
+	// derives. nil is SQL NULL: unassigned; the seat must not use the ledger
+	// until it has one. The empty string is the current seat of an upgraded
+	// deployment; every other seat holds its tenant id and a colon.
+	LedgerNamespace *string
 }
+
+// TenantStatus is a seat's lifecycle state.
+type TenantStatus string
+
+// The three seat states. A pending seat is being set up, an active seat does
+// business, a suspended seat refuses new business and serves old business.
+const (
+	TenantStatusPending   TenantStatus = TenantStatus(sqlc.ForaTenantStatusPending)
+	TenantStatusActive    TenantStatus = TenantStatus(sqlc.ForaTenantStatusActive)
+	TenantStatusSuspended TenantStatus = TenantStatus(sqlc.ForaTenantStatusSuspended)
+)
 
 // TenantReadRepo is the read-only tenant contract the agent hot path depends on:
 // ExchangeService (ByID) and CatalogService (ByDomain) resolve a tenant with no
@@ -101,6 +133,54 @@ type TenantWriteRepo interface {
 // returns rows-affected, so a call for a missing tenant is a detectable no-op.
 type TenantRelayPolicyRepo interface {
 	SetAllowBrokerRelay(ctx context.Context, tenantID string, allow bool) (int64, error)
+}
+
+// TenantListRepo reads every seat of the deployment. Its consumers are the
+// seat map, which must know every seat before a request selects one, and the
+// catalog import job, which serves every seat in one run. So it is unfiltered
+// by tenant_id by design.
+type TenantListRepo interface {
+	ListAll(ctx context.Context) ([]Tenant, error)
+}
+
+// NewTenantListRepo composes the seat-list port over the fat sqlc.Querier.
+func NewTenantListRepo(q sqlc.Querier) TenantListRepo { return &tenantRepo{q: q} }
+
+func (r *tenantRepo) ListAll(ctx context.Context) ([]Tenant, error) {
+	rows, err := r.q.ListTenants(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list tenants: %w", err)
+	}
+	out := make([]Tenant, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, tenantFromRow(row))
+	}
+	return out, nil
+}
+
+// TenantConsoleLookupRepo finds the seat whose publisher console answers on a
+// hostname. Its one consumer is the console's seat lookup, which names the
+// console hostname instead of selecting a seat by Host, so it is unfiltered by
+// tenant_id by design.
+type TenantConsoleLookupRepo interface {
+	// ByConsoleHostname returns the seat with that console hostname, compared
+	// without case, or ErrTenantNotFound.
+	ByConsoleHostname(ctx context.Context, hostname string) (Tenant, error)
+}
+
+// NewTenantConsoleLookupRepo composes the console-hostname read over the fat
+// sqlc.Querier.
+func NewTenantConsoleLookupRepo(q sqlc.Querier) TenantConsoleLookupRepo { return &tenantRepo{q: q} }
+
+func (r *tenantRepo) ByConsoleHostname(ctx context.Context, hostname string) (Tenant, error) {
+	row, err := r.q.GetTenantByConsoleHostname(ctx, hostname)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Tenant{}, ErrTenantNotFound
+		}
+		return Tenant{}, fmt.Errorf("get tenant by console hostname: %w", err)
+	}
+	return tenantFromRow(row), nil
 }
 
 // NewTenantRelayPolicyRepo composes the relay-policy write port over the fat
@@ -206,6 +286,14 @@ func tenantFromRow(row sqlc.ForaTenant) Tenant {
 		FeeRateBps:                 int(row.FeeRateBps),
 		FeeRateNotes:               textFromPG(row.FeeRateNotes),
 		ActivateNewAgentsByDefault: row.ActivateNewAgentsByDefault,
+		Status:                     TenantStatus(row.Status),
+		StatusReason:               textOrEmpty(row.StatusReason),
+		StatusChangedAt:            row.StatusChangedAt.Time,
+		ConsoleHostname:            textOrEmpty(row.ConsoleHostname),
+		TermsURI:                   textFromPG(row.TermsUri),
+		TermsDigest:                textFromPG(row.TermsDigest),
+		DefaultAgentCredits:        row.DefaultAgentCredits,
+		LedgerNamespace:            textFromPG(row.LedgerNamespace),
 	}
 }
 

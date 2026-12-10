@@ -29,10 +29,7 @@ from ..catalog_push import (
     PRICING_MODEL_PER_UNIT,
     license_term,
 )
-from ..defects import (
-    METERED_COST_FROM_UNIT_COST,
-    RECORD_ESTIMATE_DROPPED,
-)
+from ..defects import METERED_COST_FROM_UNIT_COST
 from ..exchanges import EXCHANGE_A_DOMAIN, EXCHANGE_C_DOMAIN
 from ..fresh_agent import FreshAgent
 from ..money_path import (
@@ -194,7 +191,6 @@ def test_buying_a_metered_offer_without_an_estimate_charges_one_unit(
 
 
 @obligation(Obligation.MONEY_032)
-@RECORD_ESTIMATE_DROPPED.mark
 def test_a_metered_offer_carries_the_resources_estimate(
     compose_stack: StackURLs,
     seeded: SeededFixture,  # noqa: ARG001 — ordering: the seed registers the catalog contributor
@@ -213,10 +209,6 @@ def test_a_metered_offer_carries_the_resources_estimate(
     )
     pricing = _pricing(discover_offer(fresh_agent, uri, EXCHANGE_A_DOMAIN))
     assert pricing.get("model") == PRICING_MODEL_PER_UNIT, pricing
-    RECORD_ESTIMATE_DROPPED.check(
-        "estimated_quantity" in pricing,
-        f"the resource states an estimate of 7 and the offer carries none: {pricing}",
-    )
     assert pricing.get("estimated_quantity") == 7, (
         f"the offer does not carry the resource's estimate of 7: {pricing}"
     )

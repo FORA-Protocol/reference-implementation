@@ -163,10 +163,10 @@ func DecodeTerms(raw []byte, domain string) (Terms, error) {
 // under the publisher's own authorization, so an address on another host would
 // have this deployment read a site nobody authorized.
 //
-// Both http and https are accepted. The console fills this field from the
-// sitemap its own discovery found, and that discovery reads plain http on a
-// local stack whose origins serve no TLS (CONSOLE_FETCH_SCHEME), so an
-// https-only rule would refuse the address the console itself supplied.
+// Only https is accepted. Automatic import reads this address through the
+// guarded client, which refuses plain http, so an http address stored here
+// would make every import of the listing fail after the registration had
+// succeeded. A publisher who types an http address is told at registration.
 //
 // An address carrying credentials is refused. Go's HTTP client turns userinfo
 // into a Basic authorization header, so any fetch of the stored address would
@@ -182,9 +182,9 @@ func normalizeSitemapURL(raw, domain string) (string, error) {
 		return "", exchange.Newf(exchange.KindInvalidRequest,
 			"the sitemap address %q is not a URL", raw)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	if u.Scheme != "https" {
 		return "", exchange.Newf(exchange.KindInvalidRequest,
-			"the sitemap address must start with https:// or http://")
+			"the sitemap address must start with https://")
 	}
 	if u.User != nil {
 		return "", exchange.Newf(exchange.KindInvalidRequest,

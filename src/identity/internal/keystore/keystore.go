@@ -91,6 +91,12 @@ type Window struct {
 	NotAfter  time.Time
 }
 
+// Covers reports whether t falls inside the half-open window:
+// NotBefore <= t < NotAfter.
+func (w Window) Covers(t time.Time) bool {
+	return !t.Before(w.NotBefore) && t.Before(w.NotAfter)
+}
+
 // Key is the public half of a stored key plus the metadata that describes it. The
 // private half never appears here: it leaves the store only through Signer (as an
 // opaque signer) or Export (as PEM, when the backend permits it).
@@ -99,6 +105,26 @@ type Key struct {
 	Public    ed25519.PublicKey
 	Window    Window
 	CreatedAt time.Time
+}
+
+// ActiveKeys returns the keys whose window covers now, in the order given.
+// KeyStore.Active signs with the first of them and the directory publisher lists
+// them, so the signing key and the published directory follow this one window
+// rule. The rotation scheduler does not use it: when it caps the windows of
+// outgoing keys, it spares the newest key by creation time
+// (Scheduler.enforceOverlap in package lifecycle). That is the key Active returns
+// whenever the newest key's window covers the present, because List puts the
+// newest key first and both mint paths, rotation and sign-up, start a key's window
+// at the instant they mint it. A key minted to start later would break that
+// agreement: the scheduler could then cap the key Active signs with.
+func ActiveKeys(keys []Key, now time.Time) []Key {
+	active := make([]Key, 0, len(keys))
+	for _, k := range keys {
+		if k.Window.Covers(now) {
+			active = append(active, k)
+		}
+	}
+	return active
 }
 
 // KeyStore is the custody port. Implementations hold Ed25519 private keys for
@@ -112,10 +138,14 @@ type KeyStore interface {
 	Create(ctx context.Context, subdomain string, w Window) (Key, error)
 
 	// Active returns the key an agent should sign with right now: the newest key
-	// whose window covers the present instant. It exists so the "which key is
-	// current?" rule lives in one place — during a rotation overlap two keys
-	// verify, but only one signs, and a caller re-deriving that choice from List
-	// would be free to pick the other one.
+	// whose window covers the present instant, which is the first key ActiveKeys
+	// keeps from List. During a rotation overlap two keys verify but only one
+	// signs, and a caller re-deriving that choice from List would be free to pick
+	// the other one, so the outbound signer (package agentsign) asks Active. The
+	// window rule itself is ActiveKeys, which the directory publisher filters with
+	// too, and replays of the SDK's active-key corpus hold both to the verdicts of
+	// the SDK's own selector. The rotation scheduler spares a key by a rule of its
+	// own; ActiveKeys says which.
 	Active(ctx context.Context, subdomain string) (Key, error)
 
 	// Signer returns a signer for ref. It deliberately does NOT return the private

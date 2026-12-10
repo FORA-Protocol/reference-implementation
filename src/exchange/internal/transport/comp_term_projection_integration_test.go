@@ -121,7 +121,10 @@ func TestComp_TermProjection(t *testing.T) {
 	}
 
 	client := h.signedCat(callerID, priv)
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{entry})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{entry})),
+	)
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}

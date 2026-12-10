@@ -244,13 +244,10 @@ in this order.
    umask 077
    printf '%s' '<new secret>' > /secrets/oidc_client_secret
    ```
-3. Restart the Identity Service.
-   ```bash
-   docker compose logs identity | tail -2
-   # Expect: "identity listening". An identity.exit with "oidc upstream:" means
-   # the provider was unreachable, not that the secret is wrong — a wrong secret
-   # is not detected until a real sign-in.
-   ```
+3. Restart the Identity Service, then run the start-up checks in
+   [`src/identity/DEPLOYMENT.md`](../../src/identity/DEPLOYMENT.md) §9. An
+   `identity.exit` with "oidc upstream:" means the provider was unreachable, not
+   that the secret is wrong — a wrong secret is not detected until a real sign-in.
 4. **Do a real sign-in**, per [`DEPLOYMENT.md`](DEPLOYMENT.md) §7. Nothing before this
    step proves the new secret works.
 

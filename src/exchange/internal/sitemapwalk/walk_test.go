@@ -15,12 +15,11 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sitemapwalk/sitemaptest"
 )
 
-// No t.Parallel anywhere in this file: the guarded transport reads the two
-// deployment opt-outs from the environment -- SKIP_SSRF when it is built,
-// ALLOW_INSECURE on every request -- so every test that dials a loopback peer
-// sets them via t.Setenv. A guard test sets them so that only the guard it
-// names can refuse, and opens the other one on purpose: a test that two guards
-// could both pass keeps passing when the one it names is gone.
+// A test that dials a loopback origin injects the production client with only
+// its transport swapped (openClient). A guard test drives the production client
+// as built, in its default posture, and asserts the refusal names the guard the
+// test is about: both guards refuse a loopback origin, and a test that either
+// guard could pass keeps passing when the one it names is gone.
 
 // pages renders n page URLs on a fictional site.
 func pages(n int) []string {
@@ -31,12 +30,11 @@ func pages(n int) []string {
 	return out
 }
 
-// openClient builds the production client with the deployment opt-outs set,
-// so it can reach the loopback origins these tests serve.
+// openClient is the loopback sitemap client under the walker's usual
+// five-second budget.
 func openClient(t *testing.T) *http.Client {
 	t.Helper()
-	testutil.AllowLoopbackFetch(t)
-	return sitemapwalk.NewClient(5 * time.Second)
+	return sitemaptest.LoopbackClient(t, 5*time.Second)
 }
 
 func walk(t *testing.T, client sitemapwalk.HTTPDoer, root string, limits sitemapwalk.Limits) sitemapwalk.Result {
@@ -156,7 +154,10 @@ func TestWalk_DocumentCapIsSeparateFromResources(t *testing.T) {
 // read whole, not only as far as the pages it lists.
 func TestWalk_MalformedTailIsAParserFailure(t *testing.T) {
 	o := sitemaptest.NewOrigin(t)
-	body := strings.TrimSuffix(sitemaptest.Urlset(pages(2)...), "</urlset>") + "<url><loc>https://publisher.example/x</loc></url"
+	body := strings.TrimSuffix(
+		sitemaptest.Urlset(pages(2)...),
+		"</urlset>",
+	) + "<url><loc>https://publisher.example/x</loc></url"
 	root := o.Doc("/sitemap.xml", body)
 	r := walk(t, openClient(t), root, sitemapwalk.Limits{MaxResources: 2})
 	wantStopped(t, r, sitemapwalk.ReasonParser)
@@ -207,8 +208,7 @@ func TestWalk_RequestTimeoutIsNotTheDeadline(t *testing.T) {
 		stall(r, 3*time.Second)
 		_, _ = w.Write([]byte(sitemaptest.Urlset()))
 	})
-	testutil.AllowLoopbackFetch(t)
-	r := walk(t, sitemapwalk.NewClient(200*time.Millisecond), root, sitemapwalk.Limits{})
+	r := walk(t, sitemaptest.LoopbackClient(t, 200*time.Millisecond), root, sitemapwalk.Limits{})
 	wantStopped(t, r, sitemapwalk.ReasonRequestTimeout)
 }
 
@@ -224,8 +224,7 @@ func TestWalk_RequestTimeoutWhileReadingTheBody(t *testing.T) {
 		}
 		stall(r, 3*time.Second)
 	})
-	testutil.AllowLoopbackFetch(t)
-	r := walk(t, sitemapwalk.NewClient(200*time.Millisecond), root, sitemapwalk.Limits{})
+	r := walk(t, sitemaptest.LoopbackClient(t, 200*time.Millisecond), root, sitemapwalk.Limits{})
 	wantStopped(t, r, sitemapwalk.ReasonRequestTimeout)
 	if !strings.Contains(r.Err.Error(), "sitemapwalk: read ") {
 		t.Errorf("the walk stopped before the document was read: %v", r.Err)
@@ -243,37 +242,29 @@ func TestWalk_NotFoundIsASourceFailure(t *testing.T) {
 	wantStopped(t, walk(t, openClient(t), o.URL+"/missing.xml", sitemapwalk.Limits{}), sitemapwalk.ReasonSource)
 }
 
-// addressGuardedClient builds the production client with the dial-time
-// ADDRESS guard armed and the scheme guard opened on purpose: SKIP_SSRF is
-// cleared, and ALLOW_INSECURE lets plain http through, so the only thing that
-// can refuse the plain-http loopback origin these tests serve is the address
-// guard. Both are set rather than assumed absent, because every other test in
-// this file opens them and a value inherited from the environment would decide
-// the result.
-func addressGuardedClient(t *testing.T) *http.Client {
-	t.Helper()
-	t.Setenv("SKIP_SSRF", "")
-	t.Setenv("ALLOW_INSECURE", "1")
+// guardedClient is the production client exactly as the importer builds it.
+func guardedClient() *http.Client {
 	return sitemapwalk.NewClient(5 * time.Second)
 }
 
-// schemeOnlyClient builds the production client with the address guard
-// switched off and the scheme guard left at its default, https only, so the
-// only thing that can refuse a plain-http origin is the scheme guard.
-func schemeOnlyClient(t *testing.T) *http.Client {
+// wantAddressRefusal fails unless the walk stopped because the address guard
+// refused to dial o's host. The origin is https, so the scheme guard lets the
+// request through. Without the address guard, the dial would succeed and the
+// TLS handshake would fail on the test certificate, which also stops the walk
+// with no request served. The refusal text is what tells the two apart.
+func wantAddressRefusal(t *testing.T, r sitemapwalk.Result, o *sitemaptest.Origin) {
 	t.Helper()
-	t.Setenv("SKIP_SSRF", "1")
-	t.Setenv("ALLOW_INSECURE", "")
-	return sitemapwalk.NewClient(5 * time.Second)
+	wantStopped(t, r, sitemapwalk.ReasonSource)
+	testutil.AssertAddressGuardRefusal(t, r.Err, o.Server)
 }
 
 // A root on a prohibited destination is refused by the address guard before a
 // connection is made: the origin sees no request.
 func TestWalk_ProhibitedRootIsRefused(t *testing.T) {
-	o := sitemaptest.NewOrigin(t)
+	o := sitemaptest.NewTLSOrigin(t)
 	root := o.Doc("/sitemap.xml", sitemaptest.Urlset(pages(1)...))
-	r := walk(t, addressGuardedClient(t), root, sitemapwalk.Limits{})
-	wantStopped(t, r, sitemapwalk.ReasonSource)
+	r := walk(t, guardedClient(), root, sitemapwalk.Limits{})
+	wantAddressRefusal(t, r, o)
 	if o.Hits("/sitemap.xml") != 0 {
 		t.Errorf("the guarded client dialled a loopback root %d time(s)", o.Hits("/sitemap.xml"))
 	}
@@ -300,25 +291,27 @@ func (d inlineRoot) Do(req *http.Request) (*http.Response, error) {
 // A child sitemap on a prohibited destination is refused by the same guarded
 // client the root went through.
 func TestWalk_ProhibitedChildIsRefused(t *testing.T) {
-	o := sitemaptest.NewOrigin(t)
+	o := sitemaptest.NewTLSOrigin(t)
 	child := o.Doc("/child.xml", sitemaptest.Urlset(pages(1)...))
 	const root = "https://publisher.example/sitemap.xml"
-	client := inlineRoot{root: root, body: sitemaptest.Index(child), next: addressGuardedClient(t)}
+	client := inlineRoot{root: root, body: sitemaptest.Index(child), next: guardedClient()}
 	r := walk(t, client, root, sitemapwalk.Limits{})
-	wantStopped(t, r, sitemapwalk.ReasonSource)
+	wantAddressRefusal(t, r, o)
 	if o.Hits("/child.xml") != 0 {
 		t.Errorf("the guarded client dialled a loopback child %d time(s)", o.Hits("/child.xml"))
 	}
 }
 
 // A sitemap served over plain http is refused in the default posture, with no
-// request sent: the production client reads https only unless the deployment
-// sets ALLOW_INSECURE.
+// request sent: the production client reads https only. The address guard would
+// refuse this loopback origin too, so the test asserts the scheme guard's own
+// refusal, which runs before any dial.
 func TestWalk_PlainHTTPIsRefusedByDefault(t *testing.T) {
 	o := sitemaptest.NewOrigin(t)
 	root := o.Doc("/sitemap.xml", sitemaptest.Urlset(pages(1)...))
-	r := walk(t, schemeOnlyClient(t), root, sitemapwalk.Limits{})
+	r := walk(t, guardedClient(), root, sitemapwalk.Limits{})
 	wantStopped(t, r, sitemapwalk.ReasonSource)
+	testutil.AssertSchemeGuardRefusal(t, r.Err, "http")
 	if o.Hits("/sitemap.xml") != 0 {
 		t.Errorf("the guarded client sent %d request(s) to a plain-http root", o.Hits("/sitemap.xml"))
 	}

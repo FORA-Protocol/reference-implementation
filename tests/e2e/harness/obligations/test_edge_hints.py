@@ -10,12 +10,11 @@ Each case runs on Cloudflare, Fastly and Lambda@Edge through
 RSA stand-in is not one of them. Every reader returns the answer's headers.
 
 X-Content-Rules is compared with the manifest URL of the refused host, under the
-scheme the request used: fora.proto admits "http://" on a deployment that serves
-plaintext, which is what this stack's Cloudflare and Fastly publishers do, while
-Lambda@Edge sees the https request CloudFront terminated. Each header's shape is
-judged by the SDK's own discovery-hint reader (``fora_sdk.parse_discovery_hint``),
-and the hinted Exchange is checked against the manifest by the SDK's
-``reconcile_discovery_hint``.
+scheme the request used, which is https on every runtime: every publisher in the
+stack is reached over TLS, as CloudFront, Cloudflare and Fastly terminate it. Each
+header's shape is judged by the SDK's own discovery-hint reader
+(``fora_sdk.parse_discovery_hint``), and the hinted Exchange is checked against the
+manifest by the SDK's ``reconcile_discovery_hint``.
 
 The two defects here are in the edge app all three runtimes share, so each keeps
 one Defect and marks every runtime's case.

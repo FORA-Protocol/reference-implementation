@@ -107,6 +107,8 @@ type IDTokenClaims struct {
 	Email         string `json:"email,omitempty"`
 	EmailVerified bool   `json:"email_verified"`
 	Name          string `json:"name,omitempty"`
+	// AuthorizedParty is the azp claim, the client the token was issued to.
+	AuthorizedParty string `json:"azp,omitempty"`
 }
 
 // Claims are the claims this provider issues at now for subject, at
@@ -118,8 +120,11 @@ func (p *OIDCProvider) Claims(now time.Time, audience, subject, nonce string) ID
 		Audience: audience,
 		Subject:  subject,
 		Nonce:    nonce,
-		IssuedAt: now.Unix(),
-		Expiry:   now.Add(5 * time.Minute).Unix(),
+		// A provider names the client it issued the token to, which here is
+		// the audience.
+		AuthorizedParty: audience,
+		IssuedAt:        now.Unix(),
+		Expiry:          now.Add(5 * time.Minute).Unix(),
 	}
 }
 

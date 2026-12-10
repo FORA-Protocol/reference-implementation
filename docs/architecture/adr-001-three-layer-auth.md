@@ -144,7 +144,7 @@ A PR reviewer who sees a JWT-claim read in those packages without ADR-001 sign-o
 - `github.com/lestrrat-go/jwx/v2/jwt`
 - `github.com/coreos/go-oidc/v3/oidc` (for `IDToken.Claims` extraction)
 
-The script is wired into `make quality` via the `file-length` target chain (runs on every local `make quality` and in CI).
+The script is wired into `make quality` through the `quality-guards` target, so it runs on every local `make quality` and in CI.
 
 If JWT parsing genuinely needs to happen in those packages for a non-authz reason (e.g., telemetry middleware), the script supports an inline waiver comment:
 

@@ -20,10 +20,27 @@
 # staging "liquidity" source account into the agent's account, using the
 # `tigerbeetle repl` client inside the running tigerbeetle container over SSH.
 #
+# Every id also carries the ledger namespace of the agent's seat: the text the
+# seat row holds in fora.tenants.ledger_namespace. The Exchange puts a scope in
+# front of the business id: nothing for the empty namespace, and a NUL byte and
+# then the namespace for any other. It derives sha256(prefix || currency || ":"
+# || scope || business id) for an account and sha256(scope || key) for a
+# transfer. The NUL byte keeps a namespaced id apart from every id of the empty
+# namespace. Bash cannot hold a NUL byte, so the embedded python below adds it.
+# The
+# script reads that namespace from the database, from the seat row the
+# registration's tenant_id points at, through the same operator SQL path the
+# seed step uses. There is deliberately no variable to set it by hand: a value
+# typed in could fund an account the Exchange never derives. The script refuses
+# to run when the registration does not exist, when the seat has no namespace
+# (NULL, unassigned), or when the read itself fails. The empty namespace is a
+# valid value: the seat that kept the ledger's ids from before namespaces
+# existed, and its ids are the unsalted ones.
+#
 # The agent's account id is derived from its BILLING_REF, not its agent id.
 # The billing_ref is a random handle the Exchange mints at Register and stores
-# on the agent's row; it is the only string the Exchange ever hashes into an
-# account id. Funding an account derived from the agent id would credit money
+# as the agent's registration on the seat it registered with (one reference per
+# seat); it is the only string the Exchange ever hashes into an account id. Funding an account derived from the agent id would credit money
 # nothing will ever debit. Because the ref is random it cannot be computed
 # locally, so this script asks the Exchange for it through the same Register
 # RPC the seed step used — Register is idempotent, so re-asking returns the
@@ -35,8 +52,8 @@
 # new FUND_LABEL (e.g. FUND_LABEL=topup-2026-08-01).
 #
 # The label "service-welcome" is reserved: its transfer id is
-# "service-welcome:" + billing_ref + ":" + currency (no amount in the
-# derivation) — the SAME id the Exchange's Register flow derives for the
+# scope + "service-welcome:" + billing_ref + ":" + currency (no amount in
+# the derivation) — the SAME id the Exchange's Register flow derives for the
 # tenant-configured welcome credit in that currency
 # (billing.WelcomeCreditKey in src/exchange/internal/billing/welcome.go, the Go
 # owner of this derivation; a pinned-vector test there breaks when the two sides
@@ -74,6 +91,7 @@
 set -euo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/staging-env.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib/agent-registrations.sh"
 AMOUNT="${AMOUNT:-100}"
 CURRENCY="${CURRENCY:-EUR}"
 FUND_LABEL="${FUND_LABEL:-initial}"
@@ -124,9 +142,37 @@ if ! [[ "${BILLING_REF}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
     exit 2
 fi
 
+# The seat's ledger namespace, read from the seat row of this registration.
+# Reading and interpreting are two steps on purpose: a failed read (SSH, psql or
+# SQL error) refuses here, and only a read that succeeded can say "no such
+# registration". The answer is one registration line, in the format
+# lib/agent-registrations.sh defines.
+# BILLING_REF was checked against the UUID shape above, so it is safe to put in
+# the SQL text. billing_ref is unique across registrations, so at most one row
+# comes back.
+NS_SQL="$(registration_sql "r.billing_ref = '${BILLING_REF}'")"
+echo "== resolve the seat ledger namespace (read-only, via ${SSH_CMD[*]}) =="
+echo "${NS_SQL}"
+if ! NS_ROW="$(remote_psql fora -tA -v ON_ERROR_STOP=1 -c "${NS_SQL}")"; then
+    echo "could not read the seat of billing_ref ${BILLING_REF}; nothing was funded" >&2
+    exit 2
+fi
+if [ -z "${NS_ROW}" ]; then
+    echo "no registration has billing_ref ${BILLING_REF}; nothing was funded" >&2
+    exit 2
+fi
+read -r REF NS_FIELD SEAT <<< "${NS_ROW}"
+if ! registration_namespace "${REF}" "${NS_FIELD}" "${SEAT}"; then
+    echo "seat ${SEAT} has no ledger namespace; nothing was funded" >&2
+    exit 2
+fi
+SEAT_NAMESPACE="${REG_NAMESPACE}"
+
 # Derive the ids and the integer amount locally. The Exchange stores amounts
 # at asset scale 8 (10^8 minor units per euro — see tigerbeetle_adapter.go),
-# and account ids as the little-endian low 16 bytes of sha256(prefix || id).
+# and account ids as the little-endian low 16 bytes of
+# sha256(prefix || currency || ":" || scope || business id), where scope is
+# empty for the empty namespace and NUL + namespace otherwise.
 #
 # The program is read into a variable and piped, rather than written as a
 # heredoc directly inside the "$( ... )" that captures its output. Bash 3.2 —
@@ -142,10 +188,15 @@ import hashlib
 import sys
 from decimal import Decimal, InvalidOperation
 
-billing_ref, amount, label, currency = sys.argv[1:5]
+billing_ref, amount, label, currency, namespace = sys.argv[1:6]
 
 def tb_id(s: str) -> int:
     return int.from_bytes(hashlib.sha256(s.encode()).digest()[:16], "little")
+
+# The scope the Exchange puts in front of every business id of the seat: empty
+# for the empty namespace, otherwise a NUL byte and then the namespace. The
+# process prefix is empty on every deployment these scripts fund.
+scope = "\0" + namespace if namespace else ""
 
 try:
     minor = Decimal(amount).scaleb(8)
@@ -157,24 +208,27 @@ if minor != minor.to_integral_value() or minor <= 0:
 # The currency is part of every account id, because a TigerBeetle id is unique
 # per cluster and not per ledger: without it an agent's EUR and USD accounts
 # would derive the same id and the second ledger could never create its
-# account. Same derivation as the Exchange's AccountID (ids.go):
-# sha256(prefix || currency || ":" || business_id).
-print(f"AGENT_ACC={tb_id(f'agent:{currency}:{billing_ref}')}")
-print(f"LIQ_ACC={tb_id(f'platform:{currency}:liquidity')}")
+# account. Same derivation as the Exchange's AccountID (ids.go), with the seat
+# scope in front of the business id:
+# sha256(prefix || currency || ":" || scope || business_id).
+# The liquidity source is the seat's own platform liquidity account.
+print(f"AGENT_ACC={tb_id(f'agent:{currency}:{scope}{billing_ref}')}")
+print(f"LIQ_ACC={tb_id(f'platform:{currency}:{scope}liquidity')}")
 # The reserved service-welcome label shares its transfer-id slot with the
 # Exchange's Register welcome credit for this currency (same derivation as the
-# adapter: sha256("service-welcome:" + ref + ":" + currency) —
+# adapter: sha256(scope + "service-welcome:" + ref + ":" + currency);
 # billing.WelcomeCreditKey is the Go owner, with a pinned-vector test), so a
 # prefund and the service grant can never both apply. Every other label keeps
 # the amount-bearing staging derivation, which also carries the currency so one
-# label can top up each currency separately.
+# label can top up each currency separately, and the scope like every
+# transfer id.
 if label == "service-welcome":
-    print(f"TRANSFER={tb_id(f'service-welcome:{billing_ref}:{currency}')}")
+    print(f"TRANSFER={tb_id(f'{scope}service-welcome:{billing_ref}:{currency}')}")
 else:
-    print(f"TRANSFER={tb_id(f'staging-fund:{billing_ref}:{currency}:{amount}:{label}')}")
+    print(f"TRANSFER={tb_id(f'{scope}staging-fund:{billing_ref}:{currency}:{amount}:{label}')}")
 print(f"MINOR={int(minor)}")
 PY
-IDS="$(printf '%s' "${FUND_IDS_PY}" | python3 - "${BILLING_REF}" "${AMOUNT}" "${FUND_LABEL}" "${CURRENCY}")"
+IDS="$(printf '%s' "${FUND_IDS_PY}" | python3 - "${BILLING_REF}" "${AMOUNT}" "${FUND_LABEL}" "${CURRENCY}" "${SEAT_NAMESPACE}")"
 eval "${IDS}"
 
 # The four ledger commands, in order:
@@ -204,7 +258,7 @@ STMTS=(
     "lookup_accounts id=${AGENT_ACC};"
 )
 
-echo "== funding agent account (billing_ref ${BILLING_REF}) with ${AMOUNT} ${CURRENCY} (label: ${FUND_LABEL}) =="
+echo "== funding agent account (billing_ref ${BILLING_REF}, seat ${SEAT}, ledger namespace '${SEAT_NAMESPACE}') with ${AMOUNT} ${CURRENCY} (label: ${FUND_LABEL}) =="
 echo "== ledger commands (via ${SSH_CMD[*]}) =="
 printf '%s\n' "${STMTS[@]}"
 echo "=========================================================="

@@ -31,7 +31,7 @@ run "elasticsearch_search_is_off_by_default" {
   command = apply
 
   assert {
-    condition     = !strcontains(output.compose_yaml, "BROKER_QUERY_") && !strcontains(output.compose_yaml, "BROKER_ES_")
+    condition     = !strcontains(output.compose_yaml, "BROKER_QUERY_") && !strcontains(output.compose_yaml, "BROKER_IN_MEMORY_") && !strcontains(output.compose_yaml, "BROKER_ES_")
     error_message = "With no catalog search input the Broker must get no provider setting: its default is none."
   }
 
@@ -94,16 +94,15 @@ run "elasticsearch_search_renders_with_a_stored_template" {
   }
 
   # A stored template is no file. Without a schema there is no schema file and
-  # nothing for the Identity Service. The plain-http opt-in, which this module
-  # never sets, and the other provider's settings stay out too.
+  # nothing for the Identity Service. The other provider's settings stay out
+  # too.
   assert {
     condition = alltrue([for absent in [
       "BROKER_ES_TEMPLATE_FILE",
       "BROKER_ES_FILTERS_SCHEMA_FILE",
       "IDENTITY_MCP_SEARCH_FILTERS_SCHEMA_FILE",
       "es-search-filters.json",
-      "BROKER_ES_ALLOW_HTTP",
-      "BROKER_QUERY_CATALOG_FILE",
+      "BROKER_IN_MEMORY_CATALOG_FILE",
       "AWS_",
     ] : !strcontains(output.compose_yaml, absent)])
     error_message = "With a stored template and no schema the compose file must name no template file and no schema, on the Broker or the Identity Service, and none of the settings this provider does not use."
@@ -430,6 +429,7 @@ run "the_two_catalog_searches_exclude_each_other" {
     query_discovery = {
       catalog_feed          = "{\"domain\":\"music.example\",\"path\":\"/a.mp3\",\"terms\":[]}\n"
       model                 = "amazon.nova-lite-v1:0"
+      result_limit          = 20
       aws_region            = "us-east-1"
       aws_access_key_id     = "AKIATESTKEYID"
       aws_secret_access_key = "test-secret-access-key"

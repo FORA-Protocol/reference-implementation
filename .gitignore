@@ -26,6 +26,7 @@ deploy/**/*key*.json
 # committed. This blocks any accidental re-add of private key material under
 # the harness fixtures dir.
 tests/e2e/harness/fixtures/*_key.json
+tests/e2e/harness/fixtures/*_key.pem
 tests/e2e/**/*key*.json
 # Per-edge MANIFEST_PUBLIC_KEYS_JSON env_files (PUBLIC keys only) are
 # generated at bootstrap by gen-e2e-keys.sh from the same private fixtures and

@@ -26,6 +26,15 @@
       "min_bpm": 100, "max_bpm": 120, "min_duration_seconds": 60, "max_duration_seconds": 90
     }
   },
+  "calm or mysterious music": {
+    "text": {"include": ["mood:calm", "mood:mysterious"], "exclude": []}
+  },
+  "music by Lantern Quartet": {
+    "text": {"include": [], "exclude": [], "artist": "Lantern Quartet"}
+  },
+  "the track Night Ferry": {
+    "text": {"include": [], "exclude": [], "title": "Night Ferry"}
+  },
   "cheerful ukulele music": {
     "text": {"include": ["mood:cheerful", "instrument:ukulele"], "exclude": []}
   },

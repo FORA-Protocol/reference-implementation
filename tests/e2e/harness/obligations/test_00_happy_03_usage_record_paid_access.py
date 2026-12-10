@@ -29,25 +29,18 @@ admin plane, which no buyer can reach, because no public RPC returns a buyer's
 recorded transactions. So the URI, the timestamp and the recorded quantity are
 an operator's view of the record, not a protocol round-trip.
 
-The report is refused today. epicurus states its estimate once, on the resource
-(ResourceEntry.estimated_quantity). The Exchange's offer drops it, and the
-Exchange then refuses a positive quantity against the zero it recorded. The test
-is a strict xfail on that defect, which holds only for a quantity refusal of a
-report against an offer that carries no estimate.
+The report states the quantity the agent consumed, and an Exchange accepts a
+report whatever quantity it states.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
 
 import pytest
-from fora_sdk.client import CallError
-from wire.models import UsageReport
 
 from ..admin_plane import require_admin_plane, transaction_evidence
-from ..defects import RECORD_ESTIMATE_DROPPED
 from ..exchanges import recipient_of
 from ..reporting import assert_report_recorded_only_at, file_report, report_body
 from ..conftest import StackURLs
@@ -63,7 +56,7 @@ pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 
 # epicurus: PER_UNIT 0.0001/characters USD, individual, US/GB.
-_RESOURCE_URI = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
+_RESOURCE_URI = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
 _EXPECTED_UNIT_COST = Decimal("0.0001")
 _CURRENCY = "USD"
 # The characters the agent consumed: the whole article, whose size the publisher
@@ -71,30 +64,7 @@ _CURRENCY = "USD"
 _CONSUMED_CHARACTERS = 2331
 
 
-def _file_consumed_usage(
-    stack: StackURLs, report: UsageReport, offer: dict[str, Any], agent: FreshAgent
-) -> str:
-    """File the report of the consumed characters; return its report_id.
-
-    A refusal for the quantity, of a report against an offer that carries no
-    estimate, is the record-estimate defect: the publisher stated the estimate on
-    the resource, and the Exchange's offer dropped it. Any other refusal fails the
-    test.
-    """
-    try:
-        return file_report(stack, report, agent_id=agent.agent_id, key_path=agent.key_path)
-    except CallError as refused:
-        pricing = offer.get("pricing") or {}
-        RECORD_ESTIMATE_DROPPED.check(
-            "estimated_quantity" in pricing or refused.code != "invalid_argument",
-            f"the offer carries no estimate ({pricing}) and the report of "
-            f"{_CONSUMED_CHARACTERS} characters was refused: {refused}",
-        )
-        raise
-
-
 @obligation(Obligation.PAID_004)
-@RECORD_ESTIMATE_DROPPED.mark
 def test_paid_usage_record_shows_uri_price_currency_and_timestamp(
     compose_stack: StackURLs,
     fresh_agent: FreshAgent,
@@ -159,7 +129,9 @@ def test_paid_usage_record_shows_uri_price_currency_and_timestamp(
     # recorded under, and gives every send a fresh signature, so the replay
     # below is a protocol replay (same idempotency key) rather than a signature
     # the Exchange's request-replay guard refuses.
-    report_id = _file_consumed_usage(compose_stack, report, offer.offer, fresh_agent)
+    report_id = file_report(
+        compose_stack, report, agent_id=fresh_agent.agent_id, key_path=fresh_agent.key_path
+    )
 
     # (5) The report was recorded against the transaction: a replay under the same
     # idempotency key is answered from the stored report with the same report_id,

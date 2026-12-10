@@ -303,7 +303,9 @@ func TestDashboard_ATitledResourceIsShownByItsTitle(t *testing.T) {
 	titled := buyer.BuyTitled(t, "stoa.example", "/articles/rivers", "On rivers", exchangetest.PerUnitTerm("0.05", 20))
 	plain := sell(t, buyer, "/articles/plain")
 	cell := func(uri, shown string) *regexp.Regexp {
-		return regexp.MustCompile(`class="cell-clip" title="` + regexp.QuoteMeta(uri) + `">\s*` + regexp.QuoteMeta(shown) + `\s*<`)
+		return regexp.MustCompile(
+			`class="cell-clip" title="` + regexp.QuoteMeta(uri) + `">\s*` + regexp.QuoteMeta(shown) + `\s*<`,
+		)
 	}
 	for _, path := range []string{dashboard.PathTransactions, dashboard.PathCatalog} {
 		body := f.get2(t, path)

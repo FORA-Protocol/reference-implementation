@@ -34,7 +34,7 @@ func TestNoDocument_NamesTheDocumentItCouldNotFind(t *testing.T) {
 	defer origin.Close()
 	origin.SetManifestStatus(http.StatusNotFound)
 	ctx := context.Background()
-	opts := forawellknown.FetchOptions{Client: testutil.Client(), Scheme: "http"}
+	opts := forawellknown.FetchOptions{Client: testutil.Client()}
 
 	_, err := forawellknown.Fetch(ctx, origin.Host(), opts)
 	assertNamesPath(t, err, forawellknown.Path, forawellknown.WBAPath)

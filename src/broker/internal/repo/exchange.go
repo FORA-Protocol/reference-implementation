@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/brokerentry"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/db/sqlc"
 )
 
@@ -37,7 +38,13 @@ type ExchangeRepo interface {
 	ListUnblocked(ctx context.Context) ([]Exchange, error)
 	GetByDomain(ctx context.Context, domain string) (Exchange, error)
 	UpsertFromBootstrap(ctx context.Context, m Exchange) (Exchange, error)
+	// UpsertFromTenantFile is UpsertFromBootstrap for the seat registry file,
+	// except that it never moves an id to another domain: ErrExchangeIDTaken.
+	UpsertFromTenantFile(ctx context.Context, m Exchange) (Exchange, error)
 }
+
+// ErrExchangeIDTaken means the id already names an exchange at another domain.
+var ErrExchangeIDTaken = errors.New("repo: the exchange id belongs to another domain")
 
 // ExchangeHealthRepo is the health refresher's port: read every probeable row,
 // write back what each probe learned. Separate from ExchangeRepo so the write
@@ -49,14 +56,15 @@ type ExchangeHealthRepo interface {
 }
 
 // The trust levels an operator may give an exchange, spelled as the
-// broker.trust_level enum spells them. Declared here rather than taken from the
-// generated sqlc enum so services stay off the generated package; a guard test
-// pins that the two agree.
+// broker.trust_level enum spells them. They are the registry file format's own
+// (internal/brokerentry), so the seat setup program writes the values the
+// Broker reads, and are not taken from the generated sqlc enum so services stay
+// off the generated package; a guard test pins that the two agree.
 const (
-	TrustLevelDiscovered = "DISCOVERED"
-	TrustLevelVerified   = "VERIFIED"
-	TrustLevelPreferred  = "PREFERRED"
-	TrustLevelBlocked    = "BLOCKED"
+	TrustLevelDiscovered = brokerentry.TrustDiscovered
+	TrustLevelVerified   = brokerentry.TrustVerified
+	TrustLevelPreferred  = brokerentry.TrustPreferred
+	TrustLevelBlocked    = brokerentry.TrustBlocked
 )
 
 // ProbeState is what one refresher pass concluded about an exchange, spelled as
@@ -228,22 +236,47 @@ func CanonicalEndpoint(endpoint string) string {
 // UpsertFromBootstrap reconciles a bootstrap entry into the exchanges table.
 // The endpoint is canonicalized on store.
 func (r *PgxExchangeRepo) UpsertFromBootstrap(ctx context.Context, m Exchange) (Exchange, error) {
+	params, err := upsertParams(m)
+	if err != nil {
+		return Exchange{}, err
+	}
+	row, err := r.q.UpsertExchange(ctx, params)
+	if err != nil {
+		return Exchange{}, fmt.Errorf("upsert exchange: %w", err)
+	}
+	return rowToExchange(row)
+}
+
+// UpsertFromTenantFile reconciles a seat registry file entry. A row under the
+// id at another domain is left as it is, and ErrExchangeIDTaken returned.
+func (r *PgxExchangeRepo) UpsertFromTenantFile(ctx context.Context, m Exchange) (Exchange, error) {
+	params, err := upsertParams(m)
+	if err != nil {
+		return Exchange{}, err
+	}
+	row, err := r.q.UpsertTenantFileExchange(ctx, sqlc.UpsertTenantFileExchangeParams(params))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Exchange{}, fmt.Errorf("%w: %s", ErrExchangeIDTaken, m.ID)
+	}
+	if err != nil {
+		return Exchange{}, fmt.Errorf("upsert exchange: %w", err)
+	}
+	return rowToExchange(row)
+}
+
+func upsertParams(m Exchange) (sqlc.UpsertExchangeParams, error) {
 	profiles, err := json.Marshal(m.SupportedProfiles)
 	if err != nil {
-		return Exchange{}, fmt.Errorf("marshal supported_profiles: %w", err)
+		return sqlc.UpsertExchangeParams{}, fmt.Errorf("marshal supported_profiles: %w", err)
 	}
-	row, err := r.q.UpsertExchange(ctx, sqlc.UpsertExchangeParams{
+	return sqlc.UpsertExchangeParams{
 		ExchangeID:        m.ID,
 		Domain:            m.Domain,
 		Endpoint:          CanonicalEndpoint(m.Endpoint),
 		TrustLevel:        sqlc.BrokerTrustLevel(m.TrustLevel),
 		SupportedProfiles: profiles,
 		Priority:          m.Priority,
-	})
-	if err != nil {
-		return Exchange{}, fmt.Errorf("upsert exchange: %w", err)
-	}
-	return rowToExchange(row)
+	}, nil
 }
 
 // SetProbeResult records what one probe pass learned: the address the

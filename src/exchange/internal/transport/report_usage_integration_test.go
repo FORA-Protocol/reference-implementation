@@ -3,7 +3,7 @@
 package transport_test
 
 import (
-	"regexp"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,7 +13,6 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 )
 
@@ -54,14 +53,21 @@ func executeTransactionFor(t *testing.T, h *testHarness, estimatedQty int32) (tx
 // executeOne runs one transaction for the default caller and returns the
 // delivered item, failing the test if the item was denied. estQty rides onto the
 // obligation's estimated_quantity.
+func executeOne(t *testing.T, h *testHarness, key string, estQty int32) *forav1.TransactionResultItem {
+	t.Helper()
+	return executeOffer(t, h, key, pushDiscoverOffer(t, h, estQty))
+}
+
+// executeOffer executes offer for the default caller under key and returns the
+// delivered item, failing the test if the item was denied.
 //
 // The denial check is the reason this is the single execute round-trip: a
 // refusal the execute path classifies as a denial arrives in-body under HTTP
 // 200, so a helper that only inspects the transport error hands back an item
 // with empty ids and the failure surfaces somewhere else entirely.
-func executeOne(t *testing.T, h *testHarness, key string, estQty int32) *forav1.TransactionResultItem {
+func executeOffer(t *testing.T, h *testHarness, key string, offer *forav1.Offer) *forav1.TransactionResultItem {
 	t.Helper()
-	resp, err := executeOfferRawWithID(t, h, pushDiscoverOffer(t, h, estQty), key)
+	resp, err := executeOfferRawWithID(t, h, offer, key)
 	if err != nil {
 		t.Fatalf("execute %q: %v", key, err)
 	}
@@ -72,9 +78,8 @@ func executeOne(t *testing.T, h *testHarness, key string, estQty int32) *forav1.
 	return item
 }
 
-// reportFor files a conformant report for one delivered item and fails the test
-// if it is not accepted. The callers report the estimate itself, so the
-// quantity is never what the test is about.
+// reportFor files a conformant report of consumed for one delivered item and
+// fails the test if it is not accepted.
 func reportFor(t *testing.T, h *testHarness, key string, item *forav1.TransactionResultItem, consumed int32) string {
 	t.Helper()
 	resp, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport(
@@ -106,7 +111,10 @@ func TestReportUsage_HappyPath(t *testing.T) {
 	h := newTestHarness(t)
 	txID, billingID := executeTransactionFor(t, h, 100)
 
-	resp, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-1", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})))
+	resp, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-1", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})),
+	)
 	if err != nil {
 		t.Fatalf("report: %v", err)
 	}
@@ -127,7 +135,10 @@ func TestReportUsage_RequiredFields_FromTenantPolicy(t *testing.T) {
 	seedTenantPolicy(t, h, `{"required_fields":["billing_id"]}`)
 	txID, _ := executeTransactionFor(t, h, 100)
 
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-req", txID, "", &forav1.Usage{ConsumedQuantity: 100})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-req", txID, "", &forav1.Usage{ConsumedQuantity: 100})),
+	)
 	assertConnectError(t, err, connect.CodeInvalidArgument, "billing_id")
 	assertReportRejectionField(t, err, "billing_id")
 	assertObligationState(t, h, txID, "PENDING", "REJECTED_FIELDS")
@@ -150,7 +161,10 @@ func TestReportUsage_AfterDeadline_Accepted(t *testing.T) {
 
 	det.Advance(pastReportingWindow)
 
-	resp, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-window", txID, billingID, &forav1.Usage{ConsumedQuantity: 1})))
+	resp, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-window", txID, billingID, &forav1.Usage{ConsumedQuantity: 1})),
+	)
 	if err != nil {
 		t.Fatalf("report filed after the deadline must be accepted, got: %v", err)
 	}
@@ -165,7 +179,10 @@ func TestReportUsage_BillingIDMismatch(t *testing.T) {
 	h := newTestHarness(t)
 	txID, _ := executeTransactionFor(t, h, 100)
 
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-billing", txID, "wrong-billing-id", &forav1.Usage{ConsumedQuantity: 100})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-billing", txID, "wrong-billing-id", &forav1.Usage{ConsumedQuantity: 100})),
+	)
 	assertConnectError(t, err, connect.CodeInvalidArgument, "billing_id")
 	assertReportRejectionField(t, err, "billing_id")
 	assertObligationState(t, h, txID, "PENDING", "REJECTED_BILLING_ID")
@@ -174,76 +191,58 @@ func TestReportUsage_BillingIDMismatch(t *testing.T) {
 // TestReportUsage_UnknownTransaction verifies a clear NotFound response.
 func TestReportUsage_UnknownTransaction(t *testing.T) {
 	h := newTestHarness(t)
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-unknown", "nonexistent-tx", "b", &forav1.Usage{ConsumedQuantity: 1})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-unknown", "nonexistent-tx", "b", &forav1.Usage{ConsumedQuantity: 1})),
+	)
 	assertConnectCode(t, err, connect.CodeNotFound)
 }
 
-// TestReportUsage_NoEstimate_NonZeroConsumed_Accepted files a report of 3
-// against a metered offer that states no estimate (executeTransactionFor with 0
-// states none) and expects it accepted and recorded with its quantity. The
+// assertQuantityAccepted buys an offer estimated at estimate (0 or less states
+// none), files a report of consumed for it, and fails the test unless the
+// report is accepted and the obligation records exactly that quantity. The
 // pinned protocol (fora.proto UsageReport): "The report is a record of the
 // quantity consumed (Usage.consumed_quantity). The Exchange accepts it whatever
-// that quantity is".
-//
-// The Exchange still refuses a non-zero quantity against an offer with no
-// estimate, so the report leg is a strict expected failure. It holds only while
-// the refusal is that defect's own message: a failure in the purchase leg, which
-// runs outside the marker, or any other failure in the report leg fails the test.
-// Once the Exchange accepts the report the test fails as XPASS(strict); the fix
-// then removes the marker, and the body below runs directly on t.
-func TestReportUsage_NoEstimate_NonZeroConsumed_Accepted(t *testing.T) {
-	h := newTestHarness(t)
-	txID, billingID := executeTransactionFor(t, h, 0)
-
-	testutil.StrictXFail(t, refusesReportWithoutEstimate, refusesReportWithoutEstimateSignature, func(tb testing.TB) {
-		report := newUsageReport("r-ne", txID, billingID, &forav1.Usage{ConsumedQuantity: 3})
-		resp, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(report))
-		if err != nil {
-			tb.Fatalf("a report of 3 against an offer with no estimate must be accepted, got: %v", err)
-		}
-		if resp.Msg.GetReportId() == "" {
-			tb.Error("accepted report returned no report_id")
-		}
-		assertReportRecorded(tb, h, txID, "3")
-	})
+// that quantity is". So every caller expects acceptance, and key keeps the
+// purchases and reports of one test apart.
+func assertQuantityAccepted(t *testing.T, h *testHarness, key string, estimate, consumed int32) {
+	t.Helper()
+	item := executeOne(t, h, "tx-"+key, estimate)
+	if reportFor(t, h, "r-"+key, item, consumed) == "" {
+		t.Error("accepted report returned no report_id")
+	}
+	assertReportRecorded(t, h, item.GetTransactionId(), strconv.Itoa(int(consumed)))
 }
 
-// refusesReportWithoutEstimate is the known defect the test above documents:
-// the Exchange refuses a usage report with a non-zero quantity against a metered
-// offer that states no estimate, although the protocol accepts a report whatever
-// its quantity. Its signature is the refusal the Exchange's report validator
-// returns, carried through the Connect error message.
-const refusesReportWithoutEstimate = "the Exchange refuses a non-zero usage report against an offer with no estimate"
-
-var refusesReportWithoutEstimateSignature = regexp.MustCompile(
-	`invalid_argument: invalid_request: consumed quantity \d+ reported against zero-estimate obligation`)
+// TestReportUsage_NoEstimate_NonZeroConsumed_Accepted files a report of 3
+// against a metered offer that states no estimate: there is nothing to compare
+// the quantity against, and nothing to refuse it for.
+func TestReportUsage_NoEstimate_NonZeroConsumed_Accepted(t *testing.T) {
+	assertQuantityAccepted(t, newTestHarness(t), "no-estimate", 0, 3)
+}
 
 // TestReportUsage_NoEstimate_ZeroConsumed_Accepted is the same purchase with a
 // report of 0: accepted, and recorded with a consumed quantity of 0.
 func TestReportUsage_NoEstimate_ZeroConsumed_Accepted(t *testing.T) {
-	h := newTestHarness(t)
-	txID, billingID := executeTransactionFor(t, h, 0)
-
-	resp, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-nz", txID, billingID, &forav1.Usage{ConsumedQuantity: 0})))
-	if err != nil {
-		t.Fatalf("expected the report to be accepted, got: %v", err)
-	}
-	if resp.Msg.GetReportId() == "" {
-		t.Error("accepted report returned no report_id")
-	}
-	assertReportRecorded(t, h, txID, "0")
+	assertQuantityAccepted(t, newTestHarness(t), "no-estimate-zero", 0, 0)
 }
 
-// TestReportUsage_NegativeConsumed_Rejected pins that the validator rejects
-// negative consumed quantities.
-func TestReportUsage_NegativeConsumed_Rejected(t *testing.T) {
+// TestReportUsage_QuantityFarFromEstimate_Accepted files, for two purchases of
+// an offer estimated at 100, a report of ten times the estimate and one of a
+// hundredth of it. Both are accepted and recorded as reported: a difference
+// from the estimate, above or below, is never a reason to refuse a report.
+func TestReportUsage_QuantityFarFromEstimate_Accepted(t *testing.T) {
 	h := newTestHarness(t)
-	txID, billingID := executeTransactionFor(t, h, 100)
+	assertQuantityAccepted(t, h, "far-above", 100, 1_000)
+	assertQuantityAccepted(t, h, "far-below", 100, 1)
+}
 
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-neg", txID, billingID, &forav1.Usage{ConsumedQuantity: -1})))
-	assertConnectError(t, err, connect.CodeInvalidArgument, "negative")
-	assertReportRejectionField(t, err, "consumed_quantity")
-	assertObligationState(t, h, txID, "PENDING", "REJECTED_TOLERANCE")
+// TestReportUsage_NegativeConsumed_Accepted files a report of -1 and expects it
+// accepted and recorded as reported. consumed_quantity carries no field rule,
+// so a negative value is not malformed, and the reported quantity is
+// unrestricted; the charge was final at purchase, so the number moves no money.
+func TestReportUsage_NegativeConsumed_Accepted(t *testing.T) {
+	assertQuantityAccepted(t, newTestHarness(t), "negative", 100, -1)
 }
 
 // TestReportUsage_TimestampInFuture_Rejected covers the L6 remainder
@@ -281,7 +280,10 @@ func TestReportUsage_TimestampUnset_Accepted(t *testing.T) {
 	h := newTestHarness(t)
 	txID, billingID := executeTransactionFor(t, h, 100)
 
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-ts-unset", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-ts-unset", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})),
+	)
 	if err != nil {
 		t.Fatalf("expected pass with unset timestamp, got: %v", err)
 	}
@@ -379,7 +381,10 @@ func TestReportUsage_NamesThisExchange_Accepted(t *testing.T) {
 	h := newTestHarness(t)
 	txID, billingID := executeTransactionFor(t, h, 100)
 
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-mp-ok", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-mp-ok", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})),
+	)
 	if err != nil {
 		t.Fatalf("a report naming this Exchange must be accepted, got: %v", err)
 	}
@@ -418,10 +423,16 @@ func TestReportUsage_AlreadyReported(t *testing.T) {
 	h := newTestHarness(t)
 	txID, billingID := executeTransactionFor(t, h, 100)
 
-	if _, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-first", txID, billingID, &forav1.Usage{ConsumedQuantity: 100}))); err != nil {
+	if _, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-first", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})),
+	); err != nil {
 		t.Fatalf("first: %v", err)
 	}
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-second-different-id", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-second-different-id", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})),
+	)
 	assertConnectError(t, err, connect.CodeFailedPrecondition, "already")
 	// State stays RECEIVED (first call already transitioned).
 	assertObligationState(t, h, txID, "RECEIVED", "VALIDATED")
@@ -435,12 +446,18 @@ func TestReportUsage_RejectedThenCorrected(t *testing.T) {
 	txID, billingID := executeTransactionFor(t, h, 100)
 
 	// First call — the wrong billing_id, which the Exchange refuses.
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-bad", txID, "wrong-billing-id", &forav1.Usage{ConsumedQuantity: 100})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-bad", txID, "wrong-billing-id", &forav1.Usage{ConsumedQuantity: 100})),
+	)
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
 	assertObligationState(t, h, txID, "PENDING", "REJECTED_BILLING_ID")
 
 	// Second call — corrected.
-	if _, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-good", txID, billingID, &forav1.Usage{ConsumedQuantity: 100}))); err != nil {
+	if _, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-good", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})),
+	); err != nil {
 		t.Fatalf("corrected call: %v", err)
 	}
 	assertObligationState(t, h, txID, "RECEIVED", "VALIDATED")
@@ -459,7 +476,10 @@ func TestReportUsage_FreeTx_EmptyBillingID_Accepted(t *testing.T) {
 	}
 	txID := singleResultItem(t, execResp).GetTransactionId()
 
-	resp, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-free-empty", txID, "", &forav1.Usage{ConsumedQuantity: 0})))
+	resp, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-free-empty", txID, "", &forav1.Usage{ConsumedQuantity: 0})),
+	)
 	if err != nil {
 		t.Fatalf("free report with empty billing_id: %v", err)
 	}
@@ -483,7 +503,10 @@ func TestReportUsage_FreeTx_NonEmptyBillingID_Rejected(t *testing.T) {
 	}
 	txID := singleResultItem(t, execResp).GetTransactionId()
 
-	_, err = h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-free-forged", txID, "forged-handle", &forav1.Usage{ConsumedQuantity: 0})))
+	_, err = h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-free-forged", txID, "forged-handle", &forav1.Usage{ConsumedQuantity: 0})),
+	)
 	assertConnectError(t, err, connect.CodeInvalidArgument, "billing_id")
 	assertReportRejectionField(t, err, "billing_id")
 	assertObligationState(t, h, txID, "PENDING", "REJECTED_BILLING_ID")
@@ -507,7 +530,10 @@ func TestReportUsage_FreeTx_BillingIDRequired_EmptyAccepted(t *testing.T) {
 	}
 	txID := singleResultItem(t, execResp).GetTransactionId()
 
-	resp, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-free-req-empty", txID, "", &forav1.Usage{ConsumedQuantity: 0})))
+	resp, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-free-req-empty", txID, "", &forav1.Usage{ConsumedQuantity: 0})),
+	)
 	if err != nil {
 		t.Fatalf("free report with empty billing_id under billing_id-required policy: %v", err)
 	}
@@ -533,7 +559,10 @@ func TestReportUsage_FreeTx_BillingIDRequired_ForgedRejected(t *testing.T) {
 	}
 	txID := singleResultItem(t, execResp).GetTransactionId()
 
-	_, err = h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-free-req-forged", txID, "forged-handle", &forav1.Usage{ConsumedQuantity: 0})))
+	_, err = h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-free-req-forged", txID, "forged-handle", &forav1.Usage{ConsumedQuantity: 0})),
+	)
 	assertConnectError(t, err, connect.CodeInvalidArgument, "billing_id")
 	assertReportRejectionField(t, err, "billing_id")
 	assertObligationState(t, h, txID, "PENDING", "REJECTED_BILLING_ID")

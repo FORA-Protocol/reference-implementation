@@ -35,7 +35,7 @@ func TestNewOfferVerifier_ExpiryDrivenByInjectedClock(t *testing.T) {
 
 	// Built through the shared key builder, which stamps the RFC 8037 JWK header
 	// quartet in exactly one place, and served signed by the key it lists.
-	srv := rwtestutil.NewTLSOrigin(nil)
+	srv := rwtestutil.NewOrigin(nil)
 	defer srv.Close()
 	srv.SetWBA(rwtestutil.MarshalWBA(rwtestutil.WBAFile(forawellknown.NewKey(
 		pub,

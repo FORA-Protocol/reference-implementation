@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"slices"
@@ -21,19 +22,25 @@ import (
 // A snapshot is never changed once published. A push derives the next one with
 // withRows, which applies only the pushed rows: the three indexes are
 // persistent radix trees, so the next snapshot shares every untouched node with
-// this one and a reader still holding this one keeps reading it unchanged. The
-// cost of a push is therefore the size of the push, not of the catalog
+// this one and a reader still holding this one keeps reading it unchanged. A
+// push therefore does work in proportion to its own rows, not to the catalog
 // (ADR-031).
+//
+// The two URI indexes hold every seat's rows apart: each key starts with the
+// row's tenant id (seatKey). Every lookup names the seat the request selected,
+// so it never sees another seat's rows, even where two seats store the same
+// URI.
 type CatalogSnapshot struct {
-	// byPrefix serves discovery's longest-prefix lookup: catalog.uri_prefix ->
-	// resource_id.
+	// byPrefix serves discovery's longest-prefix lookup:
+	// seatKey(tenant_id, catalog.uri_prefix) -> resource_id.
 	byPrefix *iradix.Tree[string]
 	// byURI is the execute-time binding index: exact match on the stored
-	// catalog.uri (globally UNIQUE), keyed by the signed offer's
-	// Identity.canonical_url, -> resource_id. Distinct from byPrefix, which keys
-	// on URIPrefix.
+	// catalog.uri, which is unique within a seat, keyed by
+	// seatKey(tenant_id, the signed offer's Identity.canonical_url),
+	// -> resource_id. Distinct from byPrefix, which keys on URIPrefix.
 	byURI *iradix.Tree[string]
-	// resources holds, per resource_id, the stored row and everything decoded and
+	// resources holds, per resource_id (which starts with the tenant id of its
+	// seat, so it is unique across seats), the stored row and everything decoded and
 	// rendered from it once, when the row entered the snapshot, so nothing on the
 	// discovery or billing path decodes per request.
 	resources *iradix.Tree[*snapshotResource]
@@ -47,6 +54,16 @@ type snapshotResource struct {
 	terms    []*forav1.LicenseTerm
 	metadata *forav1.ResourceEntry
 	rendered map[int]map[string]*structpb.Struct
+}
+
+// seatKey is the key of the two URI indexes: the row's tenant id, a NUL byte,
+// then the URI or URI prefix. A tenant id and a URI never hold a NUL byte, so
+// no key of one seat is a prefix of, or equal to, a key of another seat.
+func seatKey(tenantID, uri string) []byte {
+	key := make([]byte, 0, len(tenantID)+1+len(uri))
+	key = append(key, tenantID...)
+	key = append(key, 0)
+	return append(key, uri...)
 }
 
 // newEmptySnapshot constructs a snapshot with no rows.
@@ -72,8 +89,10 @@ func (s *CatalogSnapshot) withRows(ctx context.Context, rows []repo.CatalogEntry
 		// keys it already holds. Should a row still arrive under other keys, the
 		// old ones are dropped, so they cannot keep resolving to it.
 		if prior, ok := resources.Get([]byte(row.ResourceID)); ok {
-			dropKey(byPrefix, prior.entry.URIPrefix, row.URIPrefix, row.ResourceID)
-			dropKey(byURI, prior.entry.URI, row.URI, row.ResourceID)
+			dropKey(byPrefix, seatKey(prior.entry.TenantID, prior.entry.URIPrefix),
+				seatKey(row.TenantID, row.URIPrefix), row.ResourceID)
+			dropKey(byURI, seatKey(prior.entry.TenantID, prior.entry.URI),
+				seatKey(row.TenantID, row.URI), row.ResourceID)
 		}
 		res := &snapshotResource{
 			entry:    row,
@@ -81,8 +100,8 @@ func (s *CatalogSnapshot) withRows(ctx context.Context, rows []repo.CatalogEntry
 			metadata: decodeRowMetadata(ctx, row),
 		}
 		res.rendered = renderRowProfiles(ctx, res, profiles)
-		byPrefix.Insert([]byte(row.URIPrefix), row.ResourceID)
-		byURI.Insert([]byte(row.URI), row.ResourceID)
+		byPrefix.Insert(seatKey(row.TenantID, row.URIPrefix), row.ResourceID)
+		byURI.Insert(seatKey(row.TenantID, row.URI), row.ResourceID)
 		resources.Insert([]byte(row.ResourceID), res)
 	}
 	return &CatalogSnapshot{
@@ -94,12 +113,12 @@ func (s *CatalogSnapshot) withRows(ctx context.Context, rows []repo.CatalogEntry
 
 // dropKey deletes old from an index when the row moved off it and the key still
 // names resourceID. A key some other resource holds by now is left alone.
-func dropKey(index *iradix.Txn[string], old, current, resourceID string) {
-	if old == current {
+func dropKey(index *iradix.Txn[string], old, current []byte, resourceID string) {
+	if bytes.Equal(old, current) {
 		return
 	}
-	if owner, ok := index.Get([]byte(old)); ok && owner == resourceID {
-		index.Delete([]byte(old))
+	if owner, ok := index.Get(old); ok && owner == resourceID {
+		index.Delete(old)
 	}
 }
 
@@ -114,13 +133,14 @@ const (
 	LookupHitPublic
 )
 
-// Lookup returns the single catalog entry that matches uri by longest prefix.
-// Returns (entry, LookupHitPublic) on hit; (zero, LookupMiss) on miss.
-func (s *CatalogSnapshot) Lookup(uri string) (repo.CatalogEntry, LookupVerdict) {
+// Lookup returns the catalog entry of seat tenantID that matches uri by
+// longest prefix. Returns (entry, LookupHitPublic) on hit; (zero, LookupMiss)
+// on miss, including a URI that only another seat's catalog matches.
+func (s *CatalogSnapshot) Lookup(tenantID, uri string) (repo.CatalogEntry, LookupVerdict) {
 	if s == nil {
 		return repo.CatalogEntry{}, LookupMiss
 	}
-	_, resourceID, ok := s.byPrefix.Root().LongestPrefix([]byte(uri))
+	_, resourceID, ok := s.byPrefix.Root().LongestPrefix(seatKey(tenantID, uri))
 	if !ok {
 		return repo.CatalogEntry{}, LookupMiss
 	}
@@ -131,14 +151,15 @@ func (s *CatalogSnapshot) Lookup(uri string) (repo.CatalogEntry, LookupVerdict) 
 	return res.entry, LookupHitPublic
 }
 
-// EntryByURI returns the catalog entry stored under exactly uri: the
-// execute-time binding of a signed offer's Identity.canonical_url. ok is false
-// when no row holds that URI.
-func (s *CatalogSnapshot) EntryByURI(uri string) (repo.CatalogEntry, bool) {
+// ByURI returns the entry of seat tenantID whose stored URI is exactly
+// canonicalURL: the execute-time binding of a signed offer's
+// Identity.canonical_url. ok=false when that seat has no such entry, whatever
+// another seat stores under the same URI.
+func (s *CatalogSnapshot) ByURI(tenantID, canonicalURL string) (repo.CatalogEntry, bool) {
 	if s == nil {
 		return repo.CatalogEntry{}, false
 	}
-	resourceID, ok := s.byURI.Get([]byte(uri))
+	resourceID, ok := s.byURI.Get(seatKey(tenantID, canonicalURL))
 	if !ok {
 		return repo.CatalogEntry{}, false
 	}

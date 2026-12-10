@@ -29,7 +29,10 @@ and each obligation is its own test, attached to the step that proves it:
   5. Refusals that need a sale to be meaningful (PUB-008, PUB-006): a second
      publisher opening this transaction is answered 404, and a read of this
      publisher's transactions signed by a key directory other than the console's
-     is answered 401.
+     is answered 401. The same publisher, signed in on the console's second
+     tenant hostname (console-b, exchange-a's second seat), has no grant there:
+     its business is not carried over, and once it names one there, its
+     transaction and its domain answer 404 and the dashboards are empty.
 
 A test whose step failed reports that step's failure as its own error, so every
 obligation the failure leaves unproven is named in the run, not only the first.
@@ -48,7 +51,6 @@ stack it has already run on (ADR-028 D7).
 from __future__ import annotations
 
 import html
-import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
@@ -60,12 +62,16 @@ from ..admin_plane import require_admin_plane, tenant_fee_rate
 from ..broker_purchase import discover_group, only_verified_offer
 from ..conftest import StackURLs
 from ..console_client import Actor, foreign_signed_list_status
+from ..console_client import Wizard
 from ..console_dashboard import (
+    OVERVIEW_PATH,
     CatalogRow,
     IncomeRow,
+    ConsolePage,
     Period,
     TransactionDetail,
     catalog,
+    console_page,
     income_total,
     page_answer,
     registered_sites,
@@ -74,9 +80,11 @@ from ..console_dashboard import (
     transactions,
 )
 from ..evidence_oracle import verify_evidence
-from ..exchanges import EXCHANGE_A_DOMAIN
+from ..exchanges import EXCHANGE_A_DOMAIN, seat_tenant_id
 from ..fresh_agent import AgentFactory, FreshAgent
+from ..console_login import sign_in
 from ..importer import COMPLETE, ListingOutcome, run_import
+from ..in_network import in_network
 from ..obligation_registry import Obligation, obligation
 from ..poll import poll_until
 from ..publisher_accounts import PublisherFactory, PublisherSession
@@ -120,7 +128,7 @@ def publishers(
     seeded: SeededFixture,  # noqa: ARG001 — ordering: registration needs the seed's seat
 ) -> Iterator[PublisherFactory]:
     """The journey's publishers: the one that sells, and a second one for PUB-008."""
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1" or not compose_stack.sites:
+    if not in_network() or not compose_stack.sites:
         pytest.skip("a fresh publisher signs in through the provider, in-network only")
     factory = PublisherFactory(compose_stack)
     yield factory
@@ -168,7 +176,7 @@ def _import(stack: StackURLs, registered: Registered) -> Imported:
         f"step 1 did not verify {registered.site.domain} (PUB-004), so the importer has "
         f"no listing to import: {registered.onboarding.connected}"
     )
-    run = run_import(registered.site.domain)
+    run = run_import(seat_tenant_id(EXCHANGE_A_DOMAIN), registered.site.domain)
     return Imported(run, catalog(registered.publisher.browser, stack.console))
 
 
@@ -390,7 +398,7 @@ def test_the_transactions_evidence_verifies_against_the_published_keys(
         detail.evidence,
         exchange=EXCHANGE_A_DOMAIN,
         exchange_origin=compose_stack.exchange,
-        agent_origin=f"http://{buyer.host}",
+        agent_origin=f"https://{buyer.host}",
     )
     assert verdict.holds, verdict
 
@@ -443,3 +451,31 @@ def test_a_signer_from_another_directory_is_refused_the_consoles_read(
         period=sale.period,
     )
     assert refused == 401, refused
+
+
+@obligation(Obligation.PUB_008, negative=True)
+def test_the_publisher_has_no_grant_on_the_second_tenant_hostname(
+    compose_stack: StackURLs, registered: Registered, sale: Sale, second_console: str
+) -> None:
+    """console-b serves another tenant, where this publisher holds nothing.
+
+    Signed in on console-b, the publisher is asked to name a business, as a new
+    account is: the business on console is not carried over. Once it names one
+    there, console-b answers 404 for its console transaction and its console
+    domain, and the overview and the transaction list show nothing of the
+    current tenant.
+    """
+    login = registered.publisher.login
+    with sign_in(second_console, login_name=login.name, password=login.password) as on_b:
+        wizard = Wizard(on_b, second_console)
+        assert not wizard.registered and wizard.steps[0] == "name", wizard.steps
+        wizard.register_publisher(DISPLAY_NAME)
+
+        for path in (transaction_path(sale.transaction_id), f"/domains/{registered.site.domain}"):
+            answer = page_answer(on_b, second_console, path)
+            assert answer.status == 404, (path, answer.status)
+        overview = console_page(on_b, second_console, OVERVIEW_PATH)
+        assert overview == ConsolePage(path=OVERVIEW_PATH, current=OVERVIEW_PATH, empty=True), (
+            overview
+        )
+        assert transactions(on_b, second_console, sale.period) == []

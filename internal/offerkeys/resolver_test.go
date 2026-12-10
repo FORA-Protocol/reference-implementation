@@ -53,7 +53,7 @@ func wbaBody(t *testing.T, pub ed25519.PublicKey) []byte {
 // by priv, counting fetches. Its domain is the origin's host:port.
 func exchangeDirectory(t *testing.T, priv ed25519.PrivateKey, body []byte) *testutil.Origin {
 	t.Helper()
-	o := testutil.NewTLSOrigin(nil)
+	o := testutil.NewOrigin(nil)
 	t.Cleanup(o.Close)
 	o.SetWBA(body)
 	o.SetWBASigners(priv)
@@ -96,7 +96,12 @@ func TestResolve_UnsignedDirectoryResolvesNoKey(t *testing.T) {
 	}
 	o := exchangeDirectory(t, priv, wbaBody(t, pub))
 	o.SetWBASigners()
-	if _, err := New(Config{Client: o.HTTPClient()}).Resolve(context.Background(), o.Host()); !errors.Is(err, helpers.ErrUnknownKey) {
+	if _, err := New(
+		Config{Client: o.HTTPClient()},
+	).Resolve(context.Background(), o.Host()); !errors.Is(
+		err,
+		helpers.ErrUnknownKey,
+	) {
 		t.Fatalf("want the unknown-key sentinel for an unsigned directory, got %v", err)
 	}
 }
@@ -145,7 +150,7 @@ func TestResolve_NilClientFailsClosed(t *testing.T) {
 
 func TestResolve_FailsClosedOnMissingDirectory(t *testing.T) {
 	t.Parallel()
-	o := testutil.NewTLSOrigin(nil)
+	o := testutil.NewOrigin(nil)
 	t.Cleanup(o.Close)
 	o.SetWBAStatus(http.StatusNotFound)
 	r := New(Config{Client: o.HTTPClient(), TTL: time.Minute})

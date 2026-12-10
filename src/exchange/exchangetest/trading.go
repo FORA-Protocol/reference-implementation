@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"net/http"
 	"testing"
-	"time"
 
 	foraconnect "github.com/FORA-Protocol/protocol/gen/go/fora/v1/forav1connect"
 	"github.com/FORA-Protocol/protocol/sdk/go/connectserver"
@@ -17,7 +16,7 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	sharedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
-	audiencetest "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/replay"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/agentreg"
@@ -28,6 +27,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/transport"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/wellknown"
 )
@@ -45,10 +45,11 @@ type TradingDeps struct {
 	// contributor and payee gates.
 	Manifests service.ManifestCache
 	Billing   billing.Adapter
-	// Signer signs offers, and its public key is the one the well-known
-	// document publishes.
-	Signer *signing.Ed25519Signer
-	// KeyStore holds the seat's delivery-URL keys.
+	// Keys are the seats' Ed25519 keys: they sign offers and delivery URLs,
+	// and the key directory publishes the selected seat's. SharedKeys gives
+	// every seat one key.
+	Keys tenantkeys.Resolver
+	// KeyStore holds the seats' RSA delivery-URL keys.
 	KeyStore signing.KeyStore
 	// ExchangeDomain is the seat's hostname: what offers, pushes and the
 	// recipient check all name.
@@ -82,9 +83,6 @@ type TradingDeps struct {
 	// Queries. The journal still writes through the real repository, so a
 	// querier over a closed pool makes every journal write fail in the driver.
 	JournalQueries sqlc.Querier
-	// DefaultTenantDomain names the seat Register reads its activation policy
-	// from. Empty for a suite that never registers an agent.
-	DefaultTenantDomain string
 	// LedgerCurrencies are the currencies Billing keeps a ledger in, in
 	// configuration order.
 	LedgerCurrencies []string
@@ -118,9 +116,10 @@ func MountTrading(t testing.TB, mux *http.ServeMux, d TradingDeps) *Trading {
 	catalogSvc, exchangeSvc := tradingServices(d)
 	resolver := helpers.NewStaticKeyResolver(d.CallerKeys)
 	replayAdapter := replay.NewCoreAdapter(replay.NewMemoryStore(nil))
-	// Production mounts the recipient check on both services, so a request
-	// naming another Exchange is refused here as it is there.
-	audience := audiencetest.MustInterceptor(t, d.ExchangeDomain)
+	// Production mounts the recipient check on both services, against the seat
+	// the request selected, so a request naming another seat is refused here as
+	// it is there.
+	audience := foraaudience.NewPerRequestInterceptor(transport.SelectedTenantDomain)
 	exchangeOpts, err := transport.ExchangeMountOptions(resolver, replayAdapter, d.MaxSignatures, audience)
 	if err != nil {
 		t.Fatalf("exchange mount options: %v", err)
@@ -144,14 +143,12 @@ func MountTrading(t testing.TB, mux *http.ServeMux, d TradingDeps) *Trading {
 // composition root does: every port over the production repository for it.
 func tradingServices(d TradingDeps) (*service.CatalogService, *service.ExchangeService) {
 	catalogSvc := service.NewCatalogService(service.CatalogDeps{
-		Catalog:        repo.NewCatalogRepo(d.Queries),
-		Tenants:        repo.NewTenantReadRepo(d.Queries),
-		Sites:          repo.NewPublisherDomainReadRepo(d.Queries),
-		Listings:       repo.NewPublisherListingReadRepo(d.Queries),
-		Registry:       d.Registry,
-		Manifests:      d.Manifests,
-		TxRunner:       cmp.Or[sharedb.TxRunner](d.CatalogTxRunner, sharedb.PoolRunner{Pool: d.Pool}),
-		ExchangeDomain: d.ExchangeDomain,
+		Catalog:   repo.NewCatalogRepo(d.Queries),
+		Sites:     repo.NewPublisherDomainReadRepo(d.Queries),
+		Listings:  repo.NewPublisherListingReadRepo(d.Queries),
+		Registry:  d.Registry,
+		Manifests: d.Manifests,
+		TxRunner:  cmp.Or[sharedb.TxRunner](d.CatalogTxRunner, sharedb.PoolRunner{Pool: d.Pool}),
 	})
 	// Set before any bootstrap or push, or the CoMP cache stays empty.
 	// The profiles cmd/server's exchangeSupportedProfiles advertises: the
@@ -182,7 +179,7 @@ func tradingServices(d TradingDeps) (*service.CatalogService, *service.ExchangeS
 		FeeOverrides:  repo.NewFeeOverrideRepo(d.Queries),
 		Subscriptions: repo.NewSubscriptionTrustRepo(d.Queries),
 		Billing:       d.Billing,
-		OfferSigner:   d.Signer,
+		Keys:          d.Keys,
 		KeyStore:      d.KeyStore,
 		SoR:           accounts,
 		Audit:         audit,
@@ -192,9 +189,7 @@ func tradingServices(d TradingDeps) (*service.CatalogService, *service.ExchangeS
 		// ExchangeConfig has no currency default, and without one every
 		// welcome-credit grant fails the billing gate.
 		Config: service.ExchangeConfig{
-			Exchange:            d.ExchangeDomain,
 			SupportedProfiles:   forawellknown.ExchangeProfiles(),
-			DefaultTenantDomain: d.DefaultTenantDomain,
 			LedgerCurrencies:    d.LedgerCurrencies,
 			DefaultAgentCredits: d.DefaultAgentCredits,
 			TermsDigest:         d.TermsDigest,
@@ -206,31 +201,43 @@ func tradingServices(d TradingDeps) (*service.CatalogService, *service.ExchangeS
 	return catalogSvc, exchangeSvc
 }
 
-// mountWellKnown serves the Exchange's own documents, publishing d.Signer's
-// key as the offer key. The document's clock is fixed so its validity window
-// never depends on when a suite runs.
+// mountWellKnown serves the Exchange's own documents: the manifest, and the
+// selected seat's key directory over d.Keys.
 func mountWellKnown(t testing.TB, mux *http.ServeMux, d TradingDeps) {
 	t.Helper()
-	directorySigner, err := d.Signer.DirectorySigner()
-	if err != nil {
-		t.Fatalf("wellknown: %v", err)
-	}
-	wk, err := wellknown.New(wellknown.Config{
+	manifest := wellknown.Config{
 		Domain:            d.ExchangeDomain,
 		Endpoint:          "/fora.v1.ExchangeService",
 		CatalogEndpoint:   "/fora.v1.CatalogService",
 		BaseCurrency:      billing.BaseCurrency(d.LedgerCurrencies),
 		SupportedProfiles: []string{"fora-news-v1"},
-		OfferKey:          d.Signer.PublicKey(),
-		OfferSigner:       directorySigner,
-		Clock:             clock.NewDeterministic(time.Unix(1700000000, 0).UTC()),
-		KeyLifetime:       10 * 365 * 24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatalf("wellknown: %v", err)
 	}
-	wk.RegisterRoutes(mux)
+	// The manifest is the selected seat's, named by its own domain, as
+	// production serves it.
+	wellknown.NewTenantManifests(func(tenant repo.Tenant) wellknown.Config {
+		tenantCfg := manifest
+		tenantCfg.Domain = tenant.Domain
+		return tenantCfg
+	}).RegisterRoutes(mux)
+	wellknown.NewDirectory(d.Keys, wellknown.OfferKeyLifetime, nil).RegisterRoutes(mux)
 }
+
+// SharedKeys is a key resolver that gives every seat the one key priv, for a
+// suite that does not test which seat signs. A suite that does serves a
+// tenantkeys.Store read by its seat map.
+func SharedKeys(t testing.TB, priv ed25519.PrivateKey) tenantkeys.Resolver {
+	t.Helper()
+	const ref = "shared"
+	set, err := tenantkeys.NewSet(ref, clock.System{}.Now(), tenantkeys.Key{Ref: ref, Private: priv})
+	if err != nil {
+		t.Fatalf("shared keys: %v", err)
+	}
+	return sharedKeys{set: set}
+}
+
+type sharedKeys struct{ set *tenantkeys.Set }
+
+func (k sharedKeys) For(string) (*tenantkeys.Set, error) { return k.set, nil }
 
 // journalQueries is what d's denial journal writes through.
 func journalQueries(d TradingDeps) sqlc.Querier {

@@ -173,7 +173,12 @@ func TestPurchase_GatedItemWithoutAcceptanceIsForwarded(t *testing.T) {
 	ex, rec := startRecordingExchange(t)
 	env := newPurchaseTestEnvAt(t, ex, false)
 
-	req := env.purchaseRequest(t, "tx-gated-no-acceptance", line{"offer-gated", env.exchangeDom}, line{"offer-plain", env.exchangeDom})
+	req := env.purchaseRequest(
+		t,
+		"tx-gated-no-acceptance",
+		line{"offer-gated", env.exchangeDom},
+		line{"offer-plain", env.exchangeDom},
+	)
 	req.Items[0].Offer.Terms[0].Scopes = []string{"subscription:publisher.example:premium"}
 	req.Items[0].AgentAcceptance = nil
 	env.buy(t, req)
@@ -186,7 +191,8 @@ func TestPurchase_GatedItemWithoutAcceptanceIsForwarded(t *testing.T) {
 	if err := forwardedCodec(t, sent[0]).Unmarshal(sent[0].body, &sub); err != nil {
 		t.Fatalf("decode the forwarded sub-request: %v", err)
 	}
-	if len(sub.GetItems()) != 2 || sub.GetItems()[0].GetAgentAcceptance() != nil || sub.GetItems()[1].GetAgentAcceptance() == nil {
+	if len(sub.GetItems()) != 2 || sub.GetItems()[0].GetAgentAcceptance() != nil ||
+		sub.GetItems()[1].GetAgentAcceptance() == nil {
 		t.Fatalf("forwarded items = %v, want the gated item without acceptance and the plain item with it", sub.GetItems())
 	}
 

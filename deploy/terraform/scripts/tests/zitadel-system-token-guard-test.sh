@@ -8,7 +8,7 @@
 # audience with a quote, backslash or space, and the wrong number of arguments.
 # local-system-key.sh, which laptop and e2e stacks use, keeps its key across
 # runs and mints a fresh, verifiable token each time; system-key.sh, which
-# makes the key for it and for gen-keys.sh, replaces an empty key file and
+# makes the key for it and for gen-keys.sh, refuses an empty key file and
 # leaves no temporary file. (A real Zitadel accepting these tokens is
 # zitadel-instances-test.py's job.)
 #
@@ -106,23 +106,34 @@ openssl dgst -sha256 -verify "${work}/systemapi/public.pem" -signature "${work}/
     || fail "the private key and token must be 0600: $(mode "${work}/systemapi/private.pem") $(mode "${work}/systemapi/token")"
 if (KEY_DIR="${work}/systemapi" "${LOCAL}" >/dev/null 2>&1); then fail "a run without AUDIENCE succeeded"; fi
 
-# system-key.sh, which both key keepers use: a key file that an interrupted
-# run left empty is replaced, the temporary files are gone afterwards, and the
-# public half is written again to match the key.
+# system-key.sh, which both key keepers use. The key is renamed into place only
+# once it is whole, so no run of it leaves an empty key file; one that is there
+# anyway is refused with what to do, and left as it is. Without a key, one is
+# made, the temporary files are gone afterwards, and a stale public half is
+# written again to match the key.
 KEYGEN="${REPO_ROOT}/deploy/zitadel/bootstrap/system-key.sh"
 mkdir -p "${work}/keys"
 : > "${work}/keys/private.pem"
+chmod 0600 "${work}/keys/private.pem"
+status=0; sh "${KEYGEN}" "${work}/keys/private.pem" "${work}/keys/public.pem" >/dev/null 2>"${work}/empty.err" || status=$?
+[ "${status}" = 1 ] || fail "system-key.sh with an empty key file exited ${status}, want 1"
+grep -q "is empty or not a regular file, so it is no key to keep: remove it" "${work}/empty.err" \
+    || fail "the empty key file's refusal does not say what to do: $(cat "${work}/empty.err")"
+[ ! -s "${work}/keys/private.pem" ] || fail "the empty key file was replaced"
+rm "${work}/keys/private.pem"
 printf 'stale public half\n' > "${work}/keys/public.pem"
 sh "${KEYGEN}" "${work}/keys/private.pem" "${work}/keys/public.pem" >/dev/null
-openssl pkey -in "${work}/keys/private.pem" -noout 2>/dev/null || fail "an empty key file was kept"
 [ "$(openssl pkey -in "${work}/keys/private.pem" -text -noout | head -n 1)" = "Private-Key: (3072 bit, 2 primes)" ] \
     || fail "system-key.sh did not make an RSA-3072 key: $(openssl pkey -in "${work}/keys/private.pem" -text -noout | head -n 1)"
 [ "$(openssl pkey -in "${work}/keys/private.pem" -pubout)" = "$(cat "${work}/keys/public.pem")" ] \
     || fail "the public half was not derived again"
 [ "$(mode "${work}/keys/private.pem")" = 600 ] && [ "$(mode "${work}/keys/public.pem")" = 644 ] \
     || fail "key modes: $(mode "${work}/keys/private.pem") $(mode "${work}/keys/public.pem")"
-[ -z "$(find "${work}/keys" -name '*.tmp')" ] || fail "temporary key files were left behind: $(ls "${work}/keys")"
+# The key's temporary file (private.pem.XXXXXX, write_private_key) and the
+# public half's (public.pem.tmp) are both renamed into place.
+[ "$(ls -A "${work}/keys" | paste -sd' ' -)" = "private.pem public.pem" ] \
+    || fail "temporary key files were left behind: $(ls -A "${work}/keys")"
 status=0; sh "${KEYGEN}" "${work}/keys/private.pem" >/dev/null 2>&1 || status=$?
 [ "${status}" = 2 ] || fail "system-key.sh with one argument exited ${status}, want 2"
 
-echo "zitadel system-token guard test passed (RS256 signed by the key; exact claims; iat a minute back, five-minute life; bad input exits 2; local key kept, fresh token; system-key.sh replaces an empty key)"
+echo "zitadel system-token guard test passed (RS256 signed by the key; exact claims; iat a minute back, five-minute life; bad input exits 2; local key kept, fresh token; system-key.sh refuses an empty key and derives the public half again)"

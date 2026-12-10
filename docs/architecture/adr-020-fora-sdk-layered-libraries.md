@@ -14,6 +14,12 @@ version, so all four pins now name a release and the 2026-09-10 addendum's "thre
 of the four" no longer describes the tree. See the
 [Addendum (2026-09-11)](#addendum-2026-09-11--the-edge-installs-the-published-package-so-no-pin-names-a-commit).
 
+**Further amended (2026-11-23)** — a release pin may name a tagged prerelease, a
+beta or a release candidate, which PyPI spells differently from Go and npm. The
+2026-09-11 addendum's "one string compared four ways" no longer describes the
+guard: it compares three strings, and the Python pin after mapping it. See the
+[Addendum (2026-11-23)](#addendum-2026-11-23--a-tagged-prerelease-is-a-release-spelled-two-ways).
+
 ---
 
 ## Overview
@@ -350,7 +356,10 @@ What this bought, beyond one spelling:
   package of that name and version serves different bytes.
 - **The guard got smaller.** Resolving the Go release tag to the commit it points
   at existed only so a version could be compared with a revision. With four
-  versions it is one string compared four ways. The "go.mod's pin is a released
+  versions it was one string compared four ways. Since tagged prereleases (the
+  2026-11-23 addendum), go.mod and the two TypeScript manifests are one string
+  compared three ways, and the Python pin is compared with them after mapping it
+  from PEP 440's spelling into theirs. The "go.mod's pin is a released
   tag, not a pseudo-version" property was kept as a check of its own rather than
   left to fall out of a comparison, because as a mismatch it would have named the
   wrong fix.
@@ -392,3 +401,105 @@ so nothing on the machine witnesses the bytes of the commit beyond git's own
 content addressing of the commit it fetched. The images that run `npm ci` carry
 git again for the same reason. At the next protocol release the manifests go back
 to the exact npm version and the guard back to the release form.
+
+---
+
+## Addendum (2026-11-09) — the producer side of Web Bot Auth is held to the SDK, and the revocation list's path stays the deployment's
+
+**Context.** §4 gives the SDK the consumer side of Web Bot Auth: `resolvers.WBAKeyResolver`
+resolves a key by its thumbprint, picks the active one by its validity window and applies the
+directory's revocation list, and `resolvers.WBADirectoryURL` builds the directory's address. The
+platform's identity service is the producer side: it mints and rotates agent keys, publishes each
+agent's key directory, and serves each agent's revocation list. Three rules were written on both
+sides with nothing holding the two together: which key is active at an instant, whether a key is
+revoked, and where the key directory and the revocation list are published.
+
+**Decision — the producer replays the consumer's own corpora.** The SDK ships oracle corpora for
+the first two rules. Byte-for-byte copies sit in `testdata/` (`active-ed25519-key-vectors.json`,
+`revocation-membership-vectors.json`), and `scripts/check-sdk-pin-consistency.sh` fails a re-pin
+whose copies differ from the pinned module's. The identity service replays the active-key corpus
+against the key it signs with, and against the directory it publishes as the SDK's selector reads
+it back. It replays the revocation corpus against the lists its builder produces, served over TLS
+and read back by the SDK resolver. The producer's window rule is one function,
+`keystore.ActiveKeys` in `src/identity/internal/keystore`. This is the producer-side form of the
+conformance guard §8 relies on.
+
+**The protocol's fixed paths and the edge discovery headers come from the SDK.** The key
+directory's path and the discovery document's path are SDK constants, `resolvers.WBADirectoryPath`
+and `helpers.WellKnownPath`. `internal/forawellknown` aliases both. The console aliases them too,
+and the two edge discovery headers it reads (`helpers.ContentRulesHeader`,
+`helpers.ExchangeHeader`). The edge names those two headers, on the 403 it gives an AI bot, with
+the TypeScript SDK's `ContentRulesHeader` and `ExchangeHeader` from `@fora-protocol/sdk/wire`. It
+keeps the two paths and the directory media type in `src/edge/src/well-known.mjs` as literals,
+because the raw-Node AWS shim imports that file and has no SDK to import; a Node test compares each
+of those three literals with the TypeScript SDK's constant. The RSL document's path in the same
+file has no SDK constant and is not compared.
+
+**The revocation list's path is not an SDK constant.** It fails the §3 inclusion test at (1). The
+pinned `fora.proto` (module `github.com/FORA-Protocol/protocol`) fixes paths only for the discovery
+document and the key directory; `WBAFile.revocation_url` carries whatever URL the directory
+publishes. No SDK builds that URL from a path. All three read it from the directory, and poll it
+only when it is anchored to the directory's host: the same host and port, or a subdomain of that
+host on that port (`helpers.HostAnchored` in Go). The Go resolver also requires the scheme the
+directory was fetched over. So `forawellknown.RevocationPath` is this deployment's choice, and the
+rule the producer and the consumer share is the anchor. The identity service and the Broker derive
+the URL they advertise from the origin their directory is served from and that path, with
+`forawellknown.RevocationURL`: the identity service on each agent's own host, the Broker from
+`BROKER_PUBLIC_ORIGIN`. So their directories can only name the route they serve. Their tests
+walk directory → `revocation_url` → list through
+`internal/forawellknown/testutil.AdvertisedRevocationList`, which requires the advertised URL to
+equal the derived one exactly, a stricter check than the anchor:
+`src/identity/internal/transport/server_e2e_test.go` for two agent hosts, and
+`src/broker/cmd/server/revocation_route_test.go` for the Broker, where the pinned SDK's resolver
+also reads the list before it resolves the Broker's key.
+
+**The producer-side builders do not move yet.** Moving directory and revocation-list construction
+into the SDK is a separate decision, and it is deferred. Today `helpers.DirectoryDocument`
+publishes one validity window for every key and no `revocation_url`, and the SDK has no
+revocation-list builder. The identity service builds its directory with go-jose on purpose (the
+package documentation of `src/identity/internal/directory` says why), while the Broker and the
+Exchange build theirs from the generated type through `internal/forawellknown/server`. A producer
+surface would be new API in three languages with its own vectors. Key custody, rotation, the
+overlap window and persistence stay in the application whatever that decision is (§3).
+
+**What this changes in the body above.** Nothing in §1–§8 changes. §7's "partly executed" now also
+covers the producer side of Web Bot Auth: it is held to the SDK by the SDK's corpora and constants,
+and it is not yet built by the SDK.
+
+---
+
+## Addendum (2026-11-23) — a tagged prerelease is a release, spelled two ways
+
+**Context.** The protocol cuts a beta, and then release candidates, before a final,
+and the platform pins one before the final ships. A beta is a release in every
+sense the release form checks: it is a tag (`refs/tags/v1.3.0-beta.1`), npm and
+PyPI publish it, and every invariant the guard holds for a final holds for it. What
+differs is the spelling. Go and npm write `v1.3.0-beta.1` and `1.3.0-beta.1`; PyPI
+writes the same release under PEP 440 as `1.3.0b1`, and a release candidate as
+`1.3.0rc1`. So the four pins no longer read as one string.
+
+**Decision — the guard maps the Python pin, and maps only beta and rc.**
+`scripts/check-sdk-pin-consistency.sh` checks a tagged prerelease in the release
+form. go.mod and both TypeScript manifests are compared as one string, three ways.
+The Python pin is mapped from PEP 440's spelling into the Go and npm one and then
+compared with go.mod, so `1.3.0b1` agrees with `v1.3.0-beta.1`, and `1.3.0` is the
+release the beta precedes, refused as a different one. The mapping is written once,
+as a table of the labels it maps, and every pattern and message in the guard
+that names a label is computed from it.
+
+Two refusals come with it:
+
+- **A Python pin PEP 440 accepts but does not write** — `1.3.0-beta.1`,
+  `1.3.0.beta1`, `1.3.0b01` — is refused, naming the normalized pin to write. uv
+  accepts such a pin and locks the normalized version, so the lock is right and the
+  pin is not, and the lock is compared with the normalized pin rather than reported
+  stale.
+- **Any label other than beta and rc** — alpha, dev, post — is refused by name,
+  even when every pin spells it consistently. Those labels have PEP 440 spellings
+  too, but no mapping between them has been checked, and a label two ecosystems
+  spell differently is where an unchecked mapping would call two releases the same.
+
+**What it does not check.** That the PyPI and npm prereleases were built from the
+tag, which is the same cross-repository assumption the release form makes for a
+final. The pre-release form, which pins a commit rather than any release, is
+unchanged.

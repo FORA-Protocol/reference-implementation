@@ -101,10 +101,20 @@ func TestRegistrationEnvVarsReadOnce(t *testing.T) {
 					return
 				}
 				if rel == v.allowed {
-					t.Errorf("%s reads %s %d times, want exactly 1 — it is read once, and the single value reaches both readers. Zero reads fails here too: a rename would otherwise leave this guard green with nothing left to guard.", rel, v.envVar, n)
+					t.Errorf(
+						"%s reads %s %d times, want exactly 1 — it is read once, and the single value reaches both readers. Zero reads fails here too: a rename would otherwise leave this guard green with nothing left to guard.",
+						rel,
+						v.envVar,
+						n,
+					)
 					return
 				}
-				t.Errorf("%s reads %s — the variable is read once, at %s. Take the loaded registrationConfig instead.", rel, v.envVar, v.allowed)
+				t.Errorf(
+					"%s reads %s — the variable is read once, at %s. Take the loaded registrationConfig instead.",
+					rel,
+					v.envVar,
+					v.allowed,
+				)
 			})
 		})
 	}

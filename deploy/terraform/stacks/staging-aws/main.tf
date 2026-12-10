@@ -92,6 +92,7 @@ module "compose_stack" {
 
   default_tenant_domain = local.default_tenant_domain
   default_agent_credit  = var.default_agent_credit
+  seat_key_folders      = var.seat_key_folders
 
   ed25519_private_pem     = file("${local.keys_dir}/ed25519-private.pem")
   rsa_private_pem         = local.rsa_private_pem
@@ -135,12 +136,8 @@ module "vm" {
   name_prefix   = var.name_prefix
   instance_type = var.instance_type
   ssh_operators = var.ssh_operators
-  # The commented user data this stack ships does not fit EC2's 16 KB limit
-  # once the Elasticsearch catalog search is on with a filter schema
-  # (compose-stack's size test measures it), so with the search on the stack
-  # ships the comment-free copy. Turning the search on changes the user data
-  # and replaces the VM either way; while it is off, the bytes are unchanged.
-  user_data = var.elasticsearch_search == null ? module.compose_stack.user_data : module.compose_stack.user_data_without_comments
+  # The comment-free copy, like the demo stack.
+  user_data = module.compose_stack.user_data_without_comments
 }
 
 module "dns" {

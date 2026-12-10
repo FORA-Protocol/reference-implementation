@@ -56,6 +56,10 @@
 #   FEED             push exactly this one feed file instead of the three
 #                    demo feeds merged (deploy/fixtures/demo/{philosophy,
 #                    music,sfx}.jsonl).
+#   INGEST_BATCH     most entries per submission (fora-ingest --batch);
+#                    default the protocol's bound. Lower it for a feed whose
+#                    submissions the check below measures over the
+#                    Exchange's request size limit.
 #   AGENT_ID / CONTRIBUTOR_ID — identity ids come from lib/staging-env.sh, which
 #   reads the smoke ids from the generated key files' kids (shared with
 #   gen-keys.sh and smoke.sh so the ids can never drift apart). This script
@@ -80,6 +84,7 @@ TENANT_ID="${TENANT_ID:-tenant-staging}"
 DEFAULT_LISTING_TERMS='{"pricing_model":"free","rate":"","permitted_functions":["search","ai-input","ai-index","ai-train","crawl"],"attribution_required":false}'
 LISTING_TERMS="${LISTING_TERMS:-${DEFAULT_LISTING_TERMS}}"
 FEED="${FEED:-}"
+INGEST_BATCH="${INGEST_BATCH:-0}"
 DEMO_FEEDS=(
     "${REPO_ROOT}/deploy/fixtures/demo/philosophy.jsonl"
     "${REPO_ROOT}/deploy/fixtures/demo/music.jsonl"
@@ -148,16 +153,12 @@ fi
 PUBLISHER_NAME="${PUBLISHER_NAME:-${PUBLISHER_ID}}"
 
 # Public keys as hex for bytea literals (fora.agents.public_key stores raw bytes).
+# The public half is read through kept_key_field (lib/staging-env.sh), so a key
+# file the keep check refuses stops the seed before any row is written.
 pub_hex() {
-    python3 - "$1" <<'PY'
-import base64
-import json
-import sys
-
-with open(sys.argv[1]) as f:
-    pub = json.load(f)["public_key"]
-print(base64.urlsafe_b64decode(pub + "=" * (-len(pub) % 4)).hex())
-PY
+    local pub
+    pub="$(kept_key_field "$1" public_key)" || return 1
+    "${PYTHON[@]}" -c 'import base64, sys; p = sys.argv[1]; print(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)).hex())' "${pub}"
 }
 
 CONTRIBUTOR_PUB_HEX="$(pub_hex "${KEYS_DIR}/contributor-key.json")"
@@ -290,17 +291,28 @@ cat "${FEEDS[@]}" \
     | sed -E "s#(music\.|sfx\.)?demo\.fora-protocol\.org#${PUBLISHER}#g" \
     > "${TMP_FEED}"
 
-# One submission on purpose: the Exchange stores or refuses a submission
-# whole, so merging the feeds makes the catalog all-or-nothing across all
-# three brands — one feed per push could leave the first brand seeded and
-# the second refused. The exit status is the whole verdict: the binary
-# exits non-zero on any refusal, so there is no second signal to read off
-# its report.
+# The feed is checked first, after the host rewrite, so a feed the Exchange
+# would refuse stops here with every reason and nothing pushed. The check also
+# prints the encoded size of the largest submission at INGEST_BATCH entries.
 cd "${REPO_ROOT}"
+if ! go run ./src/exchange/cmd/fora-ingest --check --batch "${INGEST_BATCH}" "${TMP_FEED}"; then
+    echo "feed check failed — nothing pushed, seed is NOT complete" >&2
+    exit 1
+fi
+
+# One submission on purpose for the three demo feeds: the Exchange stores or
+# refuses a submission whole, so merging the feeds makes the catalog
+# all-or-nothing across all three brands — one feed per push could leave the
+# first brand seeded and the second refused. A larger FEED goes in several
+# submissions, each stored or refused whole, and a re-run is safe: a push of
+# an entry already stored updates it. The exit status is the whole verdict:
+# the binary exits non-zero on any refusal, so there is no second signal to
+# read off its report.
 if ! go run ./src/exchange/cmd/fora-ingest \
     --exchange-url "${EXCHANGE_URL}" \
     --tenant "${TENANT_ID}" \
     --key "${KEYS_DIR}/contributor-key.json" \
+    --batch "${INGEST_BATCH}" \
     "${TMP_FEED}"; then
     echo "ingest failed — seed is NOT complete" >&2
     exit 1

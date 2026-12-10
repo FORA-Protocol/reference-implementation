@@ -12,6 +12,7 @@ The rows carry the columns the registration and catalog writes fill in.
 
 Run directly; requires Docker. Never connects to AWS or production.
 """
+
 import json
 from pathlib import Path
 import subprocess
@@ -23,8 +24,10 @@ import postgres_testbed as pg
 SCRIPTS = Path(__file__).resolve().parents[1]
 SCRIPT = SCRIPTS / "drop-issuer-publishers.sh"
 REPO = SCRIPTS.parents[2]
-MIGRATIONS = {"fora": REPO / "src/exchange/internal/db/migrations",
-              "console": REPO / "src/console/internal/db/migrations"}
+MIGRATIONS = {
+    "fora": REPO / "src/exchange/internal/db/migrations",
+    "console": REPO / "src/console/internal/db/migrations",
+}
 OLD = "https://login.prod.test"
 NEW = "https://login.console.prod.test"
 DROPPED = ("pub-old", "pub-old-two-seats")
@@ -114,16 +117,20 @@ KEPT = {
     ("console", "console.accounts"): f"oidc_issuer <> '{OLD}'",
 }
 
-TERRAFORM = '''import os, sys
+TERRAFORM = (
+    """import os, sys
 values = {"zitadel_url": os.environ.get("TEST_ZITADEL_URL", "%s"), "vm_public_ip": "192.0.2.1"}
 print(values[sys.argv[-1]], end="")
-''' % OLD
+"""
+    % OLD
+)
 # The installed bundle's console comes from TEST_CONSOLE: an issuer, "absent"
 # (a bundle without a console) or "fail" (the read itself fails); the VM picks
 # the issuer out of the rendered file with the script's own python3 program,
 # which the stub runs on the rendering. Database calls go through the fora-db
 # relay to the test container.
-SSH = '''import json, os, subprocess, sys
+SSH = (
+    """import json, os, subprocess, sys
 assert "BatchMode=yes" in sys.argv
 command = sys.argv[-1]
 with open(os.environ["TEST_SSH_LOG"], "a") as log:
@@ -137,17 +144,40 @@ if "config --format json | python3 -c " in command:
         services["console"] = {"environment": {"CONSOLE_OIDC_ISSUER": console}}
     rendering = json.dumps({"name": "fora", "services": services})
     sys.exit(subprocess.run(["bash", "-c", command.split(" | ", 1)[1]], input=rendering, text=True).returncode)
-''' + pg.FORA_DB_RELAY
+"""
+    + pg.FORA_DB_RELAY
+)
 
 # The audit rows a drop of the two old-issuer publishers writes: one per
 # publisher and seat it held a grant on.
 DROP_AUDIT = [
-    ["seat-a", {"publisher_id": "pub-old", "display_name": "Stoa Press",
-                "sites": ["archive.stoa.example", "stoa.example"], "retired_issuer": OLD}],
-    ["seat-a", {"publisher_id": "pub-old-two-seats", "display_name": "Harmonia Records",
-                "sites": ["harmonia.example"], "retired_issuer": OLD}],
-    ["seat-b", {"publisher_id": "pub-old-two-seats", "display_name": "Harmonia Records",
-                "sites": ["harmonia.example"], "retired_issuer": OLD}],
+    [
+        "seat-a",
+        {
+            "publisher_id": "pub-old",
+            "display_name": "Stoa Press",
+            "sites": ["archive.stoa.example", "stoa.example"],
+            "retired_issuer": OLD,
+        },
+    ],
+    [
+        "seat-a",
+        {
+            "publisher_id": "pub-old-two-seats",
+            "display_name": "Harmonia Records",
+            "sites": ["harmonia.example"],
+            "retired_issuer": OLD,
+        },
+    ],
+    [
+        "seat-b",
+        {
+            "publisher_id": "pub-old-two-seats",
+            "display_name": "Harmonia Records",
+            "sites": ["harmonia.example"],
+            "retired_issuer": OLD,
+        },
+    ],
 ]
 
 
@@ -174,47 +204,83 @@ class DropIssuerPublishers(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         work = Path(self.temp.name)
         self.ssh_log = work / "ssh.log"
-        self.env = pg.operator_env(work, self.container, TEST_SSH_LOG=str(self.ssh_log), TEST_CONSOLE=NEW)
+        self.env = pg.operator_env(
+            work, self.container, TEST_SSH_LOG=str(self.ssh_log), TEST_CONSOLE=NEW
+        )
         pg.install(work, "terraform", TERRAFORM)
         pg.install(work, "ssh", SSH)
 
     def run_script(self, *args, status=0):
-        result = subprocess.run(["bash", str(SCRIPT), *args], env=self.env, text=True,
-                                capture_output=True, timeout=60)
+        result = subprocess.run(
+            ["bash", str(SCRIPT), *args], env=self.env, text=True, capture_output=True, timeout=60
+        )
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         return result
 
     def audit(self):
         """The audit rows a drop writes: seat and detail, in a stable order."""
-        out = self.psql("fora", "SELECT coalesce(json_agg(json_build_array(tenant_id, detail) "
-                                "ORDER BY tenant_id, detail->>'publisher_id'), '[]') FROM fora.audit_log "
-                                "WHERE action = 'DropPublisher' AND actor = 'drop-issuer-publishers' "
-                                "AND source_addr = 'operator';")
+        out = self.psql(
+            "fora",
+            "SELECT coalesce(json_agg(json_build_array(tenant_id, detail) "
+            "ORDER BY tenant_id, detail->>'publisher_id'), '[]') FROM fora.audit_log "
+            "WHERE action = 'DropPublisher' AND actor = 'drop-issuer-publishers' "
+            "AND source_addr = 'operator';",
+        )
         return json.loads(out)
 
     def rows(self, kept_only=False):
         """Every row of every table above, as text; kept_only leaves out the
         rows a drop removes."""
-        return {table: self.psql(database, f"SELECT coalesce(string_agg(t::text, E'\\n' ORDER BY t::text), '') "
-                                           f"FROM {table} t WHERE {predicate if kept_only else 'TRUE'};")
-                for (database, table), predicate in KEPT.items()}
+        return {
+            table: self.psql(
+                database,
+                f"SELECT coalesce(string_agg(t::text, E'\\n' ORDER BY t::text), '') "
+                f"FROM {table} t WHERE {predicate if kept_only else 'TRUE'};",
+            )
+            for (database, table), predicate in KEPT.items()
+        }
 
     def database_calls(self):
         if not self.ssh_log.exists():
             return []
-        return [json.loads(line) for line in self.ssh_log.read_text().splitlines() if "fora-db" in line]
+        return [
+            json.loads(line) for line in self.ssh_log.read_text().splitlines() if "fora-db" in line
+        ]
 
     def test_listing_shows_the_old_issuers_publishers_and_changes_nothing(self):
         before = self.rows()
         out = self.run_script().stdout
         self.assertIn("read-only; --drop deletes them", out)
         listed = [line for line in out.splitlines() if line.lstrip().startswith("pub-")]
-        self.assertEqual([line.split("|")[0].strip() for line in listed], ["pub-old", "pub-old-two-seats"], out)
+        self.assertEqual(
+            [line.split("|")[0].strip() for line in listed], ["pub-old", "pub-old-two-seats"], out
+        )
         columns = [[cell.strip() for cell in line.split("|")] for line in listed]
-        self.assertEqual(columns, [
-            ["pub-old", "Stoa Press", "archive.stoa.example stoa.example", "2", "1", "2", "0", "1"],
-            ["pub-old-two-seats", "Harmonia Records", "harmonia.example", "2", "2", "1", "0", "0"],
-        ])
+        self.assertEqual(
+            columns,
+            [
+                [
+                    "pub-old",
+                    "Stoa Press",
+                    "archive.stoa.example stoa.example",
+                    "2",
+                    "1",
+                    "2",
+                    "0",
+                    "1",
+                ],
+                [
+                    "pub-old-two-seats",
+                    "Harmonia Records",
+                    "harmonia.example",
+                    "2",
+                    "2",
+                    "1",
+                    "0",
+                    "0",
+                ],
+            ],
+        )
         self.assertEqual(self.audit(), [])
         self.assertRegex(out, r"console_accounts\s*\n-+\s*\n\s*2\s*\n")
         self.assertEqual(self.rows(), before)
@@ -240,18 +306,24 @@ class DropIssuerPublishers(unittest.TestCase):
         self.psql("fora", ARRANGE_SOLD)
         before = self.rows()
         result = self.run_script("--drop", status=1)
-        self.assertIn("these publishers have sales, which the transaction log keeps: pub-sold", result.stderr)
+        self.assertIn(
+            "these publishers have sales, which the transaction log keeps: pub-sold", result.stderr
+        )
         self.assertIn("the Exchange refused the drop; nothing was deleted", result.stderr)
         self.assertEqual(self.rows(), before)
         self.assertEqual(self.audit(), [])
-        self.assertEqual(len(self.database_calls()), 1, "the console database was touched after a refusal")
+        self.assertEqual(
+            len(self.database_calls()), 1, "the console database was touched after a refusal"
+        )
 
     def test_a_failed_account_delete_is_finished_by_a_second_run(self):
         kept = self.rows(kept_only=True)
         self.psql("postgres", "ALTER DATABASE console ALLOW_CONNECTIONS false;")
         result = self.run_script("--drop", status=1)
-        self.assertIn("the publishers above are dropped, but deleting the console accounts failed; run --drop again",
-                      result.stderr)
+        self.assertIn(
+            "the publishers above are dropped, but deleting the console accounts failed; run --drop again",
+            result.stderr,
+        )
         self.psql("postgres", "ALTER DATABASE console ALLOW_CONNECTIONS true;")
         self.run_script("--drop")
         self.assertEqual(self.rows(), kept)
@@ -264,17 +336,22 @@ class DropIssuerPublishers(unittest.TestCase):
         self.assertEqual(self.database_calls(), [])
         # Listing stays possible, and says the publishers are live.
         out = self.run_script().stdout
-        self.assertIn("note: the installed console still trusts " + OLD + ", so the publishers below are live", out)
+        self.assertIn(
+            "note: the installed console still trusts "
+            + OLD
+            + ", so the publishers below are live",
+            out,
+        )
         self.assertEqual(self.rows(), before)
 
     def test_refused_preconditions_change_nothing(self):
         before = self.rows()
         for console, args, status, message in (
-                ("absent", ("--drop",), 2, "the installed bundle has no console"),
-                ("absent", (), 2, "the installed bundle has no console"),
-                ("fail", ("--drop",), 1, "could not read the installed bundle's console"),
-                (NEW, ("--drop", "--drop"), 2, "usage:"),
-                (NEW, ("--force",), 2, "usage:"),
+            ("absent", ("--drop",), 2, "the installed bundle has no console"),
+            ("absent", (), 2, "the installed bundle has no console"),
+            ("fail", ("--drop",), 1, "could not read the installed bundle's console"),
+            (NEW, ("--drop", "--drop"), 2, "usage:"),
+            (NEW, ("--force",), 2, "usage:"),
         ):
             with self.subTest(console=console, args=args):
                 self.env["TEST_CONSOLE"] = console

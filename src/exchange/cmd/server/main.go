@@ -35,8 +35,9 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/transport"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/wellknown"
 )
 
 func main() {
@@ -109,7 +110,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	offerSigner, keystore := keys.offerSigner, keys.keystore
+	keystore := keys.keystore
 
 	// One SSRF-guarded HTTP client backs every outbound .well-known fetch:
 	// agent registration, catalog contributor-authz, and the broker revocation
@@ -136,7 +137,16 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// fails boot here rather than failing the first Register.
 	defaultAgentCredits, err := bootTenantConfig(ctx, logger, tenantBoot{
 		pool: pool, queries: queries, keys: keystore, ledgerCurrencies: ledgerCurrencies, fixture: boot.fixture,
+		accounts: unownedAccounts(accounts.store), seat: boot.seat,
 	})
+	if err != nil {
+		return err
+	}
+	// A seat's own terms and welcome credit win over the environment's; the
+	// seat map refuses a seat whose own value fails the environment's checks.
+	credits := service.TenantSettings{AgentCredits: defaultAgentCredits, LedgerCurrencies: ledgerCurrencies}
+	tenantMap, err := startTenantMap(ctx, logger, queries, keys.tenants,
+		credits.Check, newTenantManifests(boot.registration, ledgerCurrencies, boot.seatAddress).Check)
 	if err != nil {
 		return err
 	}
@@ -145,23 +155,16 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	reportWindow := service.DefaultReportWindow
 	// Empty in a production build; the e2e build's control service otherwise.
 	controls := e2eControls(logger, controlDeps{pool: pool, queries: queries, accounts: accounts.store})
-	exchangeSvc, err := buildExchange(buildSvcDeps{
+	exchangeSvc := buildExchange(buildSvcDeps{
 		pool: pool, queries: queries, catalog: catalogSvc,
-		offerSigner:         offerSigner,
-		keystore:            keystore,
-		billing:             billingAdapter,
-		ledgerCurrencies:    ledgerCurrencies,
-		defaultAgentCredits: defaultAgentCredits,
-		reportWindow:        reportWindow,
-		agentRegistry:       agentRegistry,
-		sor:                 accounts.adapter,
-		registration:        boot.registration,
-		lifetimes:           controls.lifetimes,
+		tenantKeys: keys.tenants, keystore: keystore,
+		billing: billingAdapter, ledgerCurrencies: ledgerCurrencies,
+		defaultAgentCredits: defaultAgentCredits, reportWindow: reportWindow,
+		agentRegistry: agentRegistry, sor: accounts.adapter,
+		registration: boot.registration, lifetimes: controls.lifetimes,
+		brokerHost: boot.broker.host,
 	})
-	if err != nil {
-		return err
-	}
-	admission, err := buildAdmissionDeps(ctx, logger, fetchClient)
+	admission, err := buildAdmissionDeps(ctx, logger, fetchClient, boot.broker)
 	if err != nil {
 		return err
 	}
@@ -169,24 +172,21 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		pool: pool, queries: queries, fetchClient: fetchClient,
 		manifests: newManifestCache(fetchClient), replay: admission.replayStore,
 		billing: billingAdapter, ledgerCurrencies: ledgerCurrencies, reportWindow: reportWindow,
+		consoleOrigin: boot.consoleOrigin,
 	})
 	if err != nil {
 		return err
 	}
-	wrapped, wk, err := buildSurface(logger, newMuxDeps(muxInputs{
+	wrapped, err := buildSurface(logger, newMuxDeps(muxInputs{
 		pool: pool, exchange: exchangeSvc, catalog: catalogSvc,
-		agentRegistry: agentRegistry, offerSigner: offerSigner,
+		agentRegistry: agentRegistry, tenantKeys: keys.tenants,
 		billing: billingAdapter, ledgerCurrencies: ledgerCurrencies,
 		admission: admission, registration: boot.registration, console: console,
+		tenantMap: tenantMap, seatAddress: boot.seatAddress,
 	}))
 	if err != nil {
 		return err
 	}
-	// The served discovery documents embed validity windows read from the
-	// clock at build time, so a long-lived process must rebuild them
-	// periodically or it eventually serves only lapsed windows.
-	go wk.RunRefresher(ctx, wellknown.RebuildInterval, logger)
-
 	return serveExchangeAndAdmin(ctx, logger, pool, queries, wrapped, admission.audience, controls.adminRoutes)
 }
 
@@ -199,18 +199,13 @@ func buildCatalog(
 	agentRegistry agentreg.Registry,
 	fetchClient forawellknown.HTTPDoer,
 ) (*service.CatalogService, error) {
-	// EXCHANGE_CATALOG_URI_SCHEME defaults to https; compose overrides to http
-	// so catalog URIs route through the in-network edge worker.
-	service.SetCatalogURIScheme(runhttp.EnvOr("EXCHANGE_CATALOG_URI_SCHEME", ""))
 	svc := service.NewCatalogService(service.CatalogDeps{
-		Catalog:        repo.NewCatalogRepo(queries),
-		Tenants:        repo.NewTenantReadRepo(queries),
-		Sites:          repo.NewPublisherDomainReadRepo(queries),
-		Listings:       repo.NewPublisherListingReadRepo(queries),
-		Registry:       agentRegistry,
-		Manifests:      newManifestCache(fetchClient),
-		TxRunner:       db.PoolRunner{Pool: pool},
-		ExchangeDomain: exchangeDomain(),
+		Catalog:   repo.NewCatalogRepo(queries),
+		Sites:     repo.NewPublisherDomainReadRepo(queries),
+		Listings:  repo.NewPublisherListingReadRepo(queries),
+		Registry:  agentRegistry,
+		Manifests: newManifestCache(fetchClient),
+		TxRunner:  db.PoolRunner{Pool: pool},
 	})
 	// Pre-render CoMP for the advertised profiles at rebuild. Same
 	// single source as the manifest + ExchangeConfig; set BEFORE Bootstrap so the
@@ -225,12 +220,13 @@ func buildCatalog(
 // buildSvcDeps groups the inputs buildExchange needs so the
 // run() call site stays under the funlen cap.
 type buildSvcDeps struct {
-	pool        *pgxpool.Pool
-	queries     *sqlc.Queries
-	catalog     *service.CatalogService
-	offerSigner *signing.Ed25519Signer
-	keystore    *signing.InMemoryKeyStore
-	billing     billing.Adapter
+	pool    *pgxpool.Pool
+	queries *sqlc.Queries
+	catalog *service.CatalogService
+	// tenantKeys are every seat's Ed25519 keys; keystore holds the RSA keys.
+	tenantKeys *tenantkeys.Store
+	keystore   *signing.InMemoryKeyStore
+	billing    billing.Adapter
 	// ledgerCurrencies are the selected billing backend's ledger currencies in
 	// configuration order, threaded into ExchangeConfig.LedgerCurrencies so the
 	// welcome-credit grants and the adapter agree on what may be granted.
@@ -242,7 +238,9 @@ type buildSvcDeps struct {
 	// reportWindow is the reporting window an obligation gets when the seat's
 	// policy sets none. The console's publisher reads show agents that duty,
 	// so run passes one value to both.
-	reportWindow  time.Duration
+	reportWindow time.Duration
+	// brokerHost is the Broker's directory host (bootSettings.broker).
+	brokerHost    string
 	agentRegistry agentreg.Registry
 	sor           sor.Adapter
 	// registration is the operator's registration settings, read once by
@@ -258,10 +256,10 @@ type buildSvcDeps struct {
 // buildAgentRegistry wires Gate-1 self-signup, which reads a caller's own Web
 // Bot Auth key directory to learn its signing key. The read is the SDK's
 // directory fetcher: always over https from the identity's own authority, with
-// no redirect and a signed response, so FORA_WELLKNOWN_{SCHEME,PORT} — which
-// still shape the Gate-2 publisher-manifest fetch (newManifestCache) — do not
-// reach it. The two gates read different documents on the same host: keys come
-// from the directory, and the publisher's commercial overlay carries none.
+// no redirect and a signed response. The Gate-2 publisher-manifest fetch
+// (newManifestCache) reads over https on the port the host names too. The two
+// gates read different documents on the same host: keys come from the
+// directory, and the publisher's commercial overlay carries none.
 func buildAgentRegistry(queries *sqlc.Queries, fetchClient *http.Client) agentreg.Registry {
 	return agentreg.New(agentreg.Config{
 		Repo: repo.NewAgentRepo(queries),
@@ -274,16 +272,9 @@ func buildAgentRegistry(queries *sqlc.Queries, fetchClient *http.Client) agentre
 // OffersService (ListOffers / AcceptOffer / Report) was removed in
 // W3 of the proto-rename wave.
 //
-// It reads the Broker's directory host here, beside the Exchange's own domain and
-// the default tenant, because all three are identities this composition root
-// resolves once from the environment. The read fails the boot when
-// EXCHANGE_BROKER_WELLKNOWN_URL is unset or names no host — the same refusal the
-// transport's revocation resolver makes, arriving earlier.
-func buildExchange(d buildSvcDeps) (*service.ExchangeService, error) {
-	brokerHost, err := brokerDirectoryHost()
-	if err != nil {
-		return nil, err
-	}
+// The Broker's directory host is resolved once, by loadBootSettings; the seat
+// each request is served as comes from its Host instead.
+func buildExchange(d buildSvcDeps) *service.ExchangeService {
 	return service.NewExchangeService(service.ExchangeDeps{
 		TxRunner:      db.PoolRunner{Pool: d.pool},
 		Catalog:       d.catalog,
@@ -298,7 +289,7 @@ func buildExchange(d buildSvcDeps) (*service.ExchangeService, error) {
 		FeeOverrides:  repo.NewFeeOverrideRepo(d.queries),
 		Subscriptions: repo.NewSubscriptionTrustRepo(d.queries),
 		Billing:       d.billing,
-		OfferSigner:   d.offerSigner,
+		Keys:          d.tenantKeys,
 		KeyStore:      d.keystore,
 		SoR:           d.sor,
 		RegSchema:     d.registration.schema,
@@ -307,35 +298,14 @@ func buildExchange(d buildSvcDeps) (*service.ExchangeService, error) {
 		Clk:           clock.System{},
 		Lifetimes:     d.lifetimes,
 		Config: service.ExchangeConfig{
-			Exchange:          exchangeDomain(),
-			SupportedProfiles: exchangeSupportedProfiles(),
-			// The single default tenant a Register reads its
-			// activate_new_agents_by_default policy from (ADR-021 §5 decision 1).
-			DefaultTenantDomain: defaultTenantDomain(),
+			SupportedProfiles:   exchangeSupportedProfiles(),
 			LedgerCurrencies:    d.ledgerCurrencies,
 			DefaultAgentCredits: d.defaultAgentCredits,
 			ReportWindow:        d.reportWindow,
 			TermsDigest:         d.registration.termsDigest,
-			BrokerHost:          brokerHost,
+			BrokerHost:          d.brokerHost,
 		},
-	}), nil
-}
-
-// exchangeDomain is this Exchange's published IDENTITY: the domain it stamps
-// into the offers it issues, serves its manifest under, and answers to as the
-// recipient of an addressed request.
-//
-// One function rather than the same EnvOr call repeated at each reader. The four
-// readers — the catalog service, the offer-issuing config, the served manifest,
-// and the recipient check — must agree on one value: an Exchange that issues
-// offers naming one domain while refusing requests that name it is broken in a
-// way each site looks correct on its own.
-//
-// It is NOT the host the process listens on. An Exchange at exchange.example may
-// serve its API from api.exchange.example, and a deployment that put the
-// listening host here would refuse every request that addressed it correctly.
-func exchangeDomain() string {
-	return runhttp.EnvOr("EXCHANGE_DOMAIN", "exchange.fora.local")
+	})
 }
 
 // buildWrapped assembles the Exchange's outermost HTTP middleware: the shared
@@ -346,7 +316,7 @@ func exchangeDomain() string {
 // ExchangeService and CatalogService RPC verification is delegated to
 // connectserver handlers (registered in registerConnect), which each carry
 // their own request-id + RFC 9421 verify layers.
-func buildWrapped(logger *slog.Logger, mux http.Handler, console consoleDeps) http.Handler {
+func buildWrapped(logger *slog.Logger, tenantMap *tenantmap.Map, mux http.Handler, console consoleDeps) http.Handler {
 	inner := mux
 	if console.enabled() {
 		// Inside WrapPublicSurface, so a refused console request still carries
@@ -354,5 +324,5 @@ func buildWrapped(logger *slog.Logger, mux http.Handler, console consoleDeps) ht
 		// routing decides which registration handler would have run.
 		inner = transport.ConsoleSignatureMiddleware(console.resolver, console.replay, mux)
 	}
-	return transport.WrapPublicSurface(logger, inner, runhttp.PublicSurfaceOptionsFromEnv())
+	return transport.WrapPublicSurface(logger, tenantMap, inner, runhttp.PublicSurfaceOptionsFromEnv())
 }

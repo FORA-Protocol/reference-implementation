@@ -51,13 +51,12 @@ whole window is the obligation holding.
 
 from __future__ import annotations
 
-import os
 
 import pytest
 from fora_sdk.client import CallError
 from fora_sdk.identity import generate_key
 
-from .._compose import stopped_service
+from .._compose import require_docker_socket, stopped_service
 from ..broker_revocations import broker_list_naming, broker_thumbprints, served_thumbprints
 from ..conftest import StackURLs
 from ..exchanges import EXCHANGE_C_DOMAIN
@@ -224,8 +223,7 @@ def test_a_direct_request_does_not_need_the_brokers_directory(
     direct discovery once a second for the whole steady window. Each new key is one
     the Exchange would look up in the Broker's directory if it still did.
     """
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1":
-        pytest.skip("stopping a service needs the runner's Docker socket (FORA_E2E_IN_NETWORK=1)")
+    require_docker_socket()
     witness = fresh_agent_factory()
     assert discover_outcome(witness) is None, "control: a discovery was refused with the Broker up"
     refused: list[CallError] = []

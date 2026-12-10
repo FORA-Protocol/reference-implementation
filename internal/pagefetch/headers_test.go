@@ -10,13 +10,15 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/guardedfetch"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/publicerr"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/httptesttls"
 )
 
-// These tests reach a real origin over HTTP. The guarded client refuses a
-// loopback address, which is what an httptest origin is, so the fetcher here is
-// built over a plain client carrying this package's own redirect rule: every
-// redirect decision under test is made by the code under test, and only the
-// address check is left out.
+// These tests reach a real origin over https, the only scheme a site is read
+// over. The guarded client refuses a loopback address, which is what an
+// httptest origin is, so the fetcher here is built over a plain client that
+// trusts the httptest certificate and carries this package's own redirect rule:
+// every redirect decision under test is made by the code under test, and only
+// the address check is left out.
 
 // origin is a site on loopback that records which paths were asked for and the
 // User-Agent each request came with.
@@ -30,7 +32,7 @@ type origin struct {
 func newOrigin(t *testing.T, routes map[string]http.HandlerFunc) *origin {
 	t.Helper()
 	o := &origin{hits: map[string]int{}}
-	o.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	o.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		o.mu.Lock()
 		o.hits[r.URL.Path]++
 		o.agents = append(o.agents, r.UserAgent())
@@ -54,11 +56,13 @@ func (o *origin) hitsOn(path string) int {
 	return o.hits[path]
 }
 
-// fetcherFor builds a fetcher that reaches the loopback origin over plain http,
+// fetcherFor builds a fetcher that reaches the loopback origin over https,
 // following redirects only where this package decides to.
 func fetcherFor(t *testing.T) *Fetcher {
 	t.Helper()
-	f, err := New(&http.Client{CheckRedirect: guardedfetch.RefuseRedirect}, Limits{Scheme: "http"})
+	client := httptesttls.Client(0)
+	client.CheckRedirect = guardedfetch.RefuseRedirect
+	f, err := New(client, Limits{})
 	if err != nil {
 		t.Fatalf("new fetcher: %v", err)
 	}
@@ -241,14 +245,14 @@ func TestProbeAsReportsARefusedRedirectAsItsAnswer(t *testing.T) {
 }
 
 // A caller that asks a site something itself, as the console's package check
-// does, builds the address with SiteURL. The address is in the scheme the
-// fetcher reads sites with, so on a local stack, which speaks plain http, the
-// question reaches the site; with no scheme configured it is https.
-func TestSiteURLAddressesTheSiteInTheFetchersScheme(t *testing.T) {
+// does, builds the address with SiteURL. The address is https, the scheme the
+// fetcher reads every site with, so the question reaches the site the way every
+// other read does.
+func TestSiteURLAddressesTheSiteOverHTTPS(t *testing.T) {
 	o := newOrigin(t, map[string]http.HandlerFunc{"/articles/": servedBy("the origin")})
 	f := fetcherFor(t)
 	target := f.SiteURL(o.domain(), "/articles/")
-	if want := "http://" + o.domain() + "/articles/"; target != want {
+	if want := "https://" + o.domain() + "/articles/"; target != want {
 		t.Fatalf("SiteURL = %q, want %q", target, want)
 	}
 	probe, err := f.ProbeAs(t.Context(), target, "ExampleAgent/1.0")
@@ -257,14 +261,5 @@ func TestSiteURLAddressesTheSiteInTheFetchersScheme(t *testing.T) {
 	}
 	if probe.Status != http.StatusOK || o.hitsOn("/articles/") != 1 {
 		t.Fatalf("the probe at %q did not reach the site: status %d", target, probe.Status)
-	}
-
-	unset, err := New(&http.Client{}, Limits{})
-	if err != nil {
-		t.Fatalf("new fetcher: %v", err)
-	}
-	got := unset.SiteURL("publisher.example", "/.well-known/fora.json")
-	if want := "https://publisher.example/.well-known/fora.json"; got != want {
-		t.Fatalf("with no scheme configured, SiteURL = %q, want %q", got, want)
 	}
 }

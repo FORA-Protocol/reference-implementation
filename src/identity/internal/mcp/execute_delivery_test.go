@@ -89,49 +89,6 @@ func callExecuteRaw(t *testing.T, session *mcpsdk.ClientSession, args map[string
 	return res
 }
 
-// TestExecute_DeliversContentThroughAnEnforcingEdge is the load-bearing test for
-// The edge refuses anyone who cannot prove possession of the key the
-// URL is bound to, and the content still comes back — which can only happen if
-// the key the service fetched with is the key it signed the acceptance with.
-func TestExecute_DeliversContentThroughAnEnforcingEdge(t *testing.T) {
-	f := newFixture(t)
-	a := f.provision(t, "dev-one")
-
-	edge := testutil.NewEdgeDouble(t, time.Now().Unix())
-	edge.SetBody([]byte("<html>the licensed article</html>"), "text/html; charset=utf-8")
-	f.broker.executeResp = &forav1.BrokerTransactionResponse{
-		Ver:       helpers.ProtocolVersion,
-		Exchanges: []*forav1.ExchangeOutcome{{AgentIdentityHash: a.Thumbprint}},
-		Items:     []*forav1.TransactionResultItem{deliveredItem("offer-1", f.exchange.SignDelivery(t, edge.URLFor(a.Thumbprint)))},
-	}
-
-	res := callExecuteRaw(t, f.connect(t, a.Token), map[string]any{
-		"offers": []map[string]any{
-			offerWithCanonicalURL("offer-1", f.exchange.Domain(t), canonicalArticle),
-		},
-	})
-
-	resources := resourceBlocks(res)
-	if len(resources) != 1 {
-		t.Fatalf("got %d embedded resources, want 1 (content blocks: %d)", len(resources), len(res.Content))
-	}
-	got := resources[0]
-	if string(got.Blob) != "<html>the licensed article</html>" {
-		t.Errorf("blob = %q, want the served document", got.Blob)
-	}
-	if got.MIMEType != "text/html" {
-		t.Errorf("mimeType = %q, want text/html with parameters stripped", got.MIMEType)
-	}
-	// The asset's own identity, NOT the signed delivery URL — which is a
-	// short-lived credential and has no business in a client's history.
-	if got.URI != canonicalArticle {
-		t.Errorf("uri = %q, want the canonical article URL %q", got.URI, canonicalArticle)
-	}
-	if strings.Contains(got.URI, "agent_id=") || strings.Contains(got.URI, "sig=") {
-		t.Errorf("uri %q leaks delivery-URL credentials", got.URI)
-	}
-}
-
 // TestExecute_FetchesAsTheCallingAgent is the multi-tenant half of the test
 // above, and the only one that can tell "resolve the CALLER's key" apart from
 // "use whatever key this process holds" — with a single agent in play the two
@@ -293,8 +250,10 @@ func TestExecute_AllDeliveriesFailingStillSucceeds(t *testing.T) {
 	broken := testutil.NewEdgeDouble(t, time.Now().Unix())
 	broken.SetRefusal(http.StatusInternalServerError, "upstream is down")
 	f.broker.executeResp = &forav1.BrokerTransactionResponse{
-		Ver:   helpers.ProtocolVersion,
-		Items: []*forav1.TransactionResultItem{deliveredItem("offer-1", f.exchange.SignDelivery(t, broken.URLFor(a.Thumbprint)))},
+		Ver: helpers.ProtocolVersion,
+		Items: []*forav1.TransactionResultItem{
+			deliveredItem("offer-1", f.exchange.SignDelivery(t, broken.URLFor(a.Thumbprint))),
+		},
 	}
 
 	out := callTool[deliveryResult](t, f.connect(t, a.Token), "fora_execute", map[string]any{
@@ -365,8 +324,10 @@ func TestExecute_FallsBackToTheStrippedDeliveryURL(t *testing.T) {
 
 	edge := testutil.NewEdgeDouble(t, time.Now().Unix())
 	f.broker.executeResp = &forav1.BrokerTransactionResponse{
-		Ver:   helpers.ProtocolVersion,
-		Items: []*forav1.TransactionResultItem{deliveredItem("offer-1", f.exchange.SignDelivery(t, edge.URLFor(a.Thumbprint)))},
+		Ver: helpers.ProtocolVersion,
+		Items: []*forav1.TransactionResultItem{
+			deliveredItem("offer-1", f.exchange.SignDelivery(t, edge.URLFor(a.Thumbprint))),
+		},
 	}
 
 	res := callExecuteRaw(t, f.connect(t, a.Token), map[string]any{

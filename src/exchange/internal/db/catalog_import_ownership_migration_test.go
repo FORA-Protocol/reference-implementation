@@ -69,7 +69,7 @@ func TestCatalogImportOwnershipMigration(t *testing.T) {
 	// A fresh pool: the one that wrote the rows described the columns 000043
 	// took away, and pgx caches statement descriptions per connection.
 	q := sqlc.New(sharedb.OpenForTest(t, ctx, dsn))
-	row, err := repo.NewCatalogRepo(q).ByID(ctx, resourceID)
+	row, err := repo.NewCatalogRepo(q).ByID(ctx, seat, resourceID)
 	if err != nil {
 		t.Fatalf("read the catalog row back: %v", err)
 	}

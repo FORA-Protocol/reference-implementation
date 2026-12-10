@@ -70,6 +70,12 @@ func RefuseRedirect(req *http.Request, _ []*http.Request) error {
 	return fmt.Errorf("%w: %s", ErrRedirectRefused, RedactedURL(req.URL))
 }
 
+// KeepRedirect is the CheckRedirect that stops a client at the first redirect
+// and returns that redirect as the answer.
+func KeepRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 // CheckAddress refuses an address that carries userinfo. It runs before the
 // dial: nothing else would stop a document entry naming
 // "https://user:pass@host/x" and getting those credentials put on the wire.

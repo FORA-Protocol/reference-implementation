@@ -9,12 +9,18 @@ package main
 // and redirect refusal is proven in the SDK's own real-dial suite, NOT here --
 // there is no app-local primitive to re-test. This test pins ONLY the WIRING
 // contract the broker owns: each production builder constructs its client from
-// the SDK factory rather than a bare http.Client. The SDK factory is client-only
-// (no config error); behavior is driven by the operator via SKIP_SSRF /
-// ALLOW_INSECURE.
+// the SDK factory rather than a bare http.Client. The two legs whose client a
+// builder returns, the health probe and the relay, are also sent two requests.
+// One goes to a loopback peer over https, which the scheme guard admits, and
+// must fail with the address guard's refusal. The other goes over plain http
+// and must fail with the scheme guard's refusal before anything is dialled. A
+// client built with either guard switched off, by the SDK's environment opt-outs
+// or by any other route, fails the test. The resolver and the Verifier hide
+// their client, so for them the test checks only that the builder runs.
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
@@ -32,6 +38,8 @@ func assertGuardedClient(t *testing.T, name string, c *http.Client) {
 	if c == nil {
 		t.Fatalf("%s returned a nil client", name)
 	}
+	assertAddressGuardArmed(t, name, c)
+	assertSchemeGuardArmed(t, c)
 	if c.Transport == nil {
 		t.Errorf("%s has no Transport, so it dials through http.DefaultTransport with no address guard", name)
 	}
@@ -43,17 +51,35 @@ func assertGuardedClient(t *testing.T, name string, c *http.Client) {
 	}
 }
 
-// TestBrokerWiring_BuildersUseSDKGuardedClient pins that the production wiring
-// builders construct their fetch client from the SDK guarded factory (they build
-// a guarded resolver/Verifier in the default posture, both flags unset).
-func TestBrokerWiring_BuildersUseSDKGuardedClient(t *testing.T) {
-	// Default posture: neither flag set, so the SDK factory returns a fully
-	// guarded client and every builder wires it in.
-	t.Setenv("SKIP_SSRF", "")
-	t.Setenv("ALLOW_INSECURE", "")
+// assertAddressGuardArmed sends c one request to a loopback peer over https and
+// fails unless the address guard refuses the dial. https passes the scheme guard,
+// so the address guard is the only thing that can refuse it.
+func assertAddressGuardArmed(t *testing.T, name string, c *http.Client) {
+	t.Helper()
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Errorf("%s reached a loopback peer", name)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(peer.Close)
+	testutil.AssertGetRefusedByAddressGuard(t, c, peer.URL, peer)
+}
 
+// assertSchemeGuardArmed sends c one request over plain http and fails unless
+// the scheme guard refuses it before anything is dialled. The host is reserved
+// and never resolves, so a client without the scheme guard fails on the dial
+// instead, with an error that is not the scheme guard's.
+func assertSchemeGuardArmed(t *testing.T, c *http.Client) {
+	t.Helper()
+	testutil.AssertGetRefusedBySchemeGuard(t, c, "http://example.invalid/")
+}
+
+// TestBrokerWiring_BuildersUseSDKGuardedClient pins that the production wiring
+// builders construct their fetch client from the SDK guarded factory. The
+// resolver and the Verifier are only built; the probe client is also sent a
+// request the address guard must refuse.
+func TestBrokerWiring_BuildersUseSDKGuardedClient(t *testing.T) {
 	if resolver := newDiscoveryEndpointResolver(); resolver == nil {
-		t.Fatal("newDiscoveryEndpointResolver returned a nil resolver in the default posture")
+		t.Fatal("newDiscoveryEndpointResolver returned a nil resolver")
 	}
 	// Constructs the offer Verifier over the SDK guarded client; a panic-free
 	// build is the wiring contract this pins.
@@ -76,8 +102,6 @@ func TestBrokerWiring_BuildersUseSDKGuardedClient(t *testing.T) {
 // still returns the client the pool will dial through, which is the wiring under
 // test here. The signed branch wraps that same transport.
 func TestBrokerWiring_RelayClientIsGuarded(t *testing.T) {
-	t.Setenv("SKIP_SSRF", "")
-	t.Setenv("ALLOW_INSECURE", "")
 	t.Setenv("BROKER_RELAY_KEY_FILE", t.TempDir()+"/absent-broker-key.json")
 
 	client, key, err := newRelayHTTPClient(testutil.DiscardLogger(), "broker.example")

@@ -9,7 +9,6 @@ import (
 	"crypto/rsa"
 	"errors"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,7 +27,6 @@ import (
 
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
-	sharedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	wkserver "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/server"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
@@ -340,33 +338,12 @@ func newPushHarness(t *testing.T) *pushHarness {
 	return newPushHarnessWith(t, pushHarnessOptions{})
 }
 
-// pushHarnessOptions is the deployment shape newPushHarnessWith wires:
-//   - trustProxyHeaders: the proxied topology (see proxy_trust_integration_test.go).
-//   - billing: the adapter; nil is the FreeAdapter, which moves no money.
-//   - publisherDomain: the seeded default publisher; empty is a fresh random
-//     .example host, so sibling tests never collide on tenants.domain.
-//   - defaultAgentCredits: the welcome credit granted at Register; nil grants none.
-//   - catalogTxRunnerWrap: decorates the pool runner a catalog push commits in;
-//     nil leaves the plain runner.
-//   - wrapMux: decorates the mounted routes (exchangeServerDeps.wrapMux).
-type pushHarnessOptions struct {
-	trustProxyHeaders   bool
-	billing             billing.Adapter
-	publisherDomain     string
-	defaultAgentCredits map[string]*big.Rat
-	catalogTxRunnerWrap func(sharedb.TxRunner) sharedb.TxRunner
-	wrapMux             func(http.Handler) http.Handler
-}
-
 // newPushHarnessWith is newPushHarness with explicit options, following the
 // package's newXHarnessWith(t, opts) constructor convention.
 func newPushHarnessWith(t *testing.T, opts pushHarnessOptions) *pushHarness {
 	t.Helper()
 	trustProxyHeaders := opts.trustProxyHeaders
-	bill := opts.billing
-	if bill == nil {
-		bill = billing.FreeAdapter{}
-	}
+	bill := opts.billingOrFree()
 	fx := setupExchangeTestDB(t, "unused-agent")
 	ctx, pool, queries, keystore := fx.ctx, fx.pool, fx.queries, fx.keystore
 	// Capture the server's log output instead of discarding it, so tests can
@@ -381,7 +358,7 @@ func newPushHarnessWith(t *testing.T, opts pushHarnessOptions) *pushHarness {
 	// The seat and its offer-signing key come from the fixture; this registers
 	// the site the harness's own publisher origin serves and lists it active on
 	// that seat, so a push for the domain is accepted.
-	tenantID, pubOfferPub, pubOfferPriv := fx.tenantID, fx.seatPub, fx.seatPriv
+	tenantID, pubOfferPriv := fx.tenantID, fx.seatPriv
 	repotest.SeedSite(t, ctx, pool, repotest.Site{
 		SeatTenantID: tenantID,
 		Domain:       publisherDomain,
@@ -412,11 +389,6 @@ func newPushHarnessWith(t *testing.T, opts pushHarnessOptions) *pushHarness {
 		HTTP: rewriteClient,
 	})
 
-	offerSigner, err := signing.NewEd25519Signer(pubOfferPub, pubOfferPriv)
-	if err != nil {
-		t.Fatalf("offer signer: %v", err)
-	}
-
 	// Discover-side signer: the global httpsig gate applies to every
 	// /fora.v1.ExchangeService/* call. Each pushHarness owns one pre-registered
 	// keypair its `exchange` client signs outbound Discover/Execute/Report with.
@@ -429,13 +401,9 @@ func newPushHarnessWith(t *testing.T, opts pushHarnessOptions) *pushHarness {
 		t.Fatalf("discover ed25519: %v", err)
 	}
 
-	var catalogTxRunner sharedb.TxRunner
-	if opts.catalogTxRunnerWrap != nil {
-		catalogTxRunner = opts.catalogTxRunnerWrap(sharedb.PoolRunner{Pool: pool})
-	}
 	srv := startExchangeServer(t, exchangeServerDeps{
 		pool: pool, queries: queries, registry: registry, manifests: manifests,
-		bill: bill, signer: offerSigner, keystore: keystore, logger: logger,
+		bill: bill, offerKey: pubOfferPriv, keystore: keystore, logger: logger,
 		// Per-contributor signers registered for individual Catalog tests
 		// install themselves dynamically (each test generates its own
 		// caller keypair and pushes via publishAgent → fora.json self-signup).
@@ -447,10 +415,9 @@ func newPushHarnessWith(t *testing.T, opts pushHarnessOptions) *pushHarness {
 		// activation policy from, so agents can billing-register before a paid
 		// transaction. billingRefGen stays nil → uuid: these flows use
 		// the FreeAdapter and never assert on the ref value.
-		defaultTenantDomain: harnessExchangeDomain,
 		defaultAgentCredits: opts.defaultAgentCredits,
 		trustProxyHeaders:   trustProxyHeaders,
-		catalogTxRunner:     catalogTxRunner,
+		catalogTxRunner:     opts.catalogTxRunner(pool),
 		wrapMux:             opts.wrapMux,
 	})
 	if err := srv.catalogSvc.Bootstrap(ctx); err != nil {
@@ -555,7 +522,16 @@ func TestPushResources_UnsignedRequestRejected(t *testing.T) {
 	h.publisher.setContributors("caller.example")
 	origin := h.publishAgent(t, "caller.example", nil)
 
-	_, err := h.unsignedCat.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "caller.example", []*forav1.ResourceEntry{{Domain: h.publisherDom, Path: "/articles/one"}})))
+	_, err := h.unsignedCat.PushResources(
+		h.ctx,
+		connect.NewRequest(
+			newPushRequest(
+				h.tenantID,
+				"caller.example",
+				[]*forav1.ResourceEntry{{Domain: h.publisherDom, Path: "/articles/one"}},
+			),
+		),
+	)
 	assertConnectCode(t, err, connect.CodeUnauthenticated)
 	var cerr *connect.Error
 	if !errors.As(err, &cerr) {
@@ -629,7 +605,12 @@ func TestPushResources_UnknownCallerAutoRegisteredAndAdmitted(t *testing.T) {
 	h.publishAgent(t, callerID, priv)
 
 	client := h.signedCat(callerID, priv)
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{Domain: h.publisherDom, Path: "/articles/one"}})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(
+			newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{Domain: h.publisherDom, Path: "/articles/one"}}),
+		),
+	)
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}
@@ -653,10 +634,13 @@ func TestPushResources_ContributorAdmittedSnapshotRebuilt(t *testing.T) {
 	h.publishAgent(t, callerID, priv)
 
 	client := h.signedCat(callerID, priv)
-	if _, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-		Domain: h.publisherDom, Path: "/articles/one",
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}}))); err != nil {
+	if _, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+			Domain: h.publisherDom, Path: "/articles/one",
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 
@@ -686,10 +670,13 @@ func TestPushResources_CallerNotInContributorsRejectedPerEntry(t *testing.T) {
 	h.publishAgent(t, callerID, priv)
 
 	client := h.signedCat(callerID, priv)
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{
-		{Domain: h.publisherDom, Path: "/articles/ok"},
-		{Domain: deniedDomain, Path: "/articles/denied"},
-	})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{
+			{Domain: h.publisherDom, Path: "/articles/ok"},
+			{Domain: deniedDomain, Path: "/articles/denied"},
+		})),
+	)
 	// All-or-nothing: one entry on a domain the caller is not a
 	// contributor for rejects the WHOLE push (InvalidArgument); the error message
 	// enumerates the offending URI + reason. No partial acceptance — neither the

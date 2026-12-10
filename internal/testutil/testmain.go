@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"testing"
 
@@ -24,7 +23,15 @@ import (
 // that brings the extra backend up around m.Run; see src/broker/internal/transport.
 // A suite needing Postgres AND Vault — every identity-service package — uses
 // RunPostgresVaultMain instead.
+//
+// A helper child process that RunHelper started runs only its one helper test,
+// which starts the service's main() and never touches the shared database. Its
+// environment is empty on purpose, so it could not reach a container runtime;
+// it starts no container.
 func RunIntegrationMain(m *testing.M, migrations fs.FS, dir, table string, assign func(*db.SharedPostgres)) int {
+	if os.Getenv(helperProcessEnv) != "" {
+		return m.Run()
+	}
 	ctx := context.Background()
 	pg, cleanup, err := db.StartSharedPostgresMigrated(ctx, DiscardLogger(), migrations, dir, table)
 	if err != nil {
@@ -88,12 +95,6 @@ type PostgresVaultMain struct {
 	// wholesale between tests.
 	VaultMount string
 
-	// Extra brings up any further backend this package needs and returns its
-	// cleanup, which runs before the shared containers are torn down. Optional —
-	// the identity transport suite uses it for the real-Zitadel tier, which is
-	// compiled out of the fast tier entirely.
-	Extra func(context.Context, *slog.Logger) func()
-
 	// Assign records the started handles in the package's shared vars, so
 	// per-test acquire and reset can reach them.
 	Assign func(*db.SharedPostgres, *SharedVault)
@@ -131,10 +132,6 @@ func RunPostgresVaultMain(m *testing.M, cfg PostgresVaultMain) int {
 		return 1
 	}
 	defer vaultCleanup()
-
-	if cfg.Extra != nil {
-		defer cfg.Extra(ctx, logger)()
-	}
 
 	cfg.Assign(pg, vault)
 	return m.Run()

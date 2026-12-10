@@ -13,6 +13,7 @@ import (
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/bedrock"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/catalogsearch"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/tagsearch"
 )
 
@@ -72,13 +73,13 @@ func (f *fakeExtractor) calls() []string {
 // queryFeed, in front of a sink.
 func queryFixture(t *testing.T, x *fakeExtractor) *fixture {
 	t.Helper()
-	index, err := tagsearch.Load(strings.NewReader(queryFeed), "https")
+	index, err := tagsearch.Load(strings.NewReader(queryFeed))
 	if err != nil {
 		t.Fatalf("load feed: %v", err)
 	}
 	return newSinkFixture(t, context.Background(), fixtureOpts{
 		providerDomain: "acme.example",
-		query:          tagsearch.NewSearcher(index, x),
+		query:          tagsearch.NewSearcher(index, x, catalogsearch.MaxResultLimit),
 	})
 }
 

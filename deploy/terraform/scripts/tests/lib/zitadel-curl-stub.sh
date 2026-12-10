@@ -12,17 +12,18 @@
 # defines. It sees the variables above (and out, the -o file) and answers with
 # `answer STATUS BODY` or `answer_file STATUS FILE`.
 #
-# Understands what lib.sh passes: -s, -o FILE, -w FORMAT, -X METHOD,
-# -H "Name: value", -H @FILE (headers, one per line), -d FIELD,
+# Understands what lib.sh passes: -s, --max-time SECONDS, -o FILE, -w FORMAT,
+# -X METHOD, -H "Name: value", -H @FILE (headers, one per line), -d FIELD,
 # --data-binary @- (the body on standard input), -F file=@PATH;type=TYPE and
 # the URL. It refuses anything else, and refuses a credential or a JSON body on
 # the command line, where every user of the host could read it: lib.sh sends
-# those in a header file and on standard input.
+# those in a header file and on standard input. It also refuses a request
+# without --max-time 30: every request lib.sh makes has that deadline.
 set -euo pipefail
 
 refuse() { echo "curl stub: $1" >&2; exit 2; }
 
-method=GET url="" out="" data="" host="" bearer="" user="" org="" form=""
+method=GET url="" out="" data="" host="" bearer="" user="" org="" form="" max_time=""
 header() {
     case "$1" in
         "Host: "*) host="${1#Host: }" ;;
@@ -36,6 +37,7 @@ header() {
 while [ $# -gt 0 ]; do
     case "$1" in
         -s) ;;
+        --max-time) max_time="$2"; shift ;;
         -o) out="$2"; shift ;;
         -w) shift ;;
         -X) method="$2"; shift ;;
@@ -59,6 +61,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+[ "${max_time}" = 30 ] || refuse "a request without --max-time 30 (got '${max_time}')"
 path="/${url#http*://*/}"
 
 answered=""

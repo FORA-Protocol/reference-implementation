@@ -37,14 +37,20 @@ const hostPlaceholder = "<host>"
 // the site, in its order -- a console test holds the two lists equal. The
 // console asks every site the same questions, so the data file writes them
 // once, as the package checks every package variant ends with. A curl the
-// console does not ask stays unmarked, or that test fails. The deployment
-// commands are not marked: they run against the publisher's own CDN account
-// with the publisher's own credentials, which is exactly what we do not hold.
+// console does not ask has no place among a step's commands: marked, it fails
+// that test, and unmarked, the wizard would show it as work to do, which a
+// console test refuses. The one such curl, the zone-security check, sits in
+// the step's ZoneSecurity part, whose commands are never marked. The
+// deployment commands are not marked: they run against the publisher's own
+// CDN account with the publisher's own credentials, which is exactly what we
+// do not hold.
 //
 // Run is empty for a step done by hand in a web console, which has nothing to
 // paste: its instruction is Expect alone, and no code block is drawn for it.
-// A long command is split with " \" continuations so it fits its block
-// without scrolling sideways.
+// A long shell command is split with " \" continuations so it fits its block
+// without scrolling sideways. A rule pasted into a CDN's own editor is written
+// the way that editor takes it: Cloudflare's expression on one line, and AWS
+// WAF's statement as indented JSON.
 type Command struct {
 	Label  string `json:"label"`
 	Run    string `json:"run,omitempty"`
@@ -52,6 +58,27 @@ type Command struct {
 	// Checked says the answer can be obtained by asking the site. See the type
 	// comment; RunnableByHand drops these.
 	Checked bool `json:"checked,omitempty"`
+}
+
+// ZoneSecurity is the part of a package network's edge step for a publisher
+// who keeps the network's own bot protection on in front of the package. It
+// holds the rule or rules that let signed requests and the two discovery
+// documents through that protection, with where each goes, and then one
+// request that shows them working.
+//
+// It is a fallback. While the bot protection refuses AI agents without a
+// signature, the console's package check, which asks as one, cannot see the
+// package. So the summary tells the publisher to let those agents through
+// until the domain is verified, and to add the rule after that.
+//
+// None of its commands is checked: its check carries a sig parameter, and the
+// console never sends one. ByHand and Checks never return them, because they
+// read the step's own commands only.
+type ZoneSecurity struct {
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+	// Commands are the rule or rules first, then the one check.
+	Commands []Command `json:"commands"`
 }
 
 // Step is one stage of onboarding.
@@ -65,6 +92,9 @@ type Step struct {
 	Integration string `json:"integration,omitempty"`
 	// Commands are what the publisher runs, when the step has commands.
 	Commands []Command `json:"commands,omitempty"`
+	// ZoneSecurity is set on the edge step of a network that hands over a
+	// package, and is nil on every other step.
+	ZoneSecurity *ZoneSecurity `json:"zone_security,omitempty"`
 	// Manifest is the discovery document this publisher would serve, carried
 	// on the step that asks them to serve it.
 	Manifest json.RawMessage `json:"manifest,omitempty"`
@@ -181,7 +211,9 @@ func (s Step) commandsWhere(checked bool) []Command {
 //
 // A step whose commands were all checked keeps its title, summary and note: the
 // step still happened, and the note is where an integration says its written
-// procedure is not finished.
+// procedure is not finished. The zone-security part is kept whole: none of its
+// commands is checked, and the request it ends with is one the console never
+// makes.
 func RunnableByHand(steps []Step) []Step {
 	out := make([]Step, 0, len(steps))
 	for _, step := range steps {
@@ -202,7 +234,7 @@ const (
 const (
 	// IntegrationEdgePackage means a package is shipped for the network and
 	// the step says how to deploy it. Such a variant ends with the package
-	// checks.
+	// checks and carries a zone-security part.
 	IntegrationEdgePackage = "edge_package"
 	// IntegrationContactUs means no package is shipped and the step is a
 	// conversation.
@@ -231,25 +263,49 @@ func integrationStep(provider cdn.Provider) Step {
 }
 
 // substituteHost puts the publisher's own host into the text.
+//
+// The parsed data is shared by every request, so nothing here writes into it.
+// With a host, the commands come back in new slices and the zone-security part
+// is a copy: writing into the shared part would show the first publisher's host
+// to every publisher after them. With no host, the step comes back as the data
+// holds it, sharing its commands and its part, so a caller must not write into
+// it.
 func substituteHost(step Step, host string) Step {
 	if host == "" {
 		return step
 	}
-	step.Title = strings.ReplaceAll(step.Title, hostPlaceholder, host)
-	step.Summary = strings.ReplaceAll(step.Summary, hostPlaceholder, host)
-	step.Note = strings.ReplaceAll(step.Note, hostPlaceholder, host)
-	if len(step.Commands) == 0 {
-		return step
+	step.Title = withHost(step.Title, host)
+	step.Summary = withHost(step.Summary, host)
+	step.Note = withHost(step.Note, host)
+	step.Commands = commandsWithHost(step.Commands, host)
+	if step.ZoneSecurity != nil {
+		part := *step.ZoneSecurity
+		part.Title = withHost(part.Title, host)
+		part.Summary = withHost(part.Summary, host)
+		part.Commands = commandsWithHost(part.Commands, host)
+		step.ZoneSecurity = &part
 	}
-	commands := make([]Command, len(step.Commands))
-	for i, c := range step.Commands {
-		commands[i] = Command{
-			Label:   c.Label,
-			Run:     strings.ReplaceAll(c.Run, hostPlaceholder, host),
-			Expect:  strings.ReplaceAll(c.Expect, hostPlaceholder, host),
-			Checked: c.Checked,
-		}
-	}
-	step.Commands = commands
 	return step
+}
+
+// withHost puts the publisher's own host where the text holds the placeholder.
+func withHost(text, host string) string {
+	return strings.ReplaceAll(text, hostPlaceholder, host)
+}
+
+// commandsWithHost is the commands with the publisher's host in what they run
+// and in what they say to expect, in a new slice. Each command is copied whole
+// before those two fields change, so a field added to Command later is carried
+// along rather than dropped.
+func commandsWithHost(commands []Command, host string) []Command {
+	if len(commands) == 0 {
+		return commands
+	}
+	out := make([]Command, len(commands))
+	for i, c := range commands {
+		c.Run = withHost(c.Run, host)
+		c.Expect = withHost(c.Expect, host)
+		out[i] = c
+	}
+	return out
 }

@@ -3,6 +3,8 @@
 package transport_test
 
 import (
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +136,40 @@ func TestEvidenceClient_UnknownTransactionIsAnError(t *testing.T) {
 	}
 	if view != nil {
 		t.Errorf("Fetch returned both an error and a payload: %+v", view)
+	}
+
+	// The public page shows the Exchange's status and reason without the admin
+	// URL, so both must be readable apart from the message. The message itself
+	// keeps naming the transaction and the base URL for the operator.
+	se, ok := evidenceclient.AsStatusError(err)
+	if !ok {
+		t.Fatalf("error %q carries no StatusError", err)
+	}
+	if se.Status != http.StatusNotFound || se.Body != "no evidence for that transaction" {
+		t.Errorf("StatusError = %d %q, want 404 and the handler's sentence", se.Status, se.Body)
+	}
+	want := "read evidence for 00000000-0000-4000-8000-000000000000 from " + baseURL +
+		": 404 Not Found: no evidence for that transaction"
+	if err.Error() != want {
+		t.Errorf("error text = %q, want %q", err, want)
+	}
+}
+
+// An id that is not a UUID is refused by the handler before any lookup, and the
+// client returns that refusal with the handler's own sentence.
+func TestEvidenceClient_NonUUIDTransactionIsABadRequest(t *testing.T) {
+	h := newTestHarness(t)
+	_, baseURL := startAdminServer(t, h, "127.0.0.0/8")
+
+	_, err := evidenceclient.Fetch(h.ctx, baseURL, "not-a-transaction", 30*time.Second)
+	se, ok := evidenceclient.AsStatusError(err)
+	if !ok {
+		t.Fatalf("Fetch with a non-UUID id: error %v carries no StatusError", err)
+	}
+	if se.Status != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", se.Status)
+	}
+	if !strings.Contains(se.Body, "query parameter tx must be a transaction id") {
+		t.Errorf("body = %q, want the handler's sentence", se.Body)
 	}
 }

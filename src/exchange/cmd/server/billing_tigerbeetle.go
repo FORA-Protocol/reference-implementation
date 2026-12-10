@@ -61,7 +61,8 @@ func newTigerBeetleBillingAdapter(
 		// Only an e2e build gets here: a production build refuses the setting.
 		// The value is read from the options the adapter was built with, so the
 		// line shows what the adapter salts its ids with, not what was configured.
-		logger.Warn("billing adapter: ledger ids salted with an e2e namespace",
+		// The prefix goes in front of every seat's ledger namespace.
+		logger.Warn("billing adapter: ledger ids salted with an e2e namespace in front of every seat namespace",
 			"id_namespace", opts.IDNamespace)
 	}
 	return adapter, opts.Currencies, client.Close, nil

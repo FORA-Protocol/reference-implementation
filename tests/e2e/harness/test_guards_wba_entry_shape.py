@@ -20,7 +20,6 @@ there.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
@@ -29,21 +28,12 @@ import sys
 from pathlib import Path
 
 from .conftest import REPO_ROOT
-from .guard_harness import GATE_TIMEOUT, guard_marks
+from .guard_harness import guard_marks, run_command
+from .script_lib import ED25519_KEYS, key_library
 
 _ENTRYPOINT = REPO_ROOT / "deploy" / "publisher-jwks" / "entrypoint.sh"
-_BUILDER = REPO_ROOT / "scripts" / "lib" / "ed25519_keys.py"
 
-pytestmark = guard_marks(skip_when=not (_ENTRYPOINT.is_file() and _BUILDER.is_file()))
-
-
-def _load_builder():
-    """Import scripts/lib/ed25519_keys.py by path (it is not a package)."""
-    spec = importlib.util.spec_from_file_location("ed25519_keys", _BUILDER)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+pytestmark = guard_marks(skip_when=not (_ENTRYPOINT.is_file() and ED25519_KEYS.is_file()))
 
 
 def _entrypoint_heredoc() -> str:
@@ -71,7 +61,7 @@ def _render(
     key_file.write_text(json.dumps(key_members))
     program = tmp_path / "entrypoint-render.py"
     program.write_text(_entrypoint_heredoc())
-    return subprocess.run(
+    return run_command(
         [
             sys.executable,
             str(program),
@@ -79,12 +69,8 @@ def _render(
             str(tmp_path / "fora.json"),
             "",
             "ROLE_PUBLISHER",
-            str(_BUILDER.parent),
+            str(ED25519_KEYS.parent),
         ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=GATE_TIMEOUT,
         env={**os.environ, **(env or {})},
     )
 
@@ -99,8 +85,7 @@ def test_missing_issuer_refuses_render(tmp_path: Path) -> None:
     key-gen scripts stamp and backfill it), so without this test the refusal
     branch would never run anywhere.
     """
-    builder = _load_builder()
-    seed_b64, pub_b64 = builder.generate_seed_pub_b64()
+    seed_b64, pub_b64 = key_library.generate_seed_pub_b64()
     proc = _render(
         tmp_path,
         {"kid": "publisher.example", "private_key": seed_b64, "public_key": pub_b64},
@@ -119,8 +104,7 @@ def test_missing_issuer_refuses_render(tmp_path: Path) -> None:
 
 def test_domain_override_substitutes_for_issuer(tmp_path: Path) -> None:
     """MANIFEST_DOMAIN_OVERRIDE is the documented escape from the issuer guard."""
-    builder = _load_builder()
-    seed_b64, pub_b64 = builder.generate_seed_pub_b64()
+    seed_b64, pub_b64 = key_library.generate_seed_pub_b64()
     proc = _render(
         tmp_path,
         {"kid": "publisher.example", "private_key": seed_b64, "public_key": pub_b64},
@@ -134,37 +118,15 @@ def test_domain_override_substitutes_for_issuer(tmp_path: Path) -> None:
 
 
 def test_entrypoint_wba_entry_matches_shared_builder(tmp_path: Path) -> None:
-    builder = _load_builder()
-    seed_b64, pub_b64 = builder.generate_seed_pub_b64()
-    key_file = tmp_path / "publisher-key.json"
-    key_file.write_text(
-        json.dumps(
-            {
-                "kid": "publisher.example",
-                "issuer": "publisher.example",
-                "private_key": seed_b64,
-                "public_key": pub_b64,
-            }
-        )
-    )
-    program = tmp_path / "entrypoint-render.py"
-    program.write_text(_entrypoint_heredoc())
-    manifest_path = tmp_path / "fora.json"
-
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(program),
-            str(key_file),
-            str(manifest_path),
-            "",
-            "ROLE_PUBLISHER",
-            str(_BUILDER.parent),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=GATE_TIMEOUT,
+    seed_b64, pub_b64 = key_library.generate_seed_pub_b64()
+    proc = _render(
+        tmp_path,
+        {
+            "kid": "publisher.example",
+            "issuer": "publisher.example",
+            "private_key": seed_b64,
+            "public_key": pub_b64,
+        },
     )
     assert proc.returncode == 0, (
         f"entrypoint rendering failed:\nstdout: {proc.stdout}\nstderr: {proc.stderr}"
@@ -176,7 +138,7 @@ def test_entrypoint_wba_entry_matches_shared_builder(tmp_path: Path) -> None:
 
     # Same key, same window the entrypoint chose — the comparison pins the
     # SHAPE (member set, static values, x encoding), not the window policy.
-    expected = builder.wba_directory_key(
+    expected = key_library.wba_directory_key(
         pub_b64, entry.get("not_before", ""), entry.get("not_after", "")
     )
     assert entry == expected, (

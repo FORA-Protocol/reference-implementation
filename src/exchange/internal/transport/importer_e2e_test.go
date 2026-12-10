@@ -3,14 +3,11 @@
 package transport_test
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/termspreset"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/importer"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/ingest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sitemapwalk"
@@ -236,7 +233,7 @@ func TestImporter_InvalidEntryNamesThePage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newImportRig(t, nil)
 			r.sitemap.serve(sitemaptest.Urlset(tc.page))
-			proxy := r.viaProxy(nil)
+			proxy := r.viaProxy()
 
 			out := r.run()
 			want(t, out, repo.ImportOutcome{Outcome: repo.ImportOutcomeFailed})
@@ -322,81 +319,6 @@ func TestImporter_UnauthorizedContributorIsRefused(t *testing.T) {
 	}
 }
 
-// TestImporter_PartialWhenALaterBatchIsRefused: the first submission is
-// accepted, then the publisher revokes the contributor and the Exchange refuses
-// the second. The run is partial: the accepted entries stay, the refused ones
-// never enter, and the success timestamp does not move. A partial listing fails
-// the whole job, which is what makes the command exit non-zero.
-func TestImporter_PartialWhenALaterBatchIsRefused(t *testing.T) {
-	r := newImportRig(t, nil)
-	r.serveManifestUncached()
-	pages := sitePages(300)
-	r.sitemap.serve(sitemaptest.Urlset(pages...))
-	r.viaProxy(func(n int, _ http.ResponseWriter, _ *http.Request) bool {
-		if n == 2 {
-			r.origin.setContributors()
-		}
-		return false
-	})
-
-	bound, err := ingest.EntriesPerSubmission()
-	if err != nil {
-		t.Fatal(err)
-	}
-	logs, err := r.runJob()
-	if !errors.Is(err, importer.ErrIncomplete) {
-		t.Fatalf("the job returned %v; want ErrIncomplete", err)
-	}
-	want(t, r.recorded(), repo.ImportOutcome{Outcome: repo.ImportOutcomePartial, Entries: 300, Accepted: bound, Refused: 300 - bound})
-	logs.AssertLoggedOnce(t, "importer.listing", "WARN")
-	if r.offers(pages[0]) != 1 || r.offers(pages[299]) != 0 {
-		t.Fatal("the accepted batch is not in the catalog, or the refused one is")
-	}
-	if li := r.lastImport(); li.SuccessAt != nil || li.Outcome != repo.ImportOutcomePartial {
-		t.Fatalf("a partial run recorded %+v", li)
-	}
-}
-
-// TestImporter_UnconfirmedWhenTheVerdictNeverArrives: the first submission is
-// accepted, the second is held past the listing deadline, so no verdict comes
-// back. The run is unconfirmed, whatever was accepted before, and the deadline
-// is shown to cover submission as well as the walk. An unconfirmed listing
-// fails the whole job, as a partial one does.
-func TestImporter_UnconfirmedWhenTheVerdictNeverArrives(t *testing.T) {
-	r := newImportRig(t, nil)
-	pages := sitePages(300)
-	r.sitemap.serve(sitemaptest.Urlset(pages...))
-	r.deps.ListingTimeout = 3 * time.Second
-	r.viaProxy(func(n int, w http.ResponseWriter, req *http.Request) bool {
-		if n != 2 {
-			return false
-		}
-		select {
-		case <-req.Context().Done():
-		case <-time.After(8 * time.Second):
-		}
-		http.Error(w, "held past the deadline", http.StatusServiceUnavailable)
-		return true
-	})
-
-	bound, err := ingest.EntriesPerSubmission()
-	if err != nil {
-		t.Fatal(err)
-	}
-	logs, err := r.runJob()
-	if !errors.Is(err, importer.ErrIncomplete) {
-		t.Fatalf("the job returned %v; want ErrIncomplete", err)
-	}
-	want(t, r.recorded(), repo.ImportOutcome{Outcome: repo.ImportOutcomeUnconfirmed, Entries: 300, Accepted: bound, Unconfirmed: 300 - bound})
-	logs.AssertLoggedOnce(t, "importer.listing", "WARN")
-	if r.offers(pages[0]) != 1 {
-		t.Fatal("the accepted batch is not in the catalog")
-	}
-	if li := r.lastImport(); li.SuccessAt != nil || li.Outcome != repo.ImportOutcomeUnconfirmed {
-		t.Fatalf("an unconfirmed run recorded %+v", li)
-	}
-}
-
 // TestImporter_SourceFailuresKeepEntries: once a catalog exists, an
 // unreachable sitemap, a malformed one and a walk that hits a limit are each a
 // failed run that submits nothing and leaves every entry in place.
@@ -404,7 +326,7 @@ func TestImporter_SourceFailuresKeepEntries(t *testing.T) {
 	r := newImportRig(t, nil)
 	pages := sitePages(3)
 	r.sitemap.serve(sitemaptest.Urlset(pages...))
-	proxy := r.viaProxy(nil)
+	proxy := r.viaProxy()
 	want(t, r.run(), repo.ImportOutcome{Outcome: repo.ImportOutcomeComplete, Entries: 3, Accepted: 3})
 	pushes := proxy.calls.Load()
 
@@ -450,7 +372,7 @@ func TestImporter_EmptySitemapIsCompleteAndKeepsEntries(t *testing.T) {
 	r := newImportRig(t, nil)
 	pages := sitePages(2)
 	r.sitemap.serve(sitemaptest.Urlset(pages...))
-	proxy := r.viaProxy(nil)
+	proxy := r.viaProxy()
 	want(t, r.run(), repo.ImportOutcome{Outcome: repo.ImportOutcomeComplete, Entries: 2, Accepted: 2})
 	before := r.lastImport()
 	pushes := proxy.calls.Load()

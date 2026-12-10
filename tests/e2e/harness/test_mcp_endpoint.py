@@ -40,7 +40,7 @@ from .conftest import StackURLs
 from .edge_fetch import edge_fetch_target, fetch_without_proof
 from .exchanges import EXCHANGE_A_DOMAIN
 from .mcp_client import McpSession, ToolResult, mcp_session
-from .mcp_helpers import first_discovered_offer
+from .mcp_helpers import first_discovered_offer, register_and_confirm, status_entry
 from .obligation_registry import Obligation, obligation
 from .seed import SeededFixture
 
@@ -79,12 +79,11 @@ async def _assert_no_account(mcp: McpSession, exchange: str) -> None:
     Asked of the exchange by name, so the answer is its own rather than the
     registry's local note of where it registered the agent.
     """
-    status = (await mcp.call("fora_status", {"exchange": exchange})).structured
-    entries = [e for e in status["accounts"] if e.get("exchange") == exchange]
-    assert entries and entries[0]["registered"] is False, (
+    entry = await status_entry(mcp, exchange)
+    assert entry["registered"] is False, (
         f"the flow agent holds an account at {exchange}, so a free delivery here "
         f"no longer shows that free access needs none. Some test registered the "
-        f"agent this module reserves as never-registered: {status}"
+        f"agent this module reserves as never-registered: {entry}"
     )
 
 
@@ -94,25 +93,15 @@ async def test_account_register_status_and_repeat_for_named_exchange(
     seeded: SeededFixture,  # Default tenant must exist before Register.
 ) -> None:
     """Register and authoritative status agree for the explicitly named Exchange."""
-    registration = {
-        "exchange": EXCHANGE_A_DOMAIN,
-        "fields": {
-            "legal_entity": "Example Research",
-            "address": "1 Example Street",
-            "jurisdiction_country": "DE",
-        },
+    fields = {
+        "legal_entity": "Example Research",
+        "address": "1 Example Street",
+        "jurisdiction_country": "DE",
     }
+    registration = {"exchange": EXCHANGE_A_DOMAIN, "fields": fields}
     async with mcp_session(compose_stack, mcp_bearer) as mcp:
-        registered = (await mcp.call("fora_register", registration)).structured
+        registered, status = await register_and_confirm(mcp, EXCHANGE_A_DOMAIN, fields)
         assert registered["exchange"] == EXCHANGE_A_DOMAIN, registered
-        assert registered["billing_ref"], registered
-        result = (await mcp.call("fora_status", {"exchange": EXCHANGE_A_DOMAIN})).structured
-        assert len(result["accounts"]) == 1, result
-        status = result["accounts"][0]
-        assert status["exchange"] == EXCHANGE_A_DOMAIN, status
-        assert status["source"] == "exchange", status
-        assert status["registered"] is True, status
-        assert status["billing_ref"] == registered["billing_ref"], status
         assert status["active"] == registered["active"], status
         repeated = (await mcp.call("fora_register", registration)).structured
         assert repeated["exchange"] == EXCHANGE_A_DOMAIN, repeated

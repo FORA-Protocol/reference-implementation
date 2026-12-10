@@ -26,7 +26,6 @@ verified domain is the publisher journey (obligations/test_publisher_journey.py)
 from __future__ import annotations
 
 import io
-import os
 import tomllib
 import zipfile
 from http import HTTPStatus
@@ -36,6 +35,7 @@ from wire.models import Role
 
 from .conftest import StackURLs
 from .console_client import (
+    CLOUDFLARE_PACKAGE,
     SavedDomain,
     Wizard,
     setup_step,
@@ -51,7 +51,7 @@ from .console_dashboard import (
     console_page,
     registered_sites,
 )
-from .console_login import NEW_DOMAIN_PATH
+from .console_login import CONSOLE_IN_NETWORK_ONLY, NEW_DOMAIN_PATH
 from .publisher_accounts import PublisherFactory, PublisherSession
 from .publisher_sites import LICENSED_PATH, Site, for_another_payee, mint_site, publish
 
@@ -66,16 +66,6 @@ PAYEE_MISMATCH = "The file names a different payee than your account. Use the fo
 CONTRIBUTOR_NOT_LISTED = (
     "The file does not authorise us to submit your catalogue. "
     "Use the fora.json from this page, unchanged."
-)
-
-# Signing in to the console goes through the login provider, and the provider
-# names itself by its in-network address, which does not resolve from the host.
-# A mark rather than a skip inside the fixture: marks are evaluated before any
-# fixture is set up, so a host run skips here instead of seeding the whole stack
-# first for a test that cannot run.
-in_network_only = pytest.mark.skipif(
-    os.environ.get("FORA_E2E_IN_NETWORK") != "1",
-    reason="the console sign-in reaches the login provider only in-network (FORA_E2E_IN_NETWORK=1)",
 )
 
 
@@ -101,7 +91,7 @@ def _saved_domain(
     return wizard, site, saved
 
 
-@in_network_only
+@CONSOLE_IN_NETWORK_ONLY
 def test_a_publisher_saves_a_domain_and_gets_a_document_naming_this_deployment(
     compose_stack: StackURLs, fresh_publisher: PublisherFactory
 ) -> None:
@@ -126,7 +116,7 @@ def test_a_publisher_saves_a_domain_and_gets_a_document_naming_this_deployment(
     files = wizard.files(site.domain)
     # The deployment ships edge packages, so the publisher is handed the
     # Cloudflare package in place of the settings file it carries.
-    assert set(files) == {"fora.json", "fora-cloudflare.zip"}, files
+    assert set(files) == {"fora.json", CLOUDFLARE_PACKAGE}, files
 
     document = files["fora.json"].manifest()
     assert document.role is Role.ROLE_PUBLISHER, document
@@ -146,7 +136,7 @@ def test_a_publisher_saves_a_domain_and_gets_a_document_naming_this_deployment(
     # that once made a discovery document at the edge: the document above is the
     # publisher's to serve from its own site. Read it the way they get it:
     # downloaded through the console, then unpacked.
-    package = wizard.download(files["fora-cloudflare.zip"].url)
+    package = wizard.download(files[CLOUDFLARE_PACKAGE].url)
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
         names = set(archive.namelist())
         assert names == {"README.md", "fora-worker.mjs", "wrangler.toml"}, names
@@ -166,7 +156,7 @@ def test_a_publisher_saves_a_domain_and_gets_a_document_naming_this_deployment(
     assert "<host>" not in readme, readme
 
 
-@in_network_only
+@CONSOLE_IN_NETWORK_ONLY
 def test_before_the_first_domain_the_console_opens_empty_after_the_business_step(
     compose_stack: StackURLs, fresh_publisher: PublisherFactory
 ) -> None:
@@ -198,7 +188,7 @@ def test_before_the_first_domain_the_console_opens_empty_after_the_business_step
     assert registered_sites(publisher.browser, base) == []
 
 
-@in_network_only
+@CONSOLE_IN_NETWORK_ONLY
 def test_a_domain_is_kept_after_each_step_and_reopens_where_it_stands(
     compose_stack: StackURLs, fresh_publisher: PublisherFactory
 ) -> None:
@@ -228,7 +218,7 @@ def test_a_domain_is_kept_after_each_step_and_reopens_where_it_stands(
     assert setup_step(publisher.browser, base, saved.setup) == "connect"
 
 
-@in_network_only
+@CONSOLE_IN_NETWORK_ONLY
 def test_the_last_step_names_the_repair_for_a_file_that_does_not_match(
     compose_stack: StackURLs, fresh_publisher: PublisherFactory
 ) -> None:

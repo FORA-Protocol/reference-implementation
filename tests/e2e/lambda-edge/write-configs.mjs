@@ -47,7 +47,7 @@ const PUBLISHER = 'lambda.demo.fora-protocol.org';
 // exchange-a. The delivery-URL verify key is resolved by fetching this
 // directory over the compose network — the production key-resolution path,
 // with no pre-provisioned FORA_VERIFY_KEYS shortcut.
-const EXCHANGE_URL = 'http://exchange:8081';
+const EXCHANGE_URL = 'https://exchange:8081';
 const EXCHANGE_WBA_URL = `${EXCHANGE_URL}/.well-known/http-message-signatures-directory`;
 
 // No ORIGIN_URL and no SAME_ZONE_ORIGIN: this is the CloudFront-native

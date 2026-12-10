@@ -12,12 +12,14 @@ import (
 	"testing"
 
 	connect "connectrpc.com/connect"
+	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 	foraconnect "github.com/FORA-Protocol/protocol/gen/go/fora/v1/forav1connect"
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 	"github.com/shopspring/decimal"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 )
 
 // money renders a test-authored float amount to the canonical wire decimal
@@ -219,15 +221,16 @@ func assertOfferCount(t *testing.T, h *pushHarness, uri string, want int) {
 // sink accumulates one line per refused entry of every push a test makes.
 func assertCatalogRejectLogged(t *testing.T, h *pushHarness, path, wantReason string) {
 	t.Helper()
-	assertCatalogRejectLoggedForURI(t, h, "https://"+h.publisherDom+path, wantReason)
+	assertCatalogRejectLoggedForURI(t, h.logs, "https://"+h.publisherDom+path, wantReason)
 }
 
 // assertCatalogRejectLoggedForURI is assertCatalogRejectLogged for an entry that
-// was pushed for some other site than the harness's default one, where the
-// caller already holds the whole URI.
-func assertCatalogRejectLoggedForURI(t *testing.T, h *pushHarness, uri, wantReason string) {
+// was pushed for some other site than the harness's default one, or through a
+// harness other than pushHarness, where the caller already holds the whole URI
+// and the server's captured log.
+func assertCatalogRejectLoggedForURI(t *testing.T, logs *safeBuffer, uri, wantReason string) {
 	t.Helper()
-	line := findLogRecord(t, h.logs.String(), "exchange.catalog_push.reject",
+	line := findLogRecord(t, logs.String(), "exchange.catalog_push.reject",
 		func(rec map[string]any) bool { return rec["uri"] == uri })
 	if got, _ := line["reason"].(string); got != wantReason {
 		t.Errorf("catalog reject line reason = %q, want %q (line: %v)", got, wantReason, line)
@@ -463,7 +466,13 @@ func assertNoPersistence(t *testing.T, h *testHarness) {
 // agent-identity binding is established from the BODY agent-acceptance
 // Not from a verbatim multisig chain. It composes the same
 // two-SDK-transport chain as newMultisigSigningTransport (relay_r4_helper_test.go).
-func newMultisigClient(base http.RoundTripper, serverURL, agentID string, agentPriv ed25519.PrivateKey, brokerID string, brokerPriv ed25519.PrivateKey) foraconnect.ExchangeServiceClient {
+func newMultisigClient(
+	base http.RoundTripper,
+	serverURL, agentID string,
+	agentPriv ed25519.PrivateKey,
+	brokerID string,
+	brokerPriv ed25519.PrivateKey,
+) foraconnect.ExchangeServiceClient {
 	rt := newMultisigSigningTransport(base, agentID, agentPriv, brokerID, brokerPriv)
 	return foraconnect.NewExchangeServiceClient(&http.Client{Transport: rt}, serverURL, connect.WithGRPC())
 }
@@ -484,6 +493,45 @@ func assertWireViolation(t *testing.T, err error, fieldPath, ruleID string) {
 	}
 	t.Fatalf("no wire violation on %s under %s; %d violation(s) attached (err=%v)",
 		fieldPath, ruleID, len(violations), err)
+}
+
+// assertNoIngestReason checks that a refusal did not come from the ingest tier:
+// the Exchange stops at the first tier that fails, so a wire-tier refusal never
+// carries the ingest tier's reason.
+func assertNoIngestReason(t *testing.T, err error) {
+	t.Helper()
+	if strings.Contains(err.Error(), service.RejectionReasonInvalidTerms) {
+		t.Fatalf("a wire-tier refusal carries the ingest-tier reason %q, so the ingest tier ran: %v",
+			service.RejectionReasonInvalidTerms, err)
+	}
+}
+
+// wireRefusal names why the wire tier refuses a push and one violation the
+// validate interceptor must attach for it — the field path as
+// testutil.ViolationFieldPath renders it and protovalidate's rule id — so the
+// test proves WHICH tier refused, not only that something did.
+type wireRefusal struct {
+	field, rule, why string
+}
+
+// assertWireRefusal checks a wire-tier refusal through the RPC: InvalidArgument,
+// the named violation in the Violations detail, no ingest-tier reason in the
+// message, and no offer for the URI.
+func assertWireRefusal(t *testing.T, h *pushHarness, uri string, err error, want wireRefusal) {
+	t.Helper()
+	t.Logf("wire tier refuses this push: %s", want.why)
+	assertConnectCode(t, err, connect.CodeInvalidArgument)
+	assertWireViolation(t, err, want.field, want.rule)
+	assertNoIngestReason(t, err)
+	assertOfferCount(t, h, uri, 0)
+}
+
+// catalogURIOf is the catalog URI the Exchange materializes for an entry —
+// https, the domain and the path, joined as the Exchange joins them —
+// and so the URI the read leg probes. For a refused entry it is the URI that
+// must resolve to no offer.
+func catalogURIOf(entry *forav1.ResourceEntry) string {
+	return "https://" + entry.GetDomain() + entry.GetPath()
 }
 
 // assertLogContains fails the test for every substring the captured audit log

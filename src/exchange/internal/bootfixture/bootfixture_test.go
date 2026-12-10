@@ -9,14 +9,16 @@ import (
 	"testing/fstest"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/cdn"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/bootfixture"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 )
 
 const freeTerms = `{"pricing_model":"free","permitted_functions":["search"],"attribution_required":false}`
 
-// validFixture declares one seat on a host and port with both key references, a
-// second seat with no RSA key reference, and a publisher with an Ed25519 site
+// validFixture declares one seat on a host and port with both key references and
+// no console hostname, a second seat with no RSA key reference and a console
+// hostname, and a publisher with an Ed25519 site
 // listed on both seats and a CloudFront RSA site listed on the seat that holds an
 // RSA key.
 const validFixture = `version: 1
@@ -30,6 +32,7 @@ seats:
   - tenant_id: seat-2
     domain: second.exchange.example
     ed25519_key_ref: exchange-primary
+    console_hostname: console.second.example
     allow_broker_relay: false
     activate_new_agents_by_default: false
 publishers:
@@ -70,7 +73,10 @@ func TestAValidFixtureIsReadIntoItsRows(t *testing.T) {
 			TenantID: "seat", Domain: "exchange.example:8081", Ed25519KeyRef: "exchange-primary",
 			RSAKeyRef: "cf-rsa-primary", AllowBrokerRelay: true, ActivateNewAgentsByDefault: true,
 		},
-		{TenantID: "seat-2", Domain: "second.exchange.example", Ed25519KeyRef: "exchange-primary"},
+		{
+			TenantID: "seat-2", Domain: "second.exchange.example", Ed25519KeyRef: "exchange-primary",
+			ConsoleHostname: "console.second.example",
+		},
 	}
 	if !reflect.DeepEqual(f.Seats, wantSeats) {
 		t.Errorf("seats = %+v\nwant %+v", f.Seats, wantSeats)
@@ -139,6 +145,16 @@ func TestAFixtureWithOneThingWrongIsRefusedNamingIt(t *testing.T) {
 		"seat domain port out of range": {func(t *testing.T) string {
 			return replace(t, "exchange.example:8081", "exchange.example:99999")
 		}, "port"},
+		"console hostname upper case": {func(t *testing.T) string {
+			return replace(t, "console_hostname: console.second.example", "console_hostname: Console.second.example")
+		}, "seats[1].console_hostname"},
+		"console hostname with a port": {func(t *testing.T) string {
+			return replace(t, "console_hostname: console.second.example", "console_hostname: console.second.example:8085")
+		}, "seats[1].console_hostname"},
+		"duplicate console hostname": {func(t *testing.T) string {
+			return replace(t, "    rsa_key_ref: cf-rsa-primary\n",
+				"    rsa_key_ref: cf-rsa-primary\n    console_hostname: console.second.example\n")
+		}, "seats[1].console_hostname"},
 		"no Ed25519 key reference": {func(t *testing.T) string {
 			return strings.Replace(validFixture, "    ed25519_key_ref: exchange-primary\n", "", 1)
 		}, "seats[0].ed25519_key_ref"},
@@ -182,7 +198,11 @@ func TestAFixtureWithOneThingWrongIsRefusedNamingIt(t *testing.T) {
 			return replace(t, "          - tenant_id: seat-2\n", "          - tenant_id: seat\n")
 		}, "listed on seat"},
 		"unknown listing key": {func(t *testing.T) string {
-			return replace(t, "            content_path_scope:", "            terms_file_note: x\n            content_path_scope:")
+			return replace(
+				t,
+				"            content_path_scope:",
+				"            terms_file_note: x\n            content_path_scope:",
+			)
 		}, "terms_file_note"},
 		"terms file escaping": {func(t *testing.T) string {
 			return strings.Replace(validFixture, "terms_file: terms.json", "terms_file: ../terms.json", 1)
@@ -252,19 +272,9 @@ func TestATermsFileLargerThanTheCapIsRefused(t *testing.T) {
 	}
 }
 
-func writeFile(t *testing.T, dir, name, content string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write %s: %v", name, err)
-	}
-	return path
-}
-
 func TestLoadReadsTheFixtureAndItsTermsFromItsDirectory(t *testing.T) {
-	dir := t.TempDir()
-	writeFile(t, dir, "terms.json", freeTerms)
-	path := writeFile(t, dir, "fixture.yml", validFixture)
+	dir := testfile.Dir(t, map[string][]byte{"terms.json": []byte(freeTerms), "fixture.yml": []byte(validFixture)})
+	path := filepath.Join(dir, "fixture.yml")
 
 	f, err := bootfixture.Load(path)
 	if err != nil {
@@ -276,24 +286,22 @@ func TestLoadReadsTheFixtureAndItsTermsFromItsDirectory(t *testing.T) {
 }
 
 func TestLoadRefusesAMissingOrOversizedFixture(t *testing.T) {
-	dir := t.TempDir()
-	if _, err := bootfixture.Load(filepath.Join(dir, "absent.yml")); err == nil {
+	if _, err := bootfixture.Load(filepath.Join(t.TempDir(), "absent.yml")); err == nil {
 		t.Error("Load accepted a fixture that does not exist")
 	}
-	big := writeFile(t, dir, "big.yml", "version: 1\n# "+strings.Repeat("x", 1<<20)+"\n")
+	big := testfile.Write(t, "big.yml", []byte("version: 1\n# "+strings.Repeat("x", 1<<20)+"\n"))
 	if _, err := bootfixture.Load(big); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Errorf("an oversized fixture: err = %v", err)
 	}
 }
 
 func TestATermsFileLinkedFromOutsideTheDirectoryIsRefused(t *testing.T) {
-	outside := t.TempDir()
-	writeFile(t, outside, "terms.json", freeTerms)
-	dir := t.TempDir()
-	if err := os.Symlink(filepath.Join(outside, "terms.json"), filepath.Join(dir, "terms.json")); err != nil {
+	outside := testfile.Write(t, "terms.json", []byte(freeTerms))
+	dir := testfile.Dir(t, map[string][]byte{"fixture.yml": []byte(validFixture)})
+	if err := os.Symlink(outside, filepath.Join(dir, "terms.json")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	path := writeFile(t, dir, "fixture.yml", validFixture)
+	path := filepath.Join(dir, "fixture.yml")
 
 	if _, err := bootfixture.Load(path); err == nil {
 		t.Fatal("Load followed a terms file linked from outside the fixture's directory")

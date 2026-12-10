@@ -3,10 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"io/fs"
 	"os"
@@ -15,6 +13,8 @@ import (
 	"regexp"
 	"runtime"
 	"time"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/evidencechain"
 )
 
 // The two output formats. Text is the default and is what the terminal has
@@ -44,12 +44,12 @@ type Output struct {
 // always has. HTML is written to a file first, its absolute path is printed,
 // and only then is a browser tried: a browser that fails to open costs the
 // operator a warning, never the report.
-func emit(ctx context.Context, stdout io.Writer, out Output, l Ledger) error {
+func emit(ctx context.Context, stdout io.Writer, out Output, l evidencechain.Ledger) error {
 	if out.Format == formatText {
-		return Render(stdout, l)
+		return evidencechain.Render(stdout, l)
 	}
 	var buf bytes.Buffer
-	if err := RenderHTML(&buf, l, out.now()); err != nil {
+	if err := evidencechain.RenderHTML(&buf, l, out.now()); err != nil {
 		return err
 	}
 	path := out.Path
@@ -60,42 +60,14 @@ func emit(ctx context.Context, stdout io.Writer, out Output, l Ledger) error {
 	if err != nil {
 		return err
 	}
-	line(stdout, "report saved to %s\n", abs)
+	_, _ = fmt.Fprintf(stdout, "report saved to %s\n", abs)
 	if !out.Open {
 		return nil
 	}
 	if err := out.openBrowser(ctx, abs); err != nil {
-		line(stdout, "warning: could not open a browser (%v); open the report above by hand\n", err)
+		_, _ = fmt.Fprintf(stdout, "warning: could not open a browser (%v); open the report above by hand\n", err)
 	}
 	return nil
-}
-
-//go:embed report.html.tmpl
-var reportTemplate string
-
-// report is the template's view of a Ledger: the ledger itself plus the
-// counts the summary callout keys its colour and wording on.
-type report struct {
-	Ledger
-	Tally     Tally
-	Summary   string
-	Generated string
-}
-
-// RenderHTML writes the same chain and assertions Render prints, as one
-// self-contained page: the styling is inline, nothing is fetched, and every
-// dynamic value passes through html/template's contextual escaping.
-func RenderHTML(w io.Writer, l Ledger, now time.Time) error {
-	tmpl, err := template.New("report").Parse(reportTemplate)
-	if err != nil {
-		return fmt.Errorf("parse report template: %w", err)
-	}
-	return tmpl.Execute(w, report{
-		Ledger:    l,
-		Tally:     TallyOf(l.Assertions),
-		Summary:   Summarize(l.Assertions),
-		Generated: now.UTC().Format("2006-01-02 15:04:05 UTC"),
-	})
 }
 
 // unsafeInName matches everything a filename should not carry over from a

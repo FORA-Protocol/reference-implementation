@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -26,13 +25,14 @@ import (
 )
 
 // consoleDeps are what the publisher console's surface needs: the handlers
-// that serve its registrations and its reads, and the verification they run
+// that serve its registrations, its reads and its seat lookup, and the verification they run
 // behind. All are nil on a deployment that runs no console, and buildMux then
 // mounts no routes at all — an unconfigured surface answers 404 rather than
 // answering requests it cannot authenticate.
 type consoleDeps struct {
 	handler  *transport.ConsoleHandler
 	reads    *transport.ConsoleReadHandler
+	tenants  *transport.ConsoleTenantHandler
 	resolver helpers.KeyResolver
 	replay   transport.ConsoleReplayStore
 }
@@ -53,17 +53,16 @@ func (d consoleDeps) enabled() bool { return d.handler != nil }
 // flow that activated listings without checking for it would hand publishers a
 // manifest the operator cannot push against, and the failure would surface much
 // later as a rejected import.
+//
+// The directory's origin arrives checked (consoleWiring.consoleOrigin): a
+// refused EXCHANGE_CONSOLE_WELLKNOWN_URL stopped the boot before anything
+// connected.
 func buildConsoleDeps(ctx context.Context, logger *slog.Logger, in consoleWiring) (consoleDeps, error) {
-	pool, queries := in.pool, in.queries
-	directoryURL := runhttp.EnvOr("EXCHANGE_CONSOLE_WELLKNOWN_URL", "")
-	if directoryURL == "" {
+	pool, queries, consoleOrigin := in.pool, in.queries, in.consoleOrigin
+	if consoleOrigin == "" {
 		logger.Info("exchange.console.disabled",
 			"reason", "EXCHANGE_CONSOLE_WELLKNOWN_URL is not set")
 		return consoleDeps{}, nil
-	}
-	consoleOrigin, err := transport.ConsoleDirectoryOrigin(directoryURL)
-	if err != nil {
-		return consoleDeps{}, fmt.Errorf("EXCHANGE_CONSOLE_WELLKNOWN_URL: %w", err)
 	}
 	contributorHost := runhttp.EnvOr("EXCHANGE_CATALOG_CONTRIBUTOR_HOST", "")
 	if contributorHost == "" {
@@ -72,8 +71,7 @@ func buildConsoleDeps(ctx context.Context, logger *slog.Logger, in consoleWiring
 	terms := denomination.FromEnv()
 	// One gate for both services, so registration and the reads decide who
 	// may see a publisher from one seat and one set of grants.
-	gate := service.NewPublisherGate(
-		repo.NewPublisherGrantReadRepo(queries), repo.NewTenantReadRepo(queries), exchangeDomain())
+	gate := service.NewPublisherGate(repo.NewPublisherGrantReadRepo(queries))
 	svc := service.NewRegistrationService(service.RegistrationDeps{
 		PublishersRead: repo.NewPublisherReadRepo(queries),
 		Publishers:     repo.NewPublisherWriteRepo(queries),
@@ -87,7 +85,6 @@ func buildConsoleDeps(ctx context.Context, logger *slog.Logger, in consoleWiring
 		TxRunner:       db.PoolRunner{Pool: pool},
 		Manifests:      in.manifests,
 		Config: service.RegistrationConfig{
-			ExchangeDomain:  exchangeDomain(),
 			ContributorHost: contributorHost,
 			// The denomination a publisher's arrangement is priced in. It is the
 			// deployment's, not theirs: they decide whether to charge and how
@@ -96,7 +93,7 @@ func buildConsoleDeps(ctx context.Context, logger *slog.Logger, in consoleWiring
 		},
 	})
 	logger.Info("exchange.console.enabled",
-		"console_wellknown_url", directoryURL, "catalog_contributor_host", contributorHost)
+		"console_directory", consoleOrigin, "catalog_contributor_host", contributorHost)
 	// The revenue reads come from the ledger of the adapter the Exchange
 	// charges through, so what a publisher is shown is what its charges
 	// settled to. A read that names no currency is read in the ledger's base
@@ -114,6 +111,7 @@ func buildConsoleDeps(ctx context.Context, logger *slog.Logger, in consoleWiring
 	return consoleDeps{
 		handler:  transport.NewConsoleHandler(svc),
 		reads:    transport.NewConsoleReadHandler(reads),
+		tenants:  transport.NewConsoleTenantHandler(service.NewConsoleTenantLookup(repo.NewTenantConsoleLookupRepo(queries))),
 		resolver: transport.ConsoleKeyResolver(consoleOrigin, consoleDirectoryResolver(ctx, logger, in.fetchClient)),
 		replay:   in.replay,
 	}, nil
@@ -133,6 +131,9 @@ type consoleWiring struct {
 	billing          billing.Adapter
 	ledgerCurrencies []string
 	reportWindow     time.Duration
+	// consoleOrigin is the checked https origin of the console's key directory
+	// (bootSettings.consoleOrigin); "" when the deployment runs no console.
+	consoleOrigin string
 }
 
 // consoleDirectoryResolver is the Web Bot Auth resolver the console's keys are
@@ -149,7 +150,7 @@ func consoleDirectoryResolver(
 ) helpers.KeyResolver {
 	return keypolicy.RunningWBAResolver(ctx, resolvers.WBAKeyResolverOptions{
 		HTTP:   fetchClient,
-		TTL:    runhttp.EnvDuration("EXCHANGE_DIRECTORY_TTL", 0),
+		TTL:    directoryTTL(),
 		Logger: logger,
 	})
 }

@@ -33,7 +33,13 @@ func TestPushResources_ProtovalidateOwnedReject(t *testing.T) {
 
 	// A valid PER_UNIT pricing so the restriction-token case clears the pricing
 	// CEL and isolates the restriction.permitted.format violation.
-	pricedUnit := &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.02", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)}
+	pricedUnit := &forav1.Pricing{
+		Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+		Rate:              "0.02",
+		Currency:          "USD",
+		Unit:              proto.String("accesses"),
+		EstimatedQuantity: proto.Int32(1),
+	}
 
 	cases := []struct {
 		name         string
@@ -65,24 +71,29 @@ func TestPushResources_ProtovalidateOwnedReject(t *testing.T) {
 			// the contract requires already-clean tokens — a publisher must
 			// canonicalize before pushing (the ingest mapper does, via
 			// helpers.NormalizeLicenseTerm).
-			name:         "whitespace restriction token fails protovalidate",
-			path:         "/protovalidate/restriction-whitespace",
-			pricing:      pricedUnit,
-			restrictions: []*forav1.Restriction{{Kind: forav1.RestrictionKind_RESTRICTION_KIND_GEOGRAPHY, Permitted: []string{" de "}}},
+			name:    "whitespace restriction token fails protovalidate",
+			path:    "/protovalidate/restriction-whitespace",
+			pricing: pricedUnit,
+			restrictions: []*forav1.Restriction{
+				{Kind: forav1.RestrictionKind_RESTRICTION_KIND_GEOGRAPHY, Permitted: []string{" de "}},
+			},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-				Domain: h.publisherDom,
-				Path:   tc.path,
-				Terms: []*forav1.LicenseTerm{{
-					Semantics:    forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
-					Pricing:      tc.pricing,
-					Restrictions: tc.restrictions,
-				}},
-			}})))
+			_, err := client.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+					Domain: h.publisherDom,
+					Path:   tc.path,
+					Terms: []*forav1.LicenseTerm{{
+						Semantics:    forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
+						Pricing:      tc.pricing,
+						Restrictions: tc.restrictions,
+					}},
+				}})),
+			)
 			// The interceptor fails the whole RPC — not a 200 with rejected=1.
 			assertConnectCode(t, err, connect.CodeInvalidArgument)
 			// And nothing persisted: the rejected push leaves zero offers.

@@ -3,8 +3,6 @@ package essearch
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +10,7 @@ import (
 	"net/http"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/tlstrust"
 )
 
 // maxResponseBytes bounds what one answer can make the Broker read. A search
@@ -24,27 +23,24 @@ const maxResponseBytes = 1 << 20
 var errAnswerTooLarge = errors.New("answer over 1 MiB")
 
 // newHTTPClient builds the one client every call uses. It verifies certificates
-// against CACertPEM alone when one is set, or the system roots otherwise, and
-// it follows no redirect: a 3xx is an answer to report, not a hop to take with
-// the credentials attached. Nothing is retried.
-func newHTTPClient(cfg Config) *http.Client {
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CACertPEM != nil {
-		pool := x509.NewCertPool()
-		pool.AppendCertsFromPEM(cfg.CACertPEM) // Validate has refused a bundle with no certificate
-		tlsConfig.RootCAs = pool
+// against the certificates of CAFile when one is set, or the system roots
+// otherwise, and it follows no redirect: a 3xx is an answer to report, not a hop
+// to take with the credentials attached. Nothing is retried.
+func newHTTPClient(cfg Config) (*http.Client, error) {
+	transport := tlstrust.TransportSystemRoots()
+	if cfg.CAFile != "" {
+		roots, err := tlstrust.CARootsFile(cfg.CAFile)
+		if err != nil {
+			return nil, Problem{FieldCAFile, err.Error()}
+		}
+		transport = tlstrust.TransportTrusting(roots)
 	}
-	transport := &http.Transport{}
-	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		transport = base.Clone()
-	}
-	transport.TLSClientConfig = tlsConfig
 	return &http.Client{
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}
+	}, nil
 }
 
 // post sends one JSON body under the configured timeout and returns the 2xx

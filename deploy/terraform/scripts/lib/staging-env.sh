@@ -114,11 +114,30 @@ tf_value() {
     terraform -chdir="${STACK_DIR}" output -json | jq -r --arg name "$1" '.[$name].value // empty'
 }
 
+# kept_key_field FILE FIELD — one member of the operator key file FILE, read
+# through the key library's keep check (read_kept_key, as the private key
+# gen-keys.sh writes): a key at another mode, a link or an empty file stops the
+# caller with what to do, instead of lending its kid or public half.
+kept_key_field() {
+    "${PYTHON[@]}" - "${REPO_ROOT}/scripts/lib" "$1" "$2" <<'PY'
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from ed25519_keys import KeyKind, read_kept_key
+
+kept = read_kept_key(sys.argv[2], KeyKind.PRIVATE)
+if kept is None:
+    raise SystemExit(f"no key at {sys.argv[2]}: run gen-keys.sh")
+print(json.loads(kept)[sys.argv[3]])
+PY
+}
+
 # relay_kid: the kid inside the existing relay key file, else broker.<stack>.v1
 # from the stack directory's name (staging-aws -> staging).
 relay_kid() {
     if [ -f "${KEYS_DIR}/broker-relay-key.json" ]; then
-        "${PYTHON[@]}" -c 'import json, sys; print(json.load(open(sys.argv[1]))["kid"])' "${KEYS_DIR}/broker-relay-key.json"
+        kept_key_field "${KEYS_DIR}/broker-relay-key.json" kid
     else
         local stack
         stack="$(basename "${STACK_DIR}")"
@@ -171,7 +190,7 @@ load_ssh_cmd() {
 staging_id() {
     local key_file="$1" tf_output="$2" label="$3" from_stack
     if [ -f "${key_file}" ]; then
-        "${PYTHON[@]}" -c 'import json, sys; print(json.load(open(sys.argv[1]))["kid"])' "${key_file}"
+        kept_key_field "${key_file}" kid
         return
     fi
     if from_stack="$(tf_out "${tf_output}" 2>/dev/null)" && [ -n "${from_stack}" ]; then

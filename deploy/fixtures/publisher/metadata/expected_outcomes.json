@@ -16,7 +16,8 @@
     "expected.offer.ext_critical": "expected Offer.ext_critical string[] (exact set).",
     "expected.offer.data_as_of": "expected Offer.data_as_of as RFC3339; null asserts unset.",
     "expected.offer.terms_unchanged": "true asserts the projected Offer.terms set + order is identical to the metadata-free baseline for the same resource shape (entanglement invariant).",
-    "expected.offer.price_unchanged": "true asserts Offer.pricing (model+rate+currency+unit) is identical to the metadata-free baseline (entanglement invariant).",
+    "expected.offer.price_unchanged": "true asserts Offer.pricing (model+rate+currency+unit) is identical to the metadata-free baseline (entanglement invariant). Offer.pricing.estimated_quantity is outside it: see pricing_estimated_quantity.",
+    "expected.offer.pricing_estimated_quantity": "expected Offer.pricing.estimated_quantity (integer) or null for unset. A line that states a resource-level estimated_quantity, sold through a metered (per_unit) term that states no estimate of its own, gets that estimate on its offer, as the pinned protocol requires, and the purchase is charged by it. This is the one way metadata reaches the price.",
     "expected.transact_parity": "true => the e2e MUST drive ExecuteTransaction for this offer and assert the PRESENTED offer's signature re-verifies at execute (the signed bytes, metadata included, survive discovery -> presentation intact). false/absent => not exercised."
   },
   "requester_profiles": {
@@ -47,7 +48,8 @@
               "ext_critical": ["previews"],
               "data_as_of": "2026-03-18T09:30:00Z",
               "terms_unchanged": true,
-              "price_unchanged": true
+              "price_unchanged": true,
+              "pricing_estimated_quantity": 1072
             },
             "transact_parity": false
           }
@@ -256,7 +258,7 @@
     },
     {
       "file": "passthrough_baseline.jsonl",
-      "note": "ENTANGLEMENT/pass-through invariant pair. Both lines carry an IDENTICAL terms[] block (same license, same per_unit term, same quota). Line 1 additionally carries the full metadata payload; line 2 carries none. The e2e MUST assert that the SELECTED term and the price (model+rate+currency+unit) are IDENTICAL across the two resulting offers -- metadata is inert to the Exchange's scope projection (selectTerms). This is the core proof that adding metadata does not change which term/price is chosen.",
+      "note": "ENTANGLEMENT/pass-through invariant pair. Both lines carry an IDENTICAL terms[] block (same license, same per_unit term, same quota). Line 1 additionally carries the full metadata payload; line 2 carries none. The e2e MUST assert that the SELECTED term and the price (model+rate+currency+unit) are IDENTICAL across the two resulting offers -- metadata is inert to the Exchange's scope projection (selectTerms). This is the core proof that adding metadata does not change which term/price is chosen. Line 1 also states estimated_quantity 660 for the resource, and its per_unit term states none, so its offer carries 660 (the pinned protocol's rule) where line 2's carries none.",
       "cases": [
         {
           "line_number": 1,
@@ -270,7 +272,8 @@
             "attestations": 1,
             "data_as_of": "2026-03-18T09:30:00Z",
             "terms_unchanged": true,
-            "price_unchanged": true
+            "price_unchanged": true,
+            "pricing_estimated_quantity": 660
           }}
         },
         {
@@ -285,16 +288,17 @@
             "attestations": 0,
             "data_as_of": null,
             "terms_unchanged": true,
-            "price_unchanged": true
+            "price_unchanged": true,
+            "pricing_estimated_quantity": null
           }}
         }
       ],
       "pairwise_assertion": {
         "case_id": "passthrough_invariant_select_inert",
-        "description": "Cross-line assertion: offer(passthrough_baseline_with_meta).pricing == offer(passthrough_baseline_without_meta).pricing AND the selected term (terms[0]) is proto-equal across the two offers. Metadata MUST NOT alter term/price selection.",
+        "description": "Cross-line assertion: offer(passthrough_baseline_with_meta).pricing equals offer(passthrough_baseline_without_meta).pricing in model, rate, currency and unit, AND the selected term (terms[0]) is proto-equal across the two offers. Metadata MUST NOT alter term selection or the term's price; the with-meta offer additionally states estimated_quantity 660, the resource's estimate, which the protocol carries onto a metered offer whose term states none.",
         "left": "passthrough_baseline_with_meta",
         "right": "passthrough_baseline_without_meta",
-        "assert": {"pricing_equal": true, "selected_term_equal": true}
+        "assert": {"pricing_equal_except_estimated_quantity": true, "selected_term_equal": true}
       }
     },
     {
@@ -359,7 +363,8 @@
               "ext_critical": ["previews"],
               "data_as_of": "2026-03-18T09:30:00Z",
               "terms_unchanged": true,
-              "price_unchanged": true
+              "price_unchanged": true,
+              "pricing_estimated_quantity": 963
             },
             "transact_parity": true
           }

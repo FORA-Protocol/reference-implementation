@@ -2,23 +2,40 @@ import { generateKeyPairSync } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { WBA_DIRECTORY_MEDIA_TYPE } from '@fora-protocol/sdk/resolvers/edge';
+import { WBA_DIRECTORY_MEDIA_TYPE, WBA_DIRECTORY_PATH } from '@fora-protocol/sdk/resolvers/edge';
+import { WellKnownPath } from '@fora-protocol/sdk/wire';
 import { buildDeps, parseEnv } from '../../src/config.js';
 import { MAX_WBA_KEYS } from '../../src/keys.js';
-import { WBA_DIRECTORY_CONTENT_TYPE, type WbaKey, buildPublisherWba } from '../../src/types.js';
+import {
+  WBA_DIRECTORY_CONTENT_TYPE,
+  WBA_PATH,
+  WELL_KNOWN_PATH,
+  type WbaKey,
+  buildPublisherWba,
+} from '../../src/types.js';
 import { assertValidWba } from '../helpers/wellknown-schema.js';
 
-describe('the WBA directory media type', () => {
-  it('the literal is the SDK media type', () => {
-    // well-known.mjs is plain ESM shared with the raw-Node AWS shim, which cannot
-    // import the SDK's TypeScript source, so the literal there mirrors the SDK
-    // constant rather than importing it. The edge serves its directory under it
-    // and requires it of the Exchange's. The SDK names it in its edge resolvers
-    // entry, the one an edge runtime imports. The worker itself does not import
-    // that entry, because doing so would bundle every strict schema the readers
-    // check, so this test is where the literal and the SDK constant are compared.
+// well-known.mjs is plain ESM that the raw-Node AWS shim copies into its image and
+// imports directly. That image installs no packages, so the file cannot import the
+// SDK. Three of its literals mirror SDK constants instead: the directory media type,
+// the key directory path and the discovery document path. This is where each of the
+// three is compared with its constant. RSL_PATH has no SDK constant, so nothing here
+// compares it.
+describe('three well-known.mjs literals are the SDK constants', () => {
+  it('the directory media type is the SDK media type', () => {
+    // The edge serves its directory under it and requires it of the Exchange's.
     expect(WBA_DIRECTORY_MEDIA_TYPE).toBe('application/http-message-signatures-directory+json');
     expect(WBA_DIRECTORY_CONTENT_TYPE).toBe(WBA_DIRECTORY_MEDIA_TYPE);
+  });
+
+  it('the key directory path is the SDK directory path', () => {
+    // The edge serves the publisher's key directory at it; every verifier reads it there.
+    expect(WBA_PATH).toBe(WBA_DIRECTORY_PATH);
+  });
+
+  it('the discovery document path is the SDK WellKnownPath', () => {
+    // The edge passes this address through to the origin and names it in X-Content-Rules.
+    expect(WELL_KNOWN_PATH).toBe(WellKnownPath);
   });
 });
 

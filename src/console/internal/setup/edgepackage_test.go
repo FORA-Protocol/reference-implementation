@@ -1,7 +1,6 @@
 package setup_test
 
 import (
-	"context"
 	"encoding/json"
 	"maps"
 	"os"
@@ -300,10 +299,7 @@ func keysOf(m map[string]string) []string {
 func TestThePackageReplacesTheSettingsFile(t *testing.T) {
 	t.Parallel()
 	site := setup.Site{Domain: "www.publisher.example", PublisherID: "pub_1", CDN: "cloudflare"}
-	deployment := setup.Deployment{
-		ExchangeDomain: "exchange.example", ExchangeEndpoint: "https://exchange.example",
-		ContributorHost: "catalog-contributor.exchange.example",
-	}
+	deployment := setup.Deployment{ContributorHost: "catalog-contributor.exchange.example"}
 
 	withPackages := deployment
 	withPackages.EdgePackageDir = setuptest.ReleaseDir(t)
@@ -323,7 +319,7 @@ func TestThePackageReplacesTheSettingsFile(t *testing.T) {
 
 func fileNames(t *testing.T, b *setup.Builder, s setup.Site) []string {
 	t.Helper()
-	bundle, err := b.Build(context.Background(), s)
+	bundle, err := b.Build(testCtx(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +391,6 @@ func TestTheReadmeNamesTheExchangeThePackageIsBuiltFor(t *testing.T) {
 func packagingBuilder(t *testing.T) *setup.Builder {
 	t.Helper()
 	return setup.NewBuilder(setup.Deployment{
-		ExchangeDomain: "exchange.example", ExchangeEndpoint: "https://exchange.example",
 		ContributorHost: "catalog-contributor.exchange.example", EdgePackageDir: setuptest.ReleaseDir(t),
 	}, nil, termspreset.Defaults{})
 }
@@ -403,7 +398,7 @@ func packagingBuilder(t *testing.T) *setup.Builder {
 // packageFile builds the site's bundle and reads one file out of its package.
 func packageFile(t *testing.T, b *setup.Builder, s setup.Site, name string) string {
 	t.Helper()
-	bundle, err := b.Build(context.Background(), s)
+	bundle, err := b.Build(testCtx(), s)
 	if err != nil {
 		t.Fatal(err)
 	}

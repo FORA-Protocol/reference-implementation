@@ -34,7 +34,7 @@ import (
 // headers name that network as well as the page behind it would; a site whose
 // apex does nothing but redirect is still detectable from them.
 func (f *Fetcher) HomeHeaders(ctx context.Context, domain string) (http.Header, error) {
-	base := f.limits.scheme() + "://" + domain + "/"
+	base := f.SiteURL(domain, "/")
 	header, location, err := f.headersAt(ctx, base)
 	if err == nil {
 		return header, nil
@@ -52,15 +52,11 @@ func (f *Fetcher) HomeHeaders(ctx context.Context, domain string) (http.Header, 
 	return header, nil
 }
 
-// hopHeaders asks a same-site redirect's target for its headers, over the
-// scheme this deployment reaches the site on. It reports false when the target
-// gave no answer of its own, and the caller keeps the redirect's headers.
+// hopHeaders asks a same-site redirect's target, which sameSiteRedirect has
+// already put in its https form, for its headers. It reports false when the
+// target gave no answer of its own, and the caller keeps the redirect's headers.
 func (f *Fetcher) hopHeaders(ctx context.Context, target string) (http.Header, bool) {
-	parsed, err := url.Parse(target)
-	if err != nil {
-		return nil, false
-	}
-	header, _, err := f.headersAt(ctx, f.secureForm(parsed))
+	header, _, err := f.headersAt(ctx, target)
 	return header, err == nil
 }
 
@@ -71,13 +67,12 @@ type Probe struct {
 	Header http.Header
 }
 
-// SiteURL is the address of path on domain, in the scheme this fetcher reads
-// sites with: https everywhere but a local stack, where the origin speaks plain
-// http (Limits.Scheme). A caller that asks a site something itself, such as the
+// SiteURL is the https address of path on domain, the scheme this fetcher reads
+// every site with. A caller that asks a site something itself, such as the
 // console's check of a publisher's edge package, builds its address here, so it
 // reaches the site the way every read in this package does.
 func (f *Fetcher) SiteURL(domain, path string) string {
-	return (&url.URL{Scheme: f.limits.scheme(), Host: domain, Path: path}).String()
+	return (&url.URL{Scheme: siteScheme, Host: domain, Path: path}).String()
 }
 
 // ProbeAs makes one request under a chosen User-Agent and reports what the site

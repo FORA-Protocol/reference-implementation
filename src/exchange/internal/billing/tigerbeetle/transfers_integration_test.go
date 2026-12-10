@@ -70,7 +70,10 @@ func TestCreatePending_PostSettles(t *testing.T) {
 	amtEq(t, dAcc.DebitsPending, 100)
 	amtEq(t, dAcc.DebitsPosted, 0)
 
-	rout, err := c.PostPending(ctx, tigerbeetle.ResolveParams{ID: mustTransferID(t, sharedTB.Salt(t)+"-post"), PendingID: pid})
+	rout, err := c.PostPending(
+		ctx,
+		tigerbeetle.ResolveParams{ID: mustTransferID(t, sharedTB.Salt(t)+"-post"), PendingID: pid},
+	)
 	if err != nil || rout != tigerbeetle.ResolveApplied {
 		t.Fatalf("PostPending = (%v, %v), want ResolveApplied", rout, err)
 	}
@@ -93,7 +96,10 @@ func TestVoidPending_Restores(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreatePending: %v", err)
 	}
-	rout, err := c.VoidPending(ctx, tigerbeetle.ResolveParams{ID: mustTransferID(t, sharedTB.Salt(t)+"-void"), PendingID: pid})
+	rout, err := c.VoidPending(
+		ctx,
+		tigerbeetle.ResolveParams{ID: mustTransferID(t, sharedTB.Salt(t)+"-void"), PendingID: pid},
+	)
 	if err != nil || rout != tigerbeetle.ResolveApplied {
 		t.Fatalf("VoidPending = (%v, %v), want ResolveApplied", rout, err)
 	}
@@ -147,11 +153,17 @@ func TestResolve_UnknownPending_NotFound(t *testing.T) {
 	ctx := context.Background()
 	c := newTestClient(t)
 	missing := mustTransferID(t, sharedTB.Salt(t)+"-missing")
-	post, err := c.PostPending(ctx, tigerbeetle.ResolveParams{ID: mustTransferID(t, sharedTB.Salt(t)+"-p"), PendingID: missing})
+	post, err := c.PostPending(
+		ctx,
+		tigerbeetle.ResolveParams{ID: mustTransferID(t, sharedTB.Salt(t)+"-p"), PendingID: missing},
+	)
 	if err != nil || post != tigerbeetle.ResolveNotFound {
 		t.Fatalf("PostPending(missing) = (%v, %v), want ResolveNotFound", post, err)
 	}
-	void, err := c.VoidPending(ctx, tigerbeetle.ResolveParams{ID: mustTransferID(t, sharedTB.Salt(t)+"-v"), PendingID: missing})
+	void, err := c.VoidPending(
+		ctx,
+		tigerbeetle.ResolveParams{ID: mustTransferID(t, sharedTB.Salt(t)+"-v"), PendingID: missing},
+	)
 	if err != nil || void != tigerbeetle.ResolveNotFound {
 		t.Fatalf("VoidPending(missing) = (%v, %v), want ResolveNotFound", void, err)
 	}

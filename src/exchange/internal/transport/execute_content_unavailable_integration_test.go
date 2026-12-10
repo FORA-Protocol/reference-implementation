@@ -91,7 +91,7 @@ func TestExecuteTransaction_CatalogMissDeniesItemAndFinalizes(t *testing.T) {
 	}
 	assertNoTransaction(t, h, derivedTxKey(idem, missing))
 	// Exactly one 0.05 charge landed against the 10.00 starting balance.
-	assertBalanceThrough(t, h.ctx, h.billing, h.billingRef, "9.95")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, h.billingRef), "9.95")
 
 	// The response was finalized onto the claim: an exact retry returns it
 	// verbatim and bills nothing further. Asserting call counts rather than how
@@ -152,5 +152,5 @@ func TestExecuteTransaction_EmptyCanonicalURLLeavesNoClaim(t *testing.T) {
 		t.Fatal("the corrected request returned no retrieval endpoint")
 	}
 	// Only the corrected request charged; the rejected one never reached billing.
-	assertBalanceThrough(t, h.ctx, h.billing, h.billingRef, "9.95")
+	assertBalanceThrough(t, h.ctx, h.billing, h.account(t, h.billingRef), "9.95")
 }

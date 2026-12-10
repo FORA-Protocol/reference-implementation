@@ -43,3 +43,17 @@ variable "price_class" {
   default     = "PriceClass_100"
   nullable    = false
 }
+
+variable "s3_origin" {
+  description = "Optional private S3 origin for the paths matching path_patterns (e.g. [\"/tracks/*\", \"/feed/*\"]), one ordered behavior per pattern. CloudFront reads the bucket through an origin access control, and every matching behavior runs the same viewer-request function as the default one, so a path the function sells still needs a signed URL. The caller owns the bucket and its policy: grant cloudfront.amazonaws.com s3:GetObject on the objects, conditioned on this module's distribution_arn output. Null (the default) leaves the distribution with its one custom origin."
+  type = object({
+    bucket_regional_domain_name = string
+    path_patterns               = list(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.s3_origin == null ? true : length(var.s3_origin.path_patterns) > 0
+    error_message = "s3_origin.path_patterns must name at least one path pattern."
+  }
+}

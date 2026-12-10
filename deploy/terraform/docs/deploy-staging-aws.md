@@ -323,8 +323,8 @@ secret on purpose and recreates the service onto it. `FORCE=1` is retired, and
 the script refuses it.
 
 The run also gives the sign-in pages and emails the developers' look —
-"FORA Developers" in the page titles and the email subjects, the FORA mark,
-English only — and removes the `fora-console` client earlier runs created, which
+"FORA Developers" in the page titles and the email subjects, the FORA lockup and
+seal, English only — and removes the `fora-console` client earlier runs created, which
 nothing on this stack uses.
 
 ### Self-registration needs a confirmation email (SMTP)
@@ -450,7 +450,11 @@ them over SSH, adds 100 EUR (about 10 smoke runs) to the smoke agent's
 account, and prints the resulting balance.
 
 The account it credits is the one belonging to the agent's `billing_ref`, the
-handle step 6 obtained. The script asks the Exchange for that handle rather
+handle step 6 obtained, under the ledger namespace of the seat the agent
+registered with. The script reads that namespace from the seat's row in the
+database; there is no setting for it. It refuses, and posts nothing, when the
+registration is not found, when the seat has no namespace yet, or when the
+database read fails. The script asks the Exchange for that handle rather
 than guessing it, because it is a random string the Exchange chose — nothing
 can work it out locally. Strictly it is step 6's *seeding* that has to have
 run: the ask is the same registration call step 6 makes, so this script can

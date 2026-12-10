@@ -9,9 +9,8 @@ import (
 )
 
 // Adapter conformance suite. These assertions define the cross-backend
-// behavioral contract for any sor.Adapter. InMemoryAdapter runs it today; a
-// future Postgres backend registers the same factory so this file becomes its
-// behavioral spec.
+// behavioral contract for any sor.Adapter: InMemoryAdapter here, and the
+// Postgres backend through the factory its integration-tagged file registers.
 
 // Fixed candidate billing_refs. The SoR never mints ids — the Exchange does and
 // passes them in (ADR-021 D2) — so the tests supply the candidates directly.
@@ -19,6 +18,9 @@ const (
 	candidateA = "11111111-1111-1111-1111-111111111111"
 	candidateB = "22222222-2222-2222-2222-222222222222"
 	subAcme    = "acme.agents.example"
+	// tenantA and tenantB are two seats of one deployment.
+	tenantA = "t_seat_a"
+	tenantB = "t_seat_b"
 )
 
 type adapterFactory struct {
@@ -81,6 +83,9 @@ func runSoRConformance(t *testing.T, f adapterFactory) {
 		sub("SetActive_Flips_IsActive", confSetActiveFlips)
 		sub("SetActive_Unknown_NotFound", confSetActiveUnknown)
 		sub("SetActive_EmptyBillingRef_Rejected", confSetActiveEmptyBillingRef)
+		sub("OnRegister_SameSubdomainTwoTenants_TwoAccounts", confTwoTenantsTwoAccounts)
+		sub("OnRegister_RepeatOnOneTenant_LeavesTheOther", confRepeatOnOneTenant)
+		sub("OnRegister_EmptyTenant_Rejected", confEmptyTenant)
 	})
 }
 
@@ -114,7 +119,7 @@ func confOnRegisterPersists(t *testing.T, f adapterFactory) {
 	a := f.new(t)
 
 	got, err := a.OnRegister(ctx, sor.OnRegisterRequest{
-		BillingRef: candidateA, Subdomain: subAcme, Active: true,
+		TenantID: tenantA, BillingRef: candidateA, Subdomain: subAcme, Active: true,
 		RegistrationData: map[string]string{
 			"legal_entity": "ACME Inc",
 			"email":        "ops@acme.example",
@@ -158,7 +163,7 @@ func confOnRegisterIdempotent(t *testing.T, f adapterFactory) {
 	a := f.new(t)
 
 	first, err := a.OnRegister(ctx, sor.OnRegisterRequest{
-		BillingRef: candidateA, Subdomain: subAcme, Active: true,
+		TenantID: tenantA, BillingRef: candidateA, Subdomain: subAcme, Active: true,
 		RegistrationData: map[string]string{"legal_entity": "ACME Inc", "vat_id": "GB123"},
 	})
 	if err != nil {
@@ -166,7 +171,7 @@ func confOnRegisterIdempotent(t *testing.T, f adapterFactory) {
 	}
 
 	second, err := a.OnRegister(ctx, sor.OnRegisterRequest{
-		BillingRef: candidateB, Subdomain: subAcme, Active: false,
+		TenantID: tenantA, BillingRef: candidateB, Subdomain: subAcme, Active: false,
 		RegistrationData: map[string]string{"legal_entity": "Changed Corp", "vat_id": "XX999"},
 	})
 	if err != nil {
@@ -253,7 +258,7 @@ func confEmptySubdomain(t *testing.T, f adapterFactory) {
 	a := f.new(t)
 
 	_, err := a.OnRegister(ctx, sor.OnRegisterRequest{
-		BillingRef: candidateA, Subdomain: "", Active: true,
+		TenantID: tenantA, BillingRef: candidateA, Subdomain: "", Active: true,
 	})
 	if !errors.Is(err, sor.ErrSubdomainRequired) {
 		t.Fatalf("OnRegister(empty subdomain) = %v, want ErrSubdomainRequired", err)
@@ -266,7 +271,7 @@ func confEmptySubdomain(t *testing.T, f adapterFactory) {
 func confEmptyBillingRef(t *testing.T, f adapterFactory) {
 	a := f.new(t)
 	_, err := a.OnRegister(context.Background(), sor.OnRegisterRequest{
-		BillingRef: "", Subdomain: subAcme, Active: true,
+		TenantID: tenantA, BillingRef: "", Subdomain: subAcme, Active: true,
 	})
 	if !errors.Is(err, sor.ErrBillingRefRequired) {
 		t.Fatalf("OnRegister(empty billing_ref) = %v, want ErrBillingRefRequired", err)
@@ -322,9 +327,81 @@ func confSetActiveEmptyBillingRef(t *testing.T, f adapterFactory) {
 
 func mustRegister(t *testing.T, a sor.Adapter, billingRef, subdomain string, active bool) {
 	t.Helper()
-	if _, err := a.OnRegister(context.Background(), sor.OnRegisterRequest{
-		BillingRef: billingRef, Subdomain: subdomain, Active: active,
-	}); err != nil {
-		t.Fatalf("OnRegister(%q): %v", subdomain, err)
+	mustRegisterOn(t, a, tenantA, billingRef, subdomain, active)
+}
+
+func mustRegisterOn(t *testing.T, a sor.Adapter, tenant, billingRef, subdomain string, active bool) sor.Account {
+	t.Helper()
+	acct, err := a.OnRegister(context.Background(), sor.OnRegisterRequest{
+		TenantID: tenant, BillingRef: billingRef, Subdomain: subdomain, Active: active,
+	})
+	if err != nil {
+		t.Fatalf("OnRegister(%q on %q): %v", subdomain, tenant, err)
+	}
+	return acct
+}
+
+// confTwoTenantsTwoAccounts: the same agent on two seats has two accounts, each
+// with its own candidate billing_ref and its own active flag, and switching one
+// off leaves the other on.
+func confTwoTenantsTwoAccounts(t *testing.T, f adapterFactory) {
+	ctx := context.Background()
+	a := f.new(t)
+	onA := mustRegisterOn(t, a, tenantA, candidateA, subAcme, true)
+	onB := mustRegisterOn(t, a, tenantB, candidateB, subAcme, true)
+
+	if onA.BillingRef != candidateA || onB.BillingRef != candidateB {
+		t.Fatalf("billing_refs = %q on A, %q on B; want each seat's own candidate (%q, %q)",
+			onA.BillingRef, onB.BillingRef, candidateA, candidateB)
+	}
+	if onA.TenantID != tenantA || onB.TenantID != tenantB {
+		t.Errorf("tenants = %q, %q; want %q, %q", onA.TenantID, onB.TenantID, tenantA, tenantB)
+	}
+	if err := switchOf(t, a).SetActive(ctx, candidateB, false); err != nil {
+		t.Fatalf("switch B's account off: %v", err)
+	}
+	for ref, want := range map[string]bool{candidateA: true, candidateB: false} {
+		got, err := a.IsActive(ctx, ref)
+		if err != nil {
+			t.Fatalf("IsActive(%q): %v", ref, err)
+		}
+		if got != want {
+			t.Errorf("IsActive(%q) = %v, want %v", ref, got, want)
+		}
+	}
+}
+
+// confRepeatOnOneTenant: a repeat on seat A with a new candidate returns A's
+// stored account, and seat B still gets its own new account afterwards.
+func confRepeatOnOneTenant(t *testing.T, f adapterFactory) {
+	ctx := context.Background()
+	a := f.new(t)
+	mustRegisterOn(t, a, tenantA, candidateA, subAcme, true)
+	repeat := mustRegisterOn(t, a, tenantA, "33333333-3333-3333-3333-333333333333", subAcme, false)
+	if repeat.BillingRef != candidateA || !repeat.Active {
+		t.Errorf("repeat on A = (%q, %v), want the stored (%q, true)", repeat.BillingRef, repeat.Active, candidateA)
+	}
+	if _, err := a.IsActive(ctx, "33333333-3333-3333-3333-333333333333"); !errors.Is(err, sor.ErrAccountNotFound) {
+		t.Errorf("IsActive(repeat candidate) = %v, want ErrAccountNotFound", err)
+	}
+	onB := mustRegisterOn(t, a, tenantB, candidateB, subAcme, false)
+	if onB.BillingRef != candidateB || onB.Active {
+		t.Errorf("first register on B = (%q, %v), want a new account (%q, false)", onB.BillingRef, onB.Active, candidateB)
+	}
+}
+
+// confEmptyTenant: an account belongs to a seat, so a request naming none is
+// refused and nothing is persisted.
+func confEmptyTenant(t *testing.T, f adapterFactory) {
+	ctx := context.Background()
+	a := f.new(t)
+	_, err := a.OnRegister(ctx, sor.OnRegisterRequest{
+		BillingRef: candidateA, Subdomain: subAcme, Active: true,
+	})
+	if !errors.Is(err, sor.ErrTenantRequired) {
+		t.Fatalf("OnRegister(empty tenant) = %v, want ErrTenantRequired", err)
+	}
+	if _, err := a.IsActive(ctx, candidateA); !errors.Is(err, sor.ErrAccountNotFound) {
+		t.Errorf("IsActive after rejected register = %v, want ErrAccountNotFound (no side effect)", err)
 	}
 }

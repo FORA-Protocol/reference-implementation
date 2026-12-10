@@ -14,12 +14,12 @@ network (the ``runner`` service). It needs nothing else from the stack.
 
 from __future__ import annotations
 
-import os
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import wba_vectors
+from .in_network import in_network
 from .wba_oracle import (
     Check,
     Message,
@@ -37,7 +37,7 @@ pytestmark = [
     # Marks rather than a skip inside a fixture: a host run leaves before any
     # fixture tries to reach a hostname that resolves only in-network.
     pytest.mark.skipif(
-        os.environ.get("FORA_E2E_IN_NETWORK") != "1",
+        not in_network(),
         reason="the wba-oracle-ts sidecar is reachable only in-network (FORA_E2E_IN_NETWORK=1)",
     ),
     # Reads and writes no stack state, so the per-test cleanup chain has nothing to do.

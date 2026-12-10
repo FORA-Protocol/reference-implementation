@@ -88,6 +88,28 @@ func StartPostgres(tb testing.TB, ctx context.Context) string {
 	return dsn
 }
 
+// StartPostgresWithStop is StartPostgres for a test that must see its database
+// go away while the code under test still uses it: stop stops the container,
+// and every later query fails as it does when a production database becomes
+// unreachable. The container is terminated when the test ends either way.
+func StartPostgresWithStop(tb testing.TB, ctx context.Context) (dsn string, stop func()) {
+	tb.Helper()
+	container, dsn, err := runPostgres(ctx)
+	if err != nil {
+		tb.Fatalf("%v", err)
+	}
+	tb.Cleanup(func() {
+		if termErr := container.Terminate(context.Background()); termErr != nil {
+			tb.Logf("terminate postgres: %v", termErr)
+		}
+	})
+	return dsn, func() {
+		if stopErr := container.Stop(context.Background(), nil); stopErr != nil {
+			tb.Fatalf("stop postgres: %v", stopErr)
+		}
+	}
+}
+
 // SharedPostgres is a single postgres:16-alpine container, migrated once and
 // reset to its post-migration baseline between tests via the testcontainers
 // snapshot/restore mechanism (native Postgres template database). It is built

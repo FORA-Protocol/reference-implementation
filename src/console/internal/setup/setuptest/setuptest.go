@@ -8,12 +8,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/setupsteps"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 )
 
 // ReleaseDir writes the edge packages a release ships into a fresh directory
@@ -28,16 +27,10 @@ import (
 // rename on one side only fails the tests instead of being followed by them.
 func ReleaseDir(t testing.TB) string {
 	t.Helper()
-	dir := t.TempDir()
-	for name, body := range map[string]string{
-		"cloudflare-worker.mjs": "export default { fetch() {} };\n",
-		"lambda-edge.mjs":       "export { handler };\n",
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
+	return testfile.Dir(t, map[string][]byte{
+		"cloudflare-worker.mjs": []byte("export default { fetch() {} };\n"),
+		"lambda-edge.mjs":       []byte("export { handler };\n"),
+	})
 }
 
 // Entries reads every file out of a package the console built, by name. A body
@@ -76,6 +69,14 @@ func CommandTexts(commands []setupsteps.Command) []string {
 		}
 	}
 	return out
+}
+
+// ZoneSecurityTexts is what a README has to show of a zone-security part, in
+// order: its heading, its summary, then each command's texts. The heading
+// carries its "## ", so a step summary that mentions the title cannot match it
+// first.
+func ZoneSecurityTexts(part setupsteps.ZoneSecurity) []string {
+	return append([]string{"## " + part.Title, part.Summary}, CommandTexts(part.Commands)...)
 }
 
 // AssertInOrder fails unless every part appears in text, each after the one

@@ -34,7 +34,6 @@ ES_PASSWORD = os.environ["ES_PASSWORD"]
 ES_INDEX = os.environ["ES_INDEX"]
 FEED_FILE = Path(os.environ["FEED_FILE"])
 BODIES_DIR = Path(os.environ["BODIES_DIR"])
-CATALOG_URI_SCHEME = os.environ["CATALOG_URI_SCHEME"]
 API_KEY_OUT = Path(os.environ["API_KEY_OUT"])
 TEMPLATE_ID = os.environ["TEMPLATE_ID"]
 TEMPLATE_FILE = Path(os.environ["TEMPLATE_FILE"])
@@ -108,6 +107,11 @@ def wait_for_cluster() -> None:
     raise SystemExit(f"Elasticsearch never answered 200 within {WAIT_SECONDS}s: {last}")
 
 
+def catalog_uri(domain: str, path: str) -> str:
+    """The URI the Exchange stores for a record: https, as every catalog URI is."""
+    return f"https://{domain}{path}"
+
+
 def filter_fields(position: int) -> dict[str, str]:
     """The fields the example filters select on, by the document's position.
 
@@ -135,14 +139,14 @@ def documents() -> list[dict[str, str]]:
             raise SystemExit(f"no body file for {record['path']}: {body}")
         docs.append(
             {
-                "url": f"{CATALOG_URI_SCHEME}://{record['domain']}{record['path']}",
+                "url": catalog_uri(record["domain"], record["path"]),
                 "title": record["title"],
                 "body": body.read_text(),
             }
         )
     docs.append(
         {
-            "url": f"{CATALOG_URI_SCHEME}://{records[0]['domain']}{STALE_PATH}",
+            "url": catalog_uri(records[0]["domain"], STALE_PATH),
             "title": STALE_TITLE,
             "body": "",
         }

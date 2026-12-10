@@ -73,10 +73,19 @@ func withRawHeader(name string, values ...string) sdkconnect.ClientOption {
 // pushAs pushes entries as sourceContributor through the ingest client, with
 // opts added to the client, and returns the push's error.
 func pushAs(
-	t *testing.T, h *pushHarness, priv ed25519.PrivateKey, opts []sdkconnect.ClientOption, entries ...*forav1.ResourceEntry,
+	t *testing.T,
+	h *pushHarness,
+	priv ed25519.PrivateKey,
+	opts []sdkconnect.ClientOption,
+	entries ...*forav1.ResourceEntry,
 ) error {
 	t.Helper()
-	client, err := ingest.NewCatalogClient(h.server.URL, exchangetest.SignatureAgentOrigin(sourceContributor), priv, nil, opts...)
+	client, err := ingest.NewCatalogClient(
+		h.server.URL,
+		exchangetest.SignatureAgentOrigin(sourceContributor),
+		priv,
+		nil,
+		opts...)
 	if err != nil {
 		t.Fatalf("build catalog client: %v", err)
 	}

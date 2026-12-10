@@ -157,7 +157,8 @@ func TestExecuteRelay_InvalidItemAcceptanceLeavesNoClaim(t *testing.T) {
 		t.Error("item carries no retrieval endpoint")
 	}
 	// Only the item that was actually sent executed.
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(a.idem, a.offerA)); err != nil {
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(a.idem, a.offerA)); err != nil {
 		t.Fatalf("offer A row must exist after the executed request: %v", err)
 	}
 	assertNoTransaction(t, h, derivedTxKey(a.idem, a.offerB))
@@ -201,12 +202,12 @@ func TestExecuteRelay_InvalidItemAcceptanceLeavesIntendedRequestExecutable(t *te
 	}
 	txRepo := repo.NewTransactionRepo(h.queries)
 	for _, offer := range []*forav1.Offer{a.offerA, a.offerB} {
-		if _, err := txRepo.ByIdempotencyKey(h.ctx, derivedTxKey(a.idem, offer)); err != nil {
+		if _, err := txRepo.ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(a.idem, offer)); err != nil {
 			t.Errorf("row for offer %q must exist: %v", offer.GetOfferId(), err)
 		}
 	}
 	// Charged once per item: 10.00 seed less two items at 0.05.
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}

@@ -236,15 +236,6 @@ run "broker_identity_key_is_persistent_not_ephemeral" {
     error_message = "No identity key material in the compose file — it is written world-readable on the VM; the key ships only as the 0640 root:65532 key file"
   }
 
-  # The opt-out exists for development and CI. Under it the Broker mints a new
-  # identity on every restart while still publishing a 90-day validity window
-  # for it in its WBA directory, so a staging stack on a public hostname must
-  # never render it.
-  assert {
-    condition     = !strcontains(output.compose_yaml, "BROKER_ALLOW_EPHEMERAL_KEY")
-    error_message = "The ephemeral-key opt-out must never appear in the staging bundle"
-  }
-
   # Distinct keys, distinct files. Equal values would mean one identity doing
   # both jobs, which is not what either loader expects.
   assert {
@@ -474,6 +465,133 @@ run "publisher_origin_renders_when_configured" {
   }
 }
 
+# A second publisher site on its own hostname: the same publisher container
+# behind a second Caddy site block, each block answering the discovery
+# address from its own document file.
+run "extra_origin_site_serves_its_own_document" {
+  command = apply
+
+  variables {
+    origin_hostname           = "origin.staging.example"
+    publisher_image           = "registry.example.com/group/proj/publisher:test"
+    origin_discovery_document = "{\"ver\":\"1.0\",\"role\":\"ROLE_PUBLISHER\",\"domain\":\"demo.staging.example\"}"
+    extra_origin_sites = {
+      "origin.music.staging.example" = "{\"ver\":\"1.0\",\"role\":\"ROLE_PUBLISHER\",\"domain\":\"music.staging.example\"}"
+    }
+  }
+
+  assert {
+    condition     = strcontains(output.caddyfile, "origin.staging.example {\n\thandle /.well-known/fora.json {\n\t\troot * /srv/origin\n\t\trewrite * /fora.json\n")
+    error_message = "the first origin's site block must keep serving fora.json"
+  }
+
+  assert {
+    condition     = strcontains(output.caddyfile, "origin.music.staging.example {\n\thandle /.well-known/fora.json {\n\t\troot * /srv/origin\n\t\trewrite * /origin.music.staging.example.json\n")
+    error_message = "the extra origin's site block must serve its own document file"
+  }
+
+  assert {
+    condition     = length(regexall("reverse_proxy publisher:80", output.caddyfile)) == 2
+    error_message = "both origin site blocks must pass every other path to the publisher container"
+  }
+
+  assert {
+    condition = (
+      strcontains(output.user_data, "path: /opt/fora/origin/fora.json") &&
+      strcontains(output.user_data, "path: /opt/fora/origin/origin.music.staging.example.json") &&
+      strcontains(output.user_data, base64encode(var.extra_origin_sites["origin.music.staging.example"]))
+    )
+    error_message = "cloud-init must write both discovery documents, base64-delivered, under /opt/fora/origin"
+  }
+}
+
+run "extra_origin_site_forwards_to_its_own_publisher_port" {
+  command = apply
+
+  variables {
+    origin_hostname           = "origin.staging.example"
+    publisher_image           = "registry.example.com/group/proj/publisher:test"
+    origin_discovery_document = "{\"ver\":\"1.0\",\"role\":\"ROLE_PUBLISHER\",\"domain\":\"demo.staging.example\"}"
+    extra_origin_sites = {
+      "origin.music.staging.example" = "{\"ver\":\"1.0\",\"role\":\"ROLE_PUBLISHER\",\"domain\":\"music.staging.example\"}"
+    }
+    origin_publisher_ports = { "origin.music.staging.example" = 8002 }
+  }
+
+  assert {
+    condition     = can(regex("origin\\.music\\.staging\\.example \\{[^}]*\\}[^}]*reverse_proxy publisher:8002\n", output.caddyfile))
+    error_message = "the extra origin must forward to the port origin_publisher_ports names"
+  }
+
+  assert {
+    condition     = length(regexall("reverse_proxy publisher:80\n", output.caddyfile)) == 1
+    error_message = "the first origin, which origin_publisher_ports does not name, must keep port 80"
+  }
+}
+
+run "origin_publisher_port_must_name_an_origin_hostname" {
+  command = plan
+
+  variables {
+    origin_hostname           = "origin.staging.example"
+    publisher_image           = "registry.example.com/group/proj/publisher:test"
+    origin_discovery_document = "{\"role\":\"ROLE_PUBLISHER\"}"
+    origin_publisher_ports    = { "origin.music.staging.example" = 8002 }
+  }
+
+  expect_failures = [
+    var.origin_publisher_ports,
+  ]
+}
+
+run "extra_origin_site_requires_the_first_origin" {
+  command = plan
+
+  variables {
+    extra_origin_sites = {
+      "origin.music.staging.example" = "{\"role\":\"ROLE_PUBLISHER\"}"
+    }
+  }
+
+  expect_failures = [
+    random_password.postgres,
+  ]
+}
+
+run "extra_origin_document_must_be_a_publishers" {
+  command = plan
+
+  variables {
+    origin_hostname           = "origin.staging.example"
+    publisher_image           = "registry.example.com/group/proj/publisher:test"
+    origin_discovery_document = "{\"role\":\"ROLE_PUBLISHER\"}"
+    extra_origin_sites = {
+      "origin.music.staging.example" = "{\"role\":\"ROLE_EXCHANGE\"}"
+    }
+  }
+
+  expect_failures = [
+    var.extra_origin_sites,
+  ]
+}
+
+run "extra_origin_hostname_must_be_a_dns_name" {
+  command = plan
+
+  variables {
+    origin_hostname           = "origin.staging.example"
+    publisher_image           = "registry.example.com/group/proj/publisher:test"
+    origin_discovery_document = "{\"role\":\"ROLE_PUBLISHER\"}"
+    extra_origin_sites = {
+      "origin.music.staging.example {\n\trespond 200" = "{\"role\":\"ROLE_PUBLISHER\"}"
+    }
+  }
+
+  expect_failures = [
+    var.extra_origin_sites,
+  ]
+}
+
 run "origin_without_discovery_document_is_rejected" {
   command = plan
 
@@ -691,13 +809,13 @@ run "identity_plane_is_wired" {
   }
 
   assert {
-    condition     = strcontains(output.compose_yaml, "IDENTITY_MCP_BROKER_URL: \"http://broker:8082\"")
-    error_message = "Discovery is an in-network hop to the Broker"
+    condition     = strcontains(output.compose_yaml, "IDENTITY_MCP_BROKER_URL: \"https://broker.staging.example\"") && !strcontains(output.compose_yaml, "http://broker:8082")
+    error_message = "Discovery goes to the Broker over TLS, at its public hostname: the service refuses a Broker URL that is not an https origin"
   }
 
   assert {
-    condition     = strcontains(output.compose_yaml, "IDENTITY_MCP_EXCHANGE_ALLOWLIST: \"exchange.staging.example\"") && strcontains(output.compose_yaml, "\n      EXCHANGE_DOMAIN: \"exchange.staging.example\"")
-    error_message = "The Exchange policy names the identity the Exchange publishes about itself, which is the value an agent names in a tool call and the value that Exchange answers to"
+    condition     = !strcontains(output.compose_yaml, "IDENTITY_MCP_EXCHANGE_ALLOWLIST")
+    error_message = "The deployment sets no Exchange allowlist: agents reach any compatible Exchange, and each Exchange applies its own registration rules"
   }
 
   assert {
@@ -716,8 +834,23 @@ run "identity_plane_is_wired" {
   }
 
   assert {
-    condition     = strcontains(output.user_data, "ask http://identity:8083/healthz")
-    error_message = "on-demand issuance without an ask endpoint would attempt a certificate for any name presented in SNI"
+    condition     = strcontains(output.caddyfile, "\n\ton_demand_tls {\n\t\task http://identity:8087/tls/ask\n\t}\n")
+    error_message = "on-demand issuance must ask the identity service's ask listener"
+  }
+
+  assert {
+    condition     = strcontains(output.compose_yaml, "      IDENTITY_ASK_ADDR: \":8087\"\n")
+    error_message = "the identity service must listen for the certificate ask on the port Caddy asks"
+  }
+
+  assert {
+    condition     = length(regexall("identity:8087", output.caddyfile)) == 1
+    error_message = "the identity service's ask listener may appear only in on_demand_tls's ask: a site that proxies it serves the certificate ask to anyone who reaches the site"
+  }
+
+  assert {
+    condition     = can(yamldecode(output.compose_yaml).services.identity.image) && !can(yamldecode(output.compose_yaml).services.identity.ports)
+    error_message = "the identity service must publish no ports: its ask listener (8087) has no access control of its own, and must not be published"
   }
 }
 

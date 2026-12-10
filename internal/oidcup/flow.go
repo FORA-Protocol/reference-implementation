@@ -157,6 +157,14 @@ func (f *Flow[T]) Start(w http.ResponseWriter, data T) (string, error) {
 // ErrStateMismatch: in both cases nothing in it can be trusted to be this
 // browser's.
 func (f *Flow[T]) Finish(w http.ResponseWriter, r *http.Request) (T, Claims, error) {
+	return f.FinishChecked(w, r, nil)
+}
+
+// FinishChecked is Finish with one more check on the caller's sealed data. It
+// runs after the state comparison and before a provider error or the code is
+// looked at, so data the caller refuses never reaches the provider. A refusal
+// returns check's error and no data. A nil check is Finish.
+func (f *Flow[T]) FinishChecked(w http.ResponseWriter, r *http.Request, check func(T) error) (T, Claims, error) {
 	var zero T
 	var sealed sealedFlow[T]
 	if err := f.jar.Read(r, f.cookie, &sealed); err != nil {
@@ -166,6 +174,11 @@ func (f *Flow[T]) Finish(w http.ResponseWriter, r *http.Request) (T, Claims, err
 	q := r.URL.Query()
 	if !SameToken(sealed.Leg.State, q.Get("state")) {
 		return zero, Claims{}, ErrStateMismatch
+	}
+	if check != nil {
+		if err := check(sealed.Data); err != nil {
+			return zero, Claims{}, err
+		}
 	}
 	if q.Get("error") != "" {
 		return sealed.Data, Claims{}, ErrDenied

@@ -82,7 +82,9 @@ func startBrokerConnectServer(t *testing.T, fx *fixture, callerPub ed25519.Publi
 
 	// The SDK resolver keys by RFC 9421 keyid — an RFC 7638 thumbprint after
 	// the WBA split — not by the caller's directory identity, so none is taken.
-	resolver := helpers.NewStaticKeyResolver(map[string]ed25519.PublicKey{rwtestutil.MustThumbprint(t, callerPub): callerPub})
+	resolver := helpers.NewStaticKeyResolver(
+		map[string]ed25519.PublicKey{rwtestutil.MustThumbprint(t, callerPub): callerPub},
+	)
 	replayStore := replay.NewCoreAdapter(replay.NewMemoryStore(time.Now))
 	// Built by the function production builds it with, not by a list assembled
 	// here. Hand-assembling it is how the two came apart: this list omitted the
@@ -185,7 +187,11 @@ func newBrokerKeyPair(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 // signs every /fora.* call with keyID/priv using the canonical FORA RFC 9421
 // signing transport (sdk/go/core.NewSigningTransport). connect.WithGRPC matches
 // the Exchange precedent that demonstrably passes on the identical httptest shape.
-func signingBrokerClient(base http.RoundTripper, baseURL, keyID string, priv ed25519.PrivateKey) foraconnect.BrokerServiceClient {
+func signingBrokerClient(
+	base http.RoundTripper,
+	baseURL, keyID string,
+	priv ed25519.PrivateKey,
+) foraconnect.BrokerServiceClient {
 	client := &http.Client{Transport: brokerSigningTransport(base, keyID, priv)}
 	return foraconnect.NewBrokerServiceClient(client, baseURL, connect.WithGRPC())
 }

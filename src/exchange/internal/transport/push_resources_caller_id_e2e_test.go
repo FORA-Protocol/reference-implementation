@@ -44,10 +44,13 @@ func TestPushResources_SchemedCallerIDAuthorizesAsItsHost(t *testing.T) {
 	// The caller spells itself as a full origin, on the wire and in the message.
 	const callerAsSpelled = "https://" + callerHost
 	client := h.signedCat(callerAsSpelled, priv)
-	if _, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerAsSpelled, []*forav1.ResourceEntry{{
-		Domain: h.publisherDom, Path: "/articles/schemed",
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}}))); err != nil {
+	if _, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerAsSpelled, []*forav1.ResourceEntry{{
+			Domain: h.publisherDom, Path: "/articles/schemed",
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	); err != nil {
 		t.Fatalf("push with caller_id %q: %v — the caller authenticates as %q, so it must "+
 			"also authorize as %q", callerAsSpelled, err, callerHost, callerHost)
 	}
@@ -90,10 +93,13 @@ func TestPushResources_ManifestSpellingsAuthorizeOneContributor(t *testing.T) {
 
 			// The caller sends the bare host, as the transport canonicalizes it.
 			client := h.signedCat(callerHost, priv)
-			if _, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerHost, []*forav1.ResourceEntry{{
-				Domain: h.publisherDom, Path: "/articles/mirror",
-				Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-			}}))); err != nil {
+			if _, err := client.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, callerHost, []*forav1.ResourceEntry{{
+					Domain: h.publisherDom, Path: "/articles/mirror",
+					Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+				}})),
+			); err != nil {
 				t.Fatalf("push: %v", err)
 			}
 			// The RPC answers 200 whether or not the entry was authorized, so the
@@ -131,10 +137,13 @@ func TestPushResources_CallerIDNamingNoHostIsInvalidArgument(t *testing.T) {
 
 	// Authenticates as the host; sends a caller_id that names none.
 	client := h.signedCat(callerHost, priv)
-	_, err = client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, `agent2="https://`+callerHost+`"`, []*forav1.ResourceEntry{{
-		Domain: h.publisherDom, Path: "/articles/nohost",
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}})))
+	_, err = client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, `agent2="https://`+callerHost+`"`, []*forav1.ResourceEntry{{
+			Domain: h.publisherDom, Path: "/articles/nohost",
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	)
 	if err == nil {
 		t.Fatal("push accepted a caller_id that names no host; want InvalidArgument")
 	}

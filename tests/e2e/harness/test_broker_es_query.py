@@ -43,7 +43,7 @@ _TEMPORARILY_UNAVAILABLE = "OFFER_ABSENCE_REASON_TEMPORARILY_UNAVAILABLE"
 
 
 def _article(name: str) -> str:
-    return f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/{name}.txt"
+    return f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/{name}.txt"
 
 
 _SOCRATES = _article("socrates")

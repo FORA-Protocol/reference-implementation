@@ -1,0 +1,46 @@
+# Ruff's settings for every Python file in the repository: the e2e harness,
+# the tooling scripts and the gate package. Every ruff run in the Makefile
+# passes --config ruff.toml, so a ruff config anywhere else in the tree is
+# ignored. The e2e harness's test-module bans are a separate run with
+# tests/e2e/ruff-harness.toml.
+line-length = 100
+target-version = "py312"
+
+[lint]
+# Ruff's default rule set, plus the size and complexity limits every Python
+# file is held to, tests included, and the banned-api rule below.
+select = [
+    "E4", "E7", "E9", "F",
+    "C901",     # cyclomatic complexity
+    "PLR0911",  # return statements
+    "PLR0912",  # branches
+    "PLR0913",  # arguments
+    "PLR0915",  # statements
+    "TID251",   # banned-api: the bans below, and nothing else from TID
+]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.pylint]
+max-args = 6
+max-branches = 12
+max-returns = 6
+max-statements = 50
+
+# ADR-028 D3 and D8 H1/H2: every SDK client the e2e harness builds is strict, so
+# every answer passes the published strict JSON Schema before a test reads it,
+# and sets strict_requests, so a verb sends only its own generated request
+# model. That holds only while one function builds the SDK's ClientConfig, so
+# importing it anywhere else is refused. The SDK re-exports the class from three
+# modules. The ban covers the whole repository: a second ClientConfig builder is
+# as likely in a helper or a script as in a test.
+[lint.flake8-tidy-imports.banned-api]
+"fora_sdk.ClientConfig".msg = "build SDK clients through tests/e2e/harness/sdk_client.py, which sets strict and strict_requests"
+"fora_sdk.client.ClientConfig".msg = "build SDK clients through tests/e2e/harness/sdk_client.py, which sets strict and strict_requests"
+"fora_sdk.sync.ClientConfig".msg = "build SDK clients through tests/e2e/harness/sdk_client.py, which sets strict and strict_requests"
+
+# The one module the ban above exempts: it is the single place a ClientConfig is
+# built, which is the property the ban protects.
+[lint.per-file-ignores]
+"tests/e2e/harness/sdk_client.py" = ["TID251"]

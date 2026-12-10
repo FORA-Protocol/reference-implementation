@@ -79,7 +79,7 @@ func assertRegistrationRefusal(t *testing.T, h *pushHarness, uri string, err err
 		t.Fatalf("refusal %q does not name %q", err.Error(), wantReason)
 	}
 	assertOfferCount(t, h, uri, 0)
-	assertCatalogRejectLoggedForURI(t, h, uri, wantReason)
+	assertCatalogRejectLoggedForURI(t, h.logs, uri, wantReason)
 }
 
 // TestPushResources_RegisteredPublisherAccepted is the positive case the three

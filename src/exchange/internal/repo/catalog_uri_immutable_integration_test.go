@@ -69,7 +69,7 @@ func TestCatalogUpsert_URIMoveRefused(t *testing.T) {
 
 	// The stored row is untouched by the refused move: URI unchanged, and the
 	// same-URI update above (the title) survived.
-	got, err := catalog.ByID(ctx, entry.ResourceID)
+	got, err := catalog.ByID(ctx, tenantID, entry.ResourceID)
 	if err != nil {
 		t.Fatalf("ByID after refused move: %v", err)
 	}

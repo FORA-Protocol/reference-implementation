@@ -21,7 +21,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/consoleapi"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forahttpsig"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/httptesttls"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
@@ -190,7 +190,7 @@ func startConsoleDirectory(t *testing.T, priv ed25519.PrivateKey) string {
 // loopback address httptest binds, so the fixture injects one that trusts the
 // httptest TLS certificate -- the guard is exercised where it belongs, in the
 // guard's own tests, not by arranging for this fixture to be refused.
-func directoryClient() *http.Client { return testutil.HTTPTestTLSClient(5 * time.Second) }
+func directoryClient() *http.Client { return httptesttls.Client(5 * time.Second) }
 
 // consoleSigningClient builds the client the console uses: every request to the
 // registration prefix is signed under the FORA covered-component set, naming

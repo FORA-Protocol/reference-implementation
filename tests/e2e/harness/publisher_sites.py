@@ -13,7 +13,7 @@ A site here is what the publisher journey needs a site to be:
   ``/.well-known/fora.json`` byte for byte as the console produced it, which the
   Exchange reads before it activates the listing and at every catalog push;
 * a sitemap, which the catalog importer walks, listing two pages inside the
-  licensed path and one outside it;
+  licensed path, or as many as the test asks for, and one outside it;
 * those three pages;
 * optionally, the site's own Web Bot Auth key directory, for a test in which the
   publisher signs its own catalog calls as its domain (:func:`mint_site_key`);
@@ -43,6 +43,7 @@ from wire.models import WBAFile, WellKnownManifest
 from .constants import MANIFEST_PATH
 from .fresh_agent import DIRECTORY_PATH
 from .httpsig_signer import signing_transport
+from .local_ca import await_certificate
 from .model_edits import with_members
 from .stack_urls import StackURLs
 
@@ -74,15 +75,22 @@ class Site:
     ``licensed`` are inside :data:`LICENSED_PATH` and ``unlicensed`` outside it;
     both are absolute ``http`` URLs, the scheme every service in this stack
     answers on and the scheme the Exchange stores catalog addresses with here.
+
+    ``origin_host`` is set for a site a real edge sits in front of: the domain is
+    the edge's name, and the edge forwards to the sites service under this host,
+    one label in :data:`SITE_ZONE`, which is where the site's files are
+    registered. None for a minted site, which the sites service serves under its
+    own domain, the edge package emulated there.
     """
 
     domain: str
     licensed: tuple[str, ...]
     unlicensed: tuple[str, ...]
+    origin_host: str | None = None
 
     @property
     def origin(self) -> str:
-        return f"http://{self.domain}"
+        return f"https://{self.domain}"
 
     @property
     def sitemap_url(self) -> str:
@@ -93,16 +101,20 @@ class Site:
         return self.licensed + self.unlicensed
 
 
-def mint_site() -> Site:
-    """A site under a fresh host in :data:`SITE_ZONE`, with two licensed pages and one not."""
+def mint_site(*, stories: int = 2) -> Site:
+    """A site under a fresh host in :data:`SITE_ZONE`, with ``stories`` licensed pages and one not.
+
+    The first two stories are ``first-story.html`` and ``second-story.html``; any
+    further ones are ``story-3.html`` onwards.
+    """
+    assert stories >= 2, f"a minted site has at least two licensed pages, not {stories}"
     label = f"pub{secrets.token_hex(6)}"
-    origin = f"http://{label}.{SITE_ZONE}"
+    origin = f"https://{label}.{SITE_ZONE}"
+    names = ["first-story.html", "second-story.html"]
+    names += [f"story-{n}.html" for n in range(3, stories + 1)]
     return Site(
         domain=f"{label}.{SITE_ZONE}",
-        licensed=(
-            f"{origin}{LICENSED_PATH}first-story.html",
-            f"{origin}{LICENSED_PATH}second-story.html",
-        ),
+        licensed=tuple(f"{origin}{LICENSED_PATH}{name}" for name in names),
         unlicensed=(f"{origin}/members/briefing.html",),
     )
 
@@ -170,7 +182,9 @@ def publish(
     console's file up. ``key`` is the site's own key, whose signed directory the
     site serves (:attr:`SiteKey.directory`); None publishes none. The site always
     has the edge package in front of :data:`LICENSED_PATH`, sending refused agents
-    to the stack's Exchange, the one the console registers domains at.
+    to the stack's Exchange, the one the console registers domains at: emulated
+    by the sites service, or the real edge for a site with an
+    :attr:`Site.origin_host`.
     """
     files: dict[str, dict[str, Any]] = {"/": html_page(f"Home of {site.domain}")}
     files["/sitemap.xml"] = _sitemap(site)
@@ -184,6 +198,9 @@ def publish(
             "body": key.directory,
             "headers": key.directory_headers,
         }
+    if site.origin_host is not None:
+        register_files(stack, site.origin_host, files)
+        return
     register_files(
         stack,
         site.domain,
@@ -216,6 +233,7 @@ def register_files(
     assert response.status_code == httpx.codes.NO_CONTENT, (
         f"the sites service refused {domain}: {response.status_code} {response.text}"
     )
+    await_certificate(domain)
 
 
 def for_another_payee(manifest: WellKnownManifest) -> str:

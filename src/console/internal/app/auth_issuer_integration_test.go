@@ -39,7 +39,7 @@ import (
 // console that now trusts another issuer treats it as no session.
 
 const (
-	consoleClient    = "console-client"
+	consoleClient    = testClientID
 	identityClient   = "identity-client"
 	developersIssuer = "https://login.developers.example"
 	publishersIssuer = "https://login.console.example"
@@ -102,9 +102,18 @@ func TestConsole_SignsInOnlyThroughItsOwnProvider(t *testing.T) {
 		token func(string) string
 	}{
 		{"signed with a key the provider never published", token(func(*testutil.IDTokenClaims) {}, otherKey)},
-		{"issued by the developers' instance", token(func(c *testutil.IDTokenClaims) { c.Issuer = developersIssuer }, provider.Key)},
-		{"issued to the identity service", token(func(c *testutil.IDTokenClaims) { c.Audience = identityClient }, provider.Key)},
-		{"carrying another sign-in's nonce", token(func(c *testutil.IDTokenClaims) { c.Nonce = "another-sign-in" }, provider.Key)},
+		{
+			"issued by the developers' instance",
+			token(func(c *testutil.IDTokenClaims) { c.Issuer = developersIssuer }, provider.Key),
+		},
+		{
+			"issued to the identity service",
+			token(func(c *testutil.IDTokenClaims) { c.Audience = identityClient }, provider.Key),
+		},
+		{
+			"carrying another sign-in's nonce",
+			token(func(c *testutil.IDTokenClaims) { c.Nonce = "another-sign-in" }, provider.Key),
+		},
 		{"the developers' instance's token for the identity service", token(func(c *testutil.IDTokenClaims) {
 			c.Issuer, c.Audience = developersIssuer, identityClient
 		}, otherKey)},
@@ -131,7 +140,11 @@ func TestConsole_SignsInOnlyThroughItsOwnProvider(t *testing.T) {
 		accounts := &recordingAccounts{}
 		f := startConsole(t, verifiedClaims(), throughProvider(t, provider, accounts, testutil.DiscardLogger()))
 		provider.Answer(token(func(*testutil.IDTokenClaims) {}, provider.Key))
-		if status, body := f.get(t, auth.LoginPath); status != http.StatusOK || !strings.Contains(body, "editor@publisher.example") {
+		if status, body := f.get(
+			t,
+			auth.LoginPath,
+		); status != http.StatusOK ||
+			!strings.Contains(body, "editor@publisher.example") {
 			t.Fatalf("the sign-in ended with %d: %s", status, head(body))
 		}
 		if n := accounts.upserts.Load(); n != 1 {

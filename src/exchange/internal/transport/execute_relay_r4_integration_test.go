@@ -14,7 +14,6 @@ import (
 
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 )
@@ -46,7 +45,7 @@ func mintWrongKeyAcceptanceFor(
 // Round-trip honesty: every leg drives the full transport→service→repo→DB stack
 // through the public Connect-Go ExecuteTransaction RPC and asserts back through
 // that same surface. Side-effect ABSENCE is observed through the production
-// repository surface (repo.TransactionRepo.ByIdempotencyKey — the documented tier-2
+// repository surface (repo.TransactionRepo.ByTenantAndIdempotencyKey — the documented tier-2
 // fallback, no public transaction-read RPC exists)
 // and the billing adapter's GetBalance — never raw sqlc/SQL (Testing Doctrine
 // §9/§10). Each negative asserts BOTH the connect.Code AND the absence of the
@@ -130,16 +129,16 @@ func TestExecuteRelayR4_AgentDirectAcceptanceBindsAgent(t *testing.T) {
 
 	// Signed price charged (0.05 → balance 9.95) and a row persisted under the
 	// DERIVED per-item key (items-only path).
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}
 	if want := mustBillingAmount(t, "9.95", "USD"); bal.Value.Cmp(want.Value) != 0 {
 		t.Errorf("balance = %s, want 9.95 (signed price charged)", bal.Value.FloatString(4))
 	}
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(txID, offer))
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(txID, offer))
 	if err != nil {
-		t.Fatalf("ByIdempotencyKey: %v", err)
+		t.Fatalf("ByTenantAndIdempotencyKey: %v", err)
 	}
 	if rec.TransactionID == "" {
 		t.Error("persisted transaction has empty transaction_id")
@@ -178,9 +177,9 @@ func TestExecuteRelayR4_BrokerRelayBindsAgentNotBroker(t *testing.T) {
 	if got := parsed.Query().Get("agent_id"); got != wantThumb {
 		t.Errorf("URL agent_id = %q, want AGENT thumbprint %q (not broker)", got, wantThumb)
 	}
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(txID, offer))
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(txID, offer))
 	if err != nil {
-		t.Fatalf("ByIdempotencyKey: %v", err)
+		t.Fatalf("ByTenantAndIdempotencyKey: %v", err)
 	}
 	if rec.TransactionID == "" {
 		t.Error("persisted relay transaction has empty transaction_id")
@@ -226,9 +225,9 @@ func TestExecuteRelayR4_NonBrokerTypeRelayAdmittedWhenEnabled(t *testing.T) {
 	if got := parsed.Query().Get("agent_id"); got != wantThumb {
 		t.Errorf("URL agent_id = %q, want AGENT thumbprint %q (bound to acceptance key, not relay)", got, wantThumb)
 	}
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(txID, offer))
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(txID, offer))
 	if err != nil {
-		t.Fatalf("ByIdempotencyKey: %v", err)
+		t.Fatalf("ByTenantAndIdempotencyKey: %v", err)
 	}
 	if rec.TransactionID == "" {
 		t.Error("admitted non-broker-type relay transaction has empty transaction_id")
@@ -272,9 +271,9 @@ func TestExecuteRelayR4_BrokerOnlyAcceptanceBindsAgent(t *testing.T) {
 	if got := parsed.Query().Get("agent_id"); got != wantThumb {
 		t.Errorf("URL agent_id = %q, want AGENT thumbprint %q (not broker)", got, wantThumb)
 	}
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(txID, offer))
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(txID, offer))
 	if err != nil {
-		t.Fatalf("ByIdempotencyKey: %v", err)
+		t.Fatalf("ByTenantAndIdempotencyKey: %v", err)
 	}
 	if rec.TransactionID == "" {
 		t.Error("persisted broker-only transaction has empty transaction_id")
@@ -365,10 +364,11 @@ func TestExecuteRelayR4_BrokerOnlyNoAcceptanceRejected(t *testing.T) {
 	assertBalanceUnchanged(t, h)
 }
 
-// TestExecuteRelayR4_BrokerRelayDeniedWhenDisabled (NEG3): a broker-relay
-// transport chain with a fully valid body acceptance is refused with
-// PermissionDenied when the tenant has allow_broker_relay = false, with no
-// transaction persisted and no billing side effect.
+// TestExecuteRelayR4_BrokerRelayDeniedWhenDisabled: a broker-relay transport
+// chain with a fully valid body acceptance, sent to a tenant with
+// allow_broker_relay = false, is answered OK with the item denied
+// RELAY_NOT_ACCEPTED in the body. No transaction is persisted and nothing is
+// charged.
 func TestExecuteRelayR4_BrokerRelayDeniedWhenDisabled(t *testing.T) {
 	h := newTestHarness(t)
 	// allow_broker_relay defaults to FALSE — do NOT enable it.
@@ -377,29 +377,10 @@ func TestExecuteRelayR4_BrokerRelayDeniedWhenDisabled(t *testing.T) {
 
 	relayClient := h.brokerRelayClient(t, "broker.denied-1.v1")
 	const txID = "tx-r4-relay-denied"
-	_, err := executeBrokerRelay(t, h, relayClient, txID, offer)
-	// The relay gate runs at admission, before any item, so the opt-out refuses
-	// the whole request rather than denying one item in the body.
-	assertRelayNotAccepted(t, err)
+	resp, err := executeBrokerRelay(t, h, relayClient, txID, offer)
+	assertEveryItemRelayRefused(t, resp, err, offer)
 	assertNoTransaction(t, h, derivedTxKey(txID, offer))
 	assertBalanceUnchanged(t, h)
-}
-
-// assertRelayNotAccepted checks a request refused by the tenant's relay opt-out:
-// PERMISSION_DENIED with a transaction_denial carrying the protocol's
-// DENIAL_REASON_RELAY_NOT_ACCEPTED and naming this Exchange, so the agent learns
-// the remedy — buy the offer directly here — rather than a bare permission
-// failure. The Broker passes this detail to the agent unchanged.
-func assertRelayNotAccepted(t *testing.T, err error) {
-	t.Helper()
-	assertConnectCode(t, err, connect.CodePermissionDenied)
-	denial := testutil.SingleErrorDetail(t, err).GetTransactionDenial()
-	if got := denial.GetReason(); got != forav1.DenialReason_DENIAL_REASON_RELAY_NOT_ACCEPTED {
-		t.Errorf("transaction_denial.reason = %v, want DENIAL_REASON_RELAY_NOT_ACCEPTED", got)
-	}
-	if got := denial.GetExchange(); got != harnessExchangeDomain {
-		t.Errorf("transaction_denial.exchange = %q, want this Exchange %q", got, harnessExchangeDomain)
-	}
 }
 
 // TestExecuteRelayR4_WrongKeyAcceptanceRejected pins that the acceptance must be

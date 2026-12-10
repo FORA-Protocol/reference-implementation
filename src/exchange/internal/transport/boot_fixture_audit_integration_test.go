@@ -57,13 +57,14 @@ func assertOneBootAuditRow(t *testing.T, rows []repo.AuditRecord, want map[strin
 func TestBootFixture_EachSeatAndListingItCreatesIsAuditedOnce(t *testing.T) {
 	h := newRegisterHarness(t)
 	seat, site := "audited-"+uuid.NewString()+".example", "boot-audited-"+uuid.NewString()+".example"
+	console := "console-" + seat
 	fixture := bootFixtureYAML(
-		[]bootSeat{{id: "boot-audited", domain: seat, keyRef: "boot-seat-key", activate: true}},
+		[]bootSeat{{id: "boot-audited", domain: seat, keyRef: "boot-seat-key", console: console, activate: true}},
 		"boot-audited-payee", bootSiteWithCDN(site, "cloudflare", "boot-audited"))
 	path := writeBootFixture(t, fixture)
 	sum := sha256.Sum256([]byte(fixture))
 	plan := planBootFixtureAt(t, path)
-	keys := bootKeyStore(t, "boot-seat-key")
+	keys := bootKeyStore(t)
 
 	first, err := applyBoot(h.ctx, h.pool, h.queries, keys, plan)
 	if err != nil || len(first.Created) != 4 {
@@ -76,7 +77,7 @@ func TestBootFixture_EachSeatAndListingItCreatesIsAuditedOnce(t *testing.T) {
 
 	assertOneBootAuditRow(t, bootAuditRows(t, h.ctx, h.queries, "boot-audited", bootSeatAction), map[string]any{
 		"fixture": path, "fixture_sha256": hex.EncodeToString(sum[:]), "domain": seat,
-		"ed25519_key_ref": "boot-seat-key", "rsa_key_ref": "",
+		"ed25519_key_ref": "boot-seat-key", "rsa_key_ref": "", "console_hostname": console,
 		"allow_broker_relay": false, "activate_new_agents_by_default": true,
 	})
 	assertOneBootAuditRow(t, bootAuditRows(t, h.ctx, h.queries, "boot-audited", bootListingAction), map[string]any{

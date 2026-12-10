@@ -45,17 +45,19 @@ variable "route53_zone_id" {
 }
 
 variable "domain" {
-  description = "Zone apex the demo hostnames live under, e.g. publisher.example. Every hostname this stack creates sits under <publisher_subdomain>.<domain>."
+  description = "Zone apex the demo hostnames live under, e.g. publisher.example. Every hostname this stack creates sits under <publisher_subdomain>.<domain> or <music_publisher_subdomain>.<domain>."
   type        = string
   nullable    = false
 }
 
 # ── Hostnames ────────────────────────────────────────────────────────────────
 #
-# Unlike the staging stack, ALL hostnames nest under one label: the publisher
+# Unlike the staging stack, the hostnames nest under two labels: the publisher
 # hostname is <publisher_subdomain>.<domain> and every service sits one level
-# below it (exchange.demo.<domain>, mcp.demo.<domain>, ...). One label owns
-# the whole demo, so it cannot collide with anything else in a shared zone.
+# below it (exchange.demo.<domain>, mcp.demo.<domain>, ...). The music sample
+# catalog's site is <music_publisher_subdomain>.<domain>, with its origin one
+# level below it. Two labels own the whole demo, so it cannot collide with
+# anything else in a shared zone.
 
 variable "publisher_subdomain" {
   description = "Label under `domain` for the demo publisher hostname CloudFront serves, and the parent label of every service hostname."
@@ -116,6 +118,13 @@ variable "catalog_contributor_subdomain" {
   description = "Label for the catalog contributor's Web Bot Auth directory hostname, under the publisher label. The full hostname <label>.<publisher_subdomain>.<domain> IS the identity that pushes the demo catalog (seed-staging.sh signs ingest with its key; the publisher's discovery document, which the origin serves, authorizes it), and Caddy serves its public key directory at it. The default matches the label scripts/lib/staging-env.sh derives ids with; seeding and smoke verify the two agree before running."
   type        = string
   default     = "catalog-contributor"
+  nullable    = false
+}
+
+variable "evidence_subdomain" {
+  description = "Label for the public evidence page hostname, under the publisher label: https://<label>.<publisher_subdomain>.<domain>/. The buyer guide sends a buyer who holds a transaction id there."
+  type        = string
+  default     = "evidence"
   nullable    = false
 }
 
@@ -204,6 +213,13 @@ variable "default_agent_credit" {
   nullable    = false
 }
 
+variable "seat_key_folders" {
+  description = "Turn the seat key folders on: the Exchange then signs every seat with the keys in its folder under the seat directory and no longer reads the single key. Off by default; turn it on only together with copying the current seat's key file into its folder, or that seat becomes unavailable. Format and full semantics: compose-stack's variable of the same name."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "acme_email" {
   description = "Email for Let's Encrypt registration (Caddy on the VM mints the certificates for the service hostnames; the publisher hostname is covered by ACM through CloudFront)."
   type        = string
@@ -275,6 +291,13 @@ variable "query_discovery_model" {
   nullable    = false
 }
 
+variable "query_discovery_result_limit" {
+  description = "The most tracks one catalog search returns, best first, from 1 to 256."
+  type        = number
+  default     = 20
+  nullable    = false
+}
+
 variable "query_discovery_catalog_file" {
   description = "Path to the JSONL catalog feed the Broker searches: the same feed ingested into the Exchange. Only each record's domain, path and music.<field> ext keys reach the VM. Null uses the demo music feed at deploy/fixtures/demo/music.jsonl."
   type        = string
@@ -295,7 +318,7 @@ variable "lambda_zip_path" {
 }
 
 variable "deploy_edge" {
-  description = "Deploy the CloudFront distribution + Lambda@Edge function fronting <publisher_subdomain>.<domain>. Set false for the FIRST apply on a fresh checkout: the Lambda bundle does not exist yet, and its config comes out of this very stack (the lambda_edge_config output). Bootstrap order: apply with false → terraform output -raw lambda_edge_config > lambda-edge-config.json → build-lambda-edge.sh lambda-edge-config.json $(terraform output -raw lambda_edge_domain) → apply with true."
+  description = "Deploy the CloudFront distributions + Lambda@Edge functions fronting <publisher_subdomain>.<domain> and <music_publisher_subdomain>.<domain>. Set false for the FIRST apply on a fresh checkout: the Lambda bundles do not exist yet, and their configs come out of this very stack (the lambda_edge_config and music_lambda_edge_config outputs). Bootstrap order: apply with false → render each config and build its bundle with build-lambda-edge.sh, copying the music bundle to its own path before the second build (deploy-demo-aws.md, step 4) → apply with true."
   type        = bool
   default     = true
   nullable    = false
@@ -321,4 +344,37 @@ variable "licensed_paths" {
     condition     = length(var.licensed_paths) > 0 && alltrue([for p in var.licensed_paths : startswith(p, "/") && p != "/"])
     error_message = "licensed_paths must name at least one prefix, each starting with \"/\"; \"/\" alone would license the whole site, which is what leaving the setting out already does."
   }
+}
+
+# ── Music sample catalog site ────────────────────────────────────────────────
+
+variable "music_publisher_subdomain" {
+  description = "Label under `domain` for the music sample catalog's publisher hostname, served by its own CloudFront distribution. Its origin is <origin_subdomain>.<music_publisher_subdomain>.<domain>."
+  type        = string
+  default     = "demo-music"
+  nullable    = false
+}
+
+variable "music_resource_owner_id" {
+  description = "resource_owner_id the music site's manifest attests as settlement payee; the seed registers the music site's publisher under this id."
+  type        = string
+  default     = "demo-music-resource-owner"
+  nullable    = false
+}
+
+variable "music_licensed_paths" {
+  description = "Path prefixes the music site's edge sells, rendered into music_lambda_edge_config as LICENSED_PATHS_JSON. Same rules as licensed_paths. Changing it means re-rendering the config, rebuilding the music bundle, and re-applying."
+  type        = list(string)
+  default     = ["/tracks/"]
+
+  validation {
+    condition     = length(var.music_licensed_paths) > 0 && alltrue([for p in var.music_licensed_paths : startswith(p, "/") && p != "/"])
+    error_message = "music_licensed_paths must name at least one prefix, each starting with \"/\"; \"/\" alone would license the whole site."
+  }
+}
+
+variable "music_lambda_zip_path" {
+  description = "Path to the music site's pre-built Lambda@Edge bundle zip. Default resolves to src/edge/dist/lambda-edge-music.zip in this repo checkout: build it with build-lambda-edge.sh from the music_lambda_edge_config and music_lambda_edge_domain outputs, then copy src/edge/dist/lambda-edge.zip there."
+  type        = string
+  default     = null
 }

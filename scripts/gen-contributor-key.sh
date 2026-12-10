@@ -15,13 +15,14 @@
 # {kid, issuer, kty, crv, alg, private_key, public_key} — because the jwks
 # host entrypoint requires `issuer` for the manifest domain and AgentKey-style
 # loaders read `private_key`/`public_key` as unpadded base64url raw bytes.
-# Written 0644: the file is mounted read-only into nonroot containers, and a
-# 0600 file owned by the generating user is unreadable across that UID
-# boundary. The no-private-key-in-git invariant is enforced by .gitignore,
-# not by the on-disk mode — keep the file out of the repository.
+# Written owner-only (KeyKind.PRIVATE, 0600): it is the operator's signing key,
+# read by fora-ingest on the operator's machine, and no container mounts it.
+# Keep it out of the repository too; .gitignore covers the default path.
 #
-# Idempotent: an existing file is reused (re-running never rotates a key that
-# a live directory already publishes). Delete the file to mint a fresh key.
+# Idempotent: an existing 0600 key is reused (re-running never rotates a key
+# that a live directory already publishes). Anything else at the path, a key
+# others can read included, stops the run with what to do; nothing is replaced.
+# Delete the file to mint a fresh key.
 #
 # Usage:
 #   scripts/gen-contributor-key.sh <contributor-id> [out-file]
@@ -46,24 +47,22 @@ mkdir -p "$(dirname "$OUT_FILE")"
 . "$REPO_ROOT/scripts/lib/select-python.sh"
 
 "${PYTHON[@]}" - "$REPO_ROOT/scripts/lib" "$CONTRIBUTOR_ID" "$OUT_FILE" <<'PY'
-import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
-from ed25519_keys import materialize_keypair
+from ed25519_keys import KeyKind, materialize_keypair
 
 contributor_id, out_file = sys.argv[2:4]
 path = Path(out_file)
 
 # The shared materializer owns the envelope (kid, issuer, kty, crv, alg,
 # private_key, public_key), the reuse-never-rotate rule, and the issuer
-# backfill; 0644 because the file is mounted into nonroot containers.
-existed = path.is_file()
-materialize_keypair(path, contributor_id, mode=0o644)
-if existed:
-    kid = json.loads(path.read_text())["kid"]
-    print(f"kept existing {path} (kid={kid}) — delete the file to mint a fresh key")
+# backfill. A private key is kept only as a non-empty 0600 file; anything else
+# at the path stops the run before anything is written.
+done = materialize_keypair(path, contributor_id, KeyKind.PRIVATE)
+if done.kept:
+    print(f"kept existing {path} (kid={done.kid}) — delete the file to mint a fresh key")
 else:
     print(f"wrote {path} (kid={contributor_id})")
 PY

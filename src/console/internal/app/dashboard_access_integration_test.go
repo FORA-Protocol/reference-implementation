@@ -204,12 +204,25 @@ func TestDashboard_SidebarMarksTheCurrentSection(t *testing.T) {
 }
 
 // TestDashboard_DomainsListShowsTheExchangesTerms reads the fee and reporting
-// policy the Exchange applies, beside the domains list.
+// policy the Exchange applies, beside the domains list. A usage report is never
+// refused for its quantity, so the terms state no tolerance for it.
 func TestDashboard_DomainsListShowsTheExchangesTerms(t *testing.T) {
 	f := startSeller(t)
 	body := f.get2(t, "/domains")
 	mustContain(t, "the domains list", body, "My domains", "Your terms with the exchange",
-		"10% of each sale", "the exchange&#39;s standard rate", "due within 1 day", "up to 20%")
+		"10% of each sale", "the exchange&#39;s standard rate", "due within 1 day")
+	// The terms block itself, so a reported quantity shown elsewhere on a page
+	// is not mistaken for a term.
+	_, terms, found := strings.Cut(body, `id="terms-heading"`)
+	terms, _, _ = strings.Cut(terms, "</section>")
+	if !found {
+		t.Fatal("the domains list has no terms block")
+	}
+	for _, gone := range []string{"Reported quantity", "estimate"} {
+		if strings.Contains(terms, gone) {
+			t.Errorf("the exchange's terms state a quantity tolerance (%q): %s", gone, terms)
+		}
+	}
 }
 
 // TestDashboard_AFractionalFeeIsShownAsItIs sets the seat's fee to 1250 basis

@@ -11,7 +11,9 @@ package transport_test
 // site's catalog push is accepted and an undeclared one refused
 // (CatalogService.PushResources, read back through DiscoverResources), and a
 // declared seat opens accounts under its declared activation policy
-// (ExchangeService.Register and GetAccountStatus). The audit rows are read
+// (ExchangeService.Register and GetAccountStatus), and a declared console
+// hostname is what the console's signed seat lookup route answers the seat
+// for. The audit rows are read
 // through the production repository port, because no public surface reads the
 // audit log; the console registration suite takes the same documented fallback.
 
@@ -21,7 +23,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,6 +32,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/bootfixture"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/denomination"
@@ -45,14 +48,17 @@ const bootFreeTerms = `{"pricing_model":"free","permitted_functions":["search"],
 
 // bootSeat is one seat of a fixture, written as the file declares it.
 type bootSeat struct {
-	id, domain, keyRef, rsaRef string
-	relay, activate            bool
+	id, domain, keyRef, rsaRef, console string
+	relay, activate                     bool
 }
 
 func (s bootSeat) yaml() string {
 	out := fmt.Sprintf("  - tenant_id: %s\n    domain: %s\n    ed25519_key_ref: %s\n", s.id, s.domain, s.keyRef)
 	if s.rsaRef != "" {
 		out += fmt.Sprintf("    rsa_key_ref: %s\n", s.rsaRef)
+	}
+	if s.console != "" {
+		out += fmt.Sprintf("    console_hostname: %s\n", s.console)
 	}
 	return out + fmt.Sprintf("    allow_broker_relay: %t\n    activate_new_agents_by_default: %t\n", s.relay, s.activate)
 }
@@ -85,12 +91,7 @@ func bootFixtureYAML(seats []bootSeat, publisherID string, sites ...string) stri
 // their own and returns the fixture's path.
 func writeBootFixture(t *testing.T, fixture string) string {
 	t.Helper()
-	dir := t.TempDir()
-	for name, content := range map[string]string{"fixture.yml": fixture, "terms.json": bootFreeTerms} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-	}
+	dir := testfile.Dir(t, map[string][]byte{"fixture.yml": []byte(fixture), "terms.json": []byte(bootFreeTerms)})
 	return filepath.Join(dir, "fixture.yml")
 }
 
@@ -140,21 +141,30 @@ func assertFailedPrecondition(t *testing.T, err error, names string) {
 	}
 }
 
-// bootKeyStore holds one fresh Ed25519 key under ref, for a seat a fixture
-// creates.
-func bootKeyStore(t *testing.T, ref string) *signing.InMemoryKeyStore {
+// bootKeyRef is the Ed25519 key reference every seat these fixtures declare
+// names.
+const bootKeyRef = "boot-seat-key"
+
+// bootKeyStore holds one fresh Ed25519 key under bootKeyRef, for a seat a
+// fixture creates.
+func bootKeyStore(t *testing.T) *signing.InMemoryKeyStore {
 	t.Helper()
 	keys := signing.NewInMemoryKeyStore()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("key: %v", err)
 	}
-	keys.PutEd25519(ref, pub, priv)
+	keys.PutEd25519(bootKeyRef, pub, priv)
 	return keys
 }
 
 // bootAuditRows reads the boot fixture's audit rows of action on tenantID.
-func bootAuditRows(t *testing.T, ctx context.Context, queries *sqlc.Queries, tenantID, action string) []repo.AuditRecord {
+func bootAuditRows(
+	t *testing.T,
+	ctx context.Context,
+	queries *sqlc.Queries,
+	tenantID, action string,
+) []repo.AuditRecord {
 	t.Helper()
 	return auditRecordsOf(t, ctx, repo.NewAuditRepo(queries), tenantID, action)
 }
@@ -205,7 +215,7 @@ func TestBootFixture_ADeclaredSiteIsSellableAndAnUndeclaredOneIsNot(t *testing.T
 // for review and one that activates them, and returns their domains.
 func heldAndOpenSeats(t *testing.T, h *registerHarness) (string, string) {
 	t.Helper()
-	keys := bootKeyStore(t, "boot-seat-key")
+	keys := bootKeyStore(t)
 	held, open := "held-"+uuid.NewString()+".example", "open-"+uuid.NewString()+".example"
 	plan := planBootFixture(t, bootFixtureYAML([]bootSeat{
 		{id: "boot-held", domain: held, keyRef: "boot-seat-key"},
@@ -229,25 +239,25 @@ func TestBootFixture_ADeclaredSeatOpensAccountsUnderItsDeclaredPolicy(t *testing
 		{open, "boot-open-agent.example", "5", true},
 	} {
 		h := base.restartedWith(t, func(d *exchangeServerDeps) {
-			d.defaultTenantDomain = tc.seat
+			d.tenantHost = tc.seat
 			d.defaultAgentCredits = harnessCredit(t, "5")
 		})
 		a := h.newAgent(t, tc.agent)
-		resp, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(nil)))
+		resp, err := a.client.Register(h.ctx, connect.NewRequest(exchangetest.RegisterRequest(tc.seat, nil, "")))
 		if err != nil {
 			t.Fatalf("Register at %s: %v", tc.seat, err)
 		}
 		if resp.Msg.GetActive() != tc.active {
 			t.Fatalf("Register at %s: active = %v, want %v", tc.seat, resp.Msg.GetActive(), tc.active)
 		}
-		assertOnlyBalance(t, statusBalances(t, h.ctx, a.client), tc.balance)
+		assertOnlyBalance(t, statusBalancesAt(t, h.ctx, a.client, tc.seat), tc.balance)
 	}
 }
 
 func TestBootFixture_AStoredSeatKeepsItsPolicyAndReportsTheDrift(t *testing.T) {
 	base := newRegisterHarness(t)
 	held, _ := heldAndOpenSeats(t, base)
-	keys := bootKeyStore(t, "boot-seat-key")
+	keys := bootKeyStore(t)
 
 	redeclared := planBootFixture(t, bootFixtureYAML(
 		[]bootSeat{{id: "boot-held", domain: held, keyRef: "boot-seat-key", activate: true}}, ""))
@@ -260,9 +270,9 @@ func TestBootFixture_AStoredSeatKeepsItsPolicyAndReportsTheDrift(t *testing.T) {
 		t.Fatalf("drift = %+v, want the held seat's activation policy", report.Drift)
 	}
 
-	h := base.restartedWith(t, func(d *exchangeServerDeps) { d.defaultTenantDomain = held })
+	h := base.restartedWith(t, func(d *exchangeServerDeps) { d.tenantHost = held })
 	a := h.newAgent(t, "boot-kept-agent.example")
-	resp, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(nil)))
+	resp, err := a.client.Register(h.ctx, connect.NewRequest(exchangetest.RegisterRequest(held, nil, "")))
 	if err != nil || resp.Msg.GetActive() {
 		t.Fatalf("Register at the kept seat = %v, err %v; want an inactive account", resp, err)
 	}
@@ -353,11 +363,31 @@ func TestBootFixture_ASeatNamingAnEd25519KeyNotHeldWritesNothing(t *testing.T) {
 		t.Fatalf("a refused fixture left %d seat audit row(s)", len(rows))
 	}
 
-	// No seat was written: Register at that domain finds no seat to open under.
-	h := base.restartedWith(t, func(d *exchangeServerDeps) { d.defaultTenantDomain = seat })
+	// No seat was written: no seat answers on that domain.
+	h := base.restartedWith(t, func(d *exchangeServerDeps) { d.tenantHost = seat })
 	a := h.newAgent(t, "boot-unkeyed-agent.example")
-	_, err = a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(nil)))
-	if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
-		t.Fatalf("Register at a seat the refused fixture declared: code = %v, want FailedPrecondition (err=%v)", got, err)
+	_, err = a.client.Register(h.ctx, connect.NewRequest(exchangetest.RegisterRequest(seat, nil, "")))
+	if got := connect.CodeOf(err); got != connect.CodeNotFound {
+		t.Fatalf("Register at a seat the refused fixture declared: code = %v, want NotFound (err=%v)", got, err)
 	}
+}
+
+func TestBootFixture_ADeclaredConsoleHostnameIsWhatTheConsoleLookupAnswers(t *testing.T) {
+	f := startConsoleFixture(t)
+	seat, console := "boot-console-"+uuid.NewString()+".example", "console-"+uuid.NewString()+".publisher.example"
+	plan := planBootFixture(t, bootFixtureYAML(
+		[]bootSeat{{id: "boot-console", domain: seat, keyRef: "boot-seat-key", console: console}}, ""))
+	if _, err := applyBoot(f.ctx, f.pool, sqlc.New(f.pool), bootKeyStore(t), plan); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	status, body := lookupAt(t, f, f.client, f.server.URL, console)
+	assertTenantAnswer(t, status, body, seat)
+
+	// A second seat may not take the same console hostname: the whole fixture
+	// is refused.
+	again := planBootFixture(t, bootFixtureYAML(
+		[]bootSeat{{id: "boot-console-2", domain: "other-" + seat, keyRef: "boot-seat-key", console: console}}, ""))
+	_, err := applyBoot(f.ctx, f.pool, sqlc.New(f.pool), bootKeyStore(t), again)
+	assertFailedPrecondition(t, err, console)
 }

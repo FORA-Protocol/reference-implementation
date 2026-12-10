@@ -336,26 +336,50 @@ class ObligationReport:
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         if self._claimed is None:
             return
-        claims: dict[str, list[Claim]] = {}
-        for nodeid, oid, strict, negative in self._claimed:
-            claim = Claim(strict, negative, self._skipped.get(nodeid))
-            claims.setdefault(oid, []).append(claim)
-        self._statuses = derive_states(self._entries, claims)
-        self._json_path.write_text(
-            json.dumps({oid: s.as_json() for oid, s in self._statuses.items()}, indent=2)
-        )
+        self._statuses = derive_states(self._entries, group_claims(self._claimed, self._skipped))
+        write_report(self._json_path, self._statuses)
+        # A shard of a sharded run (harness.shards) also leaves its raw claims and
+        # skips, so harness.shard_report can derive the states of the whole run.
+        shard = session.config.getoption("e2e_shard", None)
+        out = session.config.getoption("e2e_shard_out", None)
+        if shard and out:
+            raw = {"claims": self._claimed, "skipped": self._skipped}
+            Path(out).mkdir(parents=True, exist_ok=True)
+            (Path(out) / f"{shard}.claims.json").write_text(json.dumps(raw, indent=1))
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
         if not self._entries:
             return
         terminalreporter.section("obligations")
-        for state in State:
-            ids = sorted(oid for oid, s in self._statuses.items() if s.state is state)
-            listed = "" if state is State.TESTED else " ".join(ids)
-            terminalreporter.write_line(f"{state.value:<9} {len(ids):>4}  {listed}".rstrip())
-        for oid in sorted(self._statuses):
-            for reason in self._statuses[oid].skips:
-                terminalreporter.write_line(f"  {oid} skipped: {reason}")
+        for line in summary_lines(self._statuses):
+            terminalreporter.write_line(line)
+
+
+def group_claims(
+    claimed: Sequence[tuple[str, str, bool, bool]], skipped: Mapping[str, str]
+) -> dict[str, list[Claim]]:
+    """Each obligation's claims, from the (node ID, obligation, strict, negative) tuples."""
+    claims: dict[str, list[Claim]] = {}
+    for nodeid, oid, strict, negative in claimed:
+        claims.setdefault(oid, []).append(Claim(strict, negative, skipped.get(nodeid)))
+    return claims
+
+
+def write_report(path: Path, statuses: Mapping[str, Status]) -> None:
+    """Write the derived states as the JSON report."""
+    path.write_text(json.dumps({oid: s.as_json() for oid, s in statuses.items()}, indent=2))
+
+
+def summary_lines(statuses: Mapping[str, Status]) -> list[str]:
+    """The report's terminal summary: a count per state, then every skip reason."""
+    lines: list[str] = []
+    for state in State:
+        ids = sorted(oid for oid, s in statuses.items() if s.state is state)
+        listed = "" if state is State.TESTED else " ".join(ids)
+        lines.append(f"{state.value:<9} {len(ids):>4}  {listed}".rstrip())
+    for oid in sorted(statuses):
+        lines.extend(f"  {oid} skipped: {reason}" for reason in statuses[oid].skips)
+    return lines
 
 
 def pytest_configure(config: pytest.Config) -> None:

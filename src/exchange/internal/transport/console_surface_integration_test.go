@@ -125,7 +125,9 @@ func rawConsolePost(t *testing.T, f *consoleFixture, path string, length int, bo
 		t.Fatalf("dial: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
-	head := "POST " + path + " HTTP/1.1\r\nHost: " + f.server.Listener.Addr().String() +
+	// The Host names the seat, as every console call does; the socket is the
+	// test listener.
+	head := "POST " + path + " HTTP/1.1\r\nHost: " + strings.TrimPrefix(f.server.URL, "http://") +
 		"\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(length) + "\r\n\r\n"
 	if _, err := conn.Write([]byte(head + body)); err != nil {
 		t.Fatalf("write: %v", err)

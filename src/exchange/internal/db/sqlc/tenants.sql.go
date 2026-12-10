@@ -14,19 +14,25 @@ import (
 const createTenantIfAbsent = `-- name: CreateTenantIfAbsent :one
 INSERT INTO fora.tenants (
     tenant_id, domain, ed25519_key_ref, rsa_key_ref,
-    allow_broker_relay, activate_new_agents_by_default
-) VALUES ($1, $2, $3, $4, $5, $6)
+    allow_broker_relay, activate_new_agents_by_default,
+    status, console_hostname, terms_uri, terms_digest, default_agent_credits
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT DO NOTHING
-RETURNING tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default
+RETURNING tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default, status, status_reason, status_changed_at, console_hostname, terms_uri, terms_digest, default_agent_credits, ledger_namespace
 `
 
 type CreateTenantIfAbsentParams struct {
-	TenantID                   string      `json:"tenant_id"`
-	Domain                     string      `json:"domain"`
-	Ed25519KeyRef              string      `json:"ed25519_key_ref"`
-	RsaKeyRef                  pgtype.Text `json:"rsa_key_ref"`
-	AllowBrokerRelay           bool        `json:"allow_broker_relay"`
-	ActivateNewAgentsByDefault bool        `json:"activate_new_agents_by_default"`
+	TenantID                   string           `json:"tenant_id"`
+	Domain                     string           `json:"domain"`
+	Ed25519KeyRef              string           `json:"ed25519_key_ref"`
+	RsaKeyRef                  pgtype.Text      `json:"rsa_key_ref"`
+	AllowBrokerRelay           bool             `json:"allow_broker_relay"`
+	ActivateNewAgentsByDefault bool             `json:"activate_new_agents_by_default"`
+	Status                     ForaTenantStatus `json:"status"`
+	ConsoleHostname            pgtype.Text      `json:"console_hostname"`
+	TermsUri                   pgtype.Text      `json:"terms_uri"`
+	TermsDigest                pgtype.Text      `json:"terms_digest"`
+	DefaultAgentCredits        []byte           `json:"default_agent_credits"`
 }
 
 // Creates a seat an operator's boot fixture declares (ADR-029), with both of its
@@ -35,6 +41,8 @@ type CreateTenantIfAbsentParams struct {
 // the first changes nothing that a product surface or an operator set since. A
 // conflict on either key returns no row; the caller reads the seat back by its
 // id to tell a seat that is already stored from a domain another seat holds.
+// The seat's ledger namespace is its tenant id and a colon, set by the insert
+// trigger of migration 000057.
 func (q *Queries) CreateTenantIfAbsent(ctx context.Context, arg CreateTenantIfAbsentParams) (ForaTenant, error) {
 	row := q.db.QueryRow(ctx, createTenantIfAbsent,
 		arg.TenantID,
@@ -43,6 +51,11 @@ func (q *Queries) CreateTenantIfAbsent(ctx context.Context, arg CreateTenantIfAb
 		arg.RsaKeyRef,
 		arg.AllowBrokerRelay,
 		arg.ActivateNewAgentsByDefault,
+		arg.Status,
+		arg.ConsoleHostname,
+		arg.TermsUri,
+		arg.TermsDigest,
+		arg.DefaultAgentCredits,
 	)
 	var i ForaTenant
 	err := row.Scan(
@@ -56,12 +69,54 @@ func (q *Queries) CreateTenantIfAbsent(ctx context.Context, arg CreateTenantIfAb
 		&i.FeeRateBps,
 		&i.FeeRateNotes,
 		&i.ActivateNewAgentsByDefault,
+		&i.Status,
+		&i.StatusReason,
+		&i.StatusChangedAt,
+		&i.ConsoleHostname,
+		&i.TermsUri,
+		&i.TermsDigest,
+		&i.DefaultAgentCredits,
+		&i.LedgerNamespace,
+	)
+	return i, err
+}
+
+const getTenantByConsoleHostname = `-- name: GetTenantByConsoleHostname :one
+SELECT tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default, status, status_reason, status_changed_at, console_hostname, terms_uri, terms_digest, default_agent_credits, ledger_namespace FROM fora.tenants WHERE lower(console_hostname) = lower($1::text)
+`
+
+// The seat whose publisher console answers on the hostname given, compared
+// without case. The console's seat lookup is its one caller: that request names
+// the console hostname instead of selecting a seat by its Host, so this read is
+// not filtered by tenant_id.
+func (q *Queries) GetTenantByConsoleHostname(ctx context.Context, consoleHostname string) (ForaTenant, error) {
+	row := q.db.QueryRow(ctx, getTenantByConsoleHostname, consoleHostname)
+	var i ForaTenant
+	err := row.Scan(
+		&i.TenantID,
+		&i.Domain,
+		&i.Ed25519KeyRef,
+		&i.ReportingPolicy,
+		&i.CreatedAt,
+		&i.RsaKeyRef,
+		&i.AllowBrokerRelay,
+		&i.FeeRateBps,
+		&i.FeeRateNotes,
+		&i.ActivateNewAgentsByDefault,
+		&i.Status,
+		&i.StatusReason,
+		&i.StatusChangedAt,
+		&i.ConsoleHostname,
+		&i.TermsUri,
+		&i.TermsDigest,
+		&i.DefaultAgentCredits,
+		&i.LedgerNamespace,
 	)
 	return i, err
 }
 
 const getTenantByDomain = `-- name: GetTenantByDomain :one
-SELECT tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default FROM fora.tenants WHERE domain = $1
+SELECT tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default, status, status_reason, status_changed_at, console_hostname, terms_uri, terms_digest, default_agent_credits, ledger_namespace FROM fora.tenants WHERE domain = $1
 `
 
 func (q *Queries) GetTenantByDomain(ctx context.Context, domain string) (ForaTenant, error) {
@@ -78,12 +133,20 @@ func (q *Queries) GetTenantByDomain(ctx context.Context, domain string) (ForaTen
 		&i.FeeRateBps,
 		&i.FeeRateNotes,
 		&i.ActivateNewAgentsByDefault,
+		&i.Status,
+		&i.StatusReason,
+		&i.StatusChangedAt,
+		&i.ConsoleHostname,
+		&i.TermsUri,
+		&i.TermsDigest,
+		&i.DefaultAgentCredits,
+		&i.LedgerNamespace,
 	)
 	return i, err
 }
 
 const getTenantByID = `-- name: GetTenantByID :one
-SELECT tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default FROM fora.tenants WHERE tenant_id = $1
+SELECT tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default, status, status_reason, status_changed_at, console_hostname, terms_uri, terms_digest, default_agent_credits, ledger_namespace FROM fora.tenants WHERE tenant_id = $1
 `
 
 func (q *Queries) GetTenantByID(ctx context.Context, tenantID string) (ForaTenant, error) {
@@ -100,6 +163,14 @@ func (q *Queries) GetTenantByID(ctx context.Context, tenantID string) (ForaTenan
 		&i.FeeRateBps,
 		&i.FeeRateNotes,
 		&i.ActivateNewAgentsByDefault,
+		&i.Status,
+		&i.StatusReason,
+		&i.StatusChangedAt,
+		&i.ConsoleHostname,
+		&i.TermsUri,
+		&i.TermsDigest,
+		&i.DefaultAgentCredits,
+		&i.LedgerNamespace,
 	)
 	return i, err
 }
@@ -108,7 +179,7 @@ const insertTenant = `-- name: InsertTenant :one
 INSERT INTO fora.tenants (
     tenant_id, domain, ed25519_key_ref, reporting_policy, rsa_key_ref
 ) VALUES ($1, $2, $3, $4, $5)
-RETURNING tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default
+RETURNING tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default, status, status_reason, status_changed_at, console_hostname, terms_uri, terms_digest, default_agent_credits, ledger_namespace
 `
 
 type InsertTenantParams struct {
@@ -123,7 +194,8 @@ type InsertTenantParams struct {
 // the value EXCHANGE_DOMAIN carries -- not a publisher's site. The signing
 // scheme and the CloudFront key-pair id are NOT here: those describe one site
 // and live on fora.publisher_domains. What the seat holds is the private-key
-// side, ed25519_key_ref and rsa_key_ref.
+// side, ed25519_key_ref and rsa_key_ref. The seat's ledger namespace is its
+// tenant id and a colon, set by the insert trigger of migration 000057.
 func (q *Queries) InsertTenant(ctx context.Context, arg InsertTenantParams) (ForaTenant, error) {
 	row := q.db.QueryRow(ctx, insertTenant,
 		arg.TenantID,
@@ -144,8 +216,78 @@ func (q *Queries) InsertTenant(ctx context.Context, arg InsertTenantParams) (For
 		&i.FeeRateBps,
 		&i.FeeRateNotes,
 		&i.ActivateNewAgentsByDefault,
+		&i.Status,
+		&i.StatusReason,
+		&i.StatusChangedAt,
+		&i.ConsoleHostname,
+		&i.TermsUri,
+		&i.TermsDigest,
+		&i.DefaultAgentCredits,
+		&i.LedgerNamespace,
 	)
 	return i, err
+}
+
+const listTenants = `-- name: ListTenants :many
+SELECT tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default, status, status_reason, status_changed_at, console_hostname, terms_uri, terms_digest, default_agent_credits, ledger_namespace FROM fora.tenants ORDER BY tenant_id
+`
+
+// Every seat of the deployment, for the seat map the Exchange selects a seat
+// from by the request Host. Deliberately not filtered by tenant_id: the map is
+// the one place that knows every seat, and it is read before any seat is
+// selected.
+func (q *Queries) ListTenants(ctx context.Context) ([]ForaTenant, error) {
+	rows, err := q.db.Query(ctx, listTenants)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ForaTenant{}
+	for rows.Next() {
+		var i ForaTenant
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.Domain,
+			&i.Ed25519KeyRef,
+			&i.ReportingPolicy,
+			&i.CreatedAt,
+			&i.RsaKeyRef,
+			&i.AllowBrokerRelay,
+			&i.FeeRateBps,
+			&i.FeeRateNotes,
+			&i.ActivateNewAgentsByDefault,
+			&i.Status,
+			&i.StatusReason,
+			&i.StatusChangedAt,
+			&i.ConsoleHostname,
+			&i.TermsUri,
+			&i.TermsDigest,
+			&i.DefaultAgentCredits,
+			&i.LedgerNamespace,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockTenantHostname = `-- name: LockTenantHostname :exec
+SELECT pg_advisory_xact_lock(1936024940, hashtext(lower($1::text)))
+`
+
+// Takes the transaction's advisory lock on one hostname, compared without
+// case. Creating a seat and setting a seat's console hostname take it on every
+// hostname they write, in sorted order, before they check who holds the
+// hostname: two seats then cannot claim one hostname in different columns at
+// the same time, which the two unique indexes alone cannot refuse. The first
+// key is a constant that names this lock class.
+func (q *Queries) LockTenantHostname(ctx context.Context, hostname string) error {
+	_, err := q.db.Exec(ctx, lockTenantHostname, hostname)
+	return err
 }
 
 const setTenantActivateNewAgentsByDefault = `-- name: SetTenantActivateNewAgentsByDefault :execrows
@@ -197,6 +339,50 @@ func (q *Queries) SetTenantAllowBrokerRelay(ctx context.Context, arg SetTenantAl
 	return result.RowsAffected(), nil
 }
 
+const setTenantConsoleHostname = `-- name: SetTenantConsoleHostname :execrows
+UPDATE fora.tenants
+   SET console_hostname = $2
+ WHERE tenant_id = $1
+`
+
+type SetTenantConsoleHostnameParams struct {
+	TenantID        string      `json:"tenant_id"`
+	ConsoleHostname pgtype.Text `json:"console_hostname"`
+}
+
+// Sets the hostname of the seat's publisher console; NULL clears it. Returns
+// rows-affected, so a call for a missing seat is a detectable no-op.
+func (q *Queries) SetTenantConsoleHostname(ctx context.Context, arg SetTenantConsoleHostnameParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTenantConsoleHostname, arg.TenantID, arg.ConsoleHostname)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setTenantEd25519KeyRef = `-- name: SetTenantEd25519KeyRef :execrows
+UPDATE fora.tenants
+   SET ed25519_key_ref = $2
+ WHERE tenant_id = $1
+`
+
+type SetTenantEd25519KeyRefParams struct {
+	TenantID      string `json:"tenant_id"`
+	Ed25519KeyRef string `json:"ed25519_key_ref"`
+}
+
+// Names the key file in the seat's key folder that signs its offers and
+// delivery URLs. Key rotation is the writer: it switches the reference once the
+// next key has been published for the lead time. Returns rows-affected, so a
+// call for a missing seat is a detectable no-op.
+func (q *Queries) SetTenantEd25519KeyRef(ctx context.Context, arg SetTenantEd25519KeyRefParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTenantEd25519KeyRef, arg.TenantID, arg.Ed25519KeyRef)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setTenantFeeRateBps = `-- name: SetTenantFeeRateBps :execrows
 UPDATE fora.tenants
    SET fee_rate_bps = $2,
@@ -223,6 +409,31 @@ func (q *Queries) SetTenantFeeRateBps(ctx context.Context, arg SetTenantFeeRateB
 	return result.RowsAffected(), nil
 }
 
+const setTenantLedgerNamespaceIfUnassigned = `-- name: SetTenantLedgerNamespaceIfUnassigned :execrows
+UPDATE fora.tenants
+   SET ledger_namespace = $2
+ WHERE tenant_id = $1
+   AND ledger_namespace IS NULL
+`
+
+type SetTenantLedgerNamespaceIfUnassignedParams struct {
+	TenantID        string      `json:"tenant_id"`
+	LedgerNamespace pgtype.Text `json:"ledger_namespace"`
+}
+
+// Sets the seat's ledger namespace when it has none. The one-time step that
+// gives the current seat of an upgraded deployment the empty namespace is the
+// one writer. A namespace already set is never changed: the seat's ledger ids
+// are derived from it. Returns rows-affected, so a seat that already has a
+// namespace, or a missing seat, is a detectable no-op.
+func (q *Queries) SetTenantLedgerNamespaceIfUnassigned(ctx context.Context, arg SetTenantLedgerNamespaceIfUnassignedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTenantLedgerNamespaceIfUnassigned, arg.TenantID, arg.LedgerNamespace)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setTenantReportingPolicy = `-- name: SetTenantReportingPolicy :execrows
 UPDATE fora.tenants
    SET reporting_policy = $2
@@ -235,8 +446,8 @@ type SetTenantReportingPolicyParams struct {
 }
 
 // Replaces the reporting_policy JSONB for a tenant. The admin SetReportingPolicy
-// RPC write path (also used by fixtures to seed required_fields,
-// quantity_tolerance, or window_seconds without bypassing the repo layer).
+// RPC write path (also used by fixtures to seed required_fields or
+// window_seconds without bypassing the repo layer).
 // Returns rows-affected so the caller can tell a real update from a no-op on a
 // missing tenant.
 func (q *Queries) SetTenantReportingPolicy(ctx context.Context, arg SetTenantReportingPolicyParams) (int64, error) {
@@ -245,4 +456,66 @@ func (q *Queries) SetTenantReportingPolicy(ctx context.Context, arg SetTenantRep
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setTenantStatus = `-- name: SetTenantStatus :execrows
+UPDATE fora.tenants
+   SET status = $2,
+       status_reason = $3,
+       status_changed_at = now()
+ WHERE tenant_id = $1
+`
+
+type SetTenantStatusParams struct {
+	TenantID     string           `json:"tenant_id"`
+	Status       ForaTenantStatus `json:"status"`
+	StatusReason pgtype.Text      `json:"status_reason"`
+}
+
+// Moves a seat to another lifecycle state with the reason the operator gave,
+// and records when. The setup command's activation, suspend and resume are the
+// writers. Returns rows-affected, so a call for a missing seat is a detectable
+// no-op rather than a silent success.
+func (q *Queries) SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTenantStatus, arg.TenantID, arg.Status, arg.StatusReason)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const tenantsHoldingHostnames = `-- name: TenantsHoldingHostnames :many
+SELECT tenant_id FROM fora.tenants
+ WHERE tenant_id <> $1::text
+   AND (lower(domain) = ANY($2::text[]) OR lower(console_hostname) = ANY($2::text[]))
+ ORDER BY tenant_id
+`
+
+type TenantsHoldingHostnamesParams struct {
+	TenantID  string   `json:"tenant_id"`
+	Hostnames []string `json:"hostnames"`
+}
+
+// The seats other than the one named that hold any of the hostnames as their
+// domain or as their console hostname, compared without case. Deliberately not
+// filtered by tenant_id: a hostname belongs to one seat in the whole
+// deployment.
+func (q *Queries) TenantsHoldingHostnames(ctx context.Context, arg TenantsHoldingHostnamesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, tenantsHoldingHostnames, arg.TenantID, arg.Hostnames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var tenant_id string
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

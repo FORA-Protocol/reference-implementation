@@ -39,6 +39,7 @@ PUBLISHERS=(
     "demo.fora-protocol.org selfpub_philosophy_key.json edge"
     "music.demo.fora-protocol.org selfpub_music_key.json fastly-edge"
     "sfx.demo.fora-protocol.org selfpub_sfx_key.json aws-edge"
+    "press.fourth-seat.example selfpub_seat_a4_press_key.json seat-a4-edge"
 )
 
 for entry in "${PUBLISHERS[@]}"; do

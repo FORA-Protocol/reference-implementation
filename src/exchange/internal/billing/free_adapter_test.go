@@ -24,12 +24,15 @@ func TestFreeAdapter_EnsureAgentAccountNoOp(t *testing.T) {
 	t.Parallel()
 	a := billing.FreeAdapter{}
 	for i := 0; i < 2; i++ {
-		if err := a.EnsureAgentAccount(context.Background(), "billing-ref-1"); err != nil {
+		if err := a.EnsureAgentAccount(context.Background(), seatAcct("billing-ref-1")); err != nil {
 			t.Errorf("EnsureAgentAccount call %d = %v, want nil", i+1, err)
 		}
 	}
-	if err := a.EnsureAgentAccount(context.Background(), ""); err == nil {
+	if err := a.EnsureAgentAccount(context.Background(), seatAcct("")); err == nil {
 		t.Error(`EnsureAgentAccount("") = nil, want error`)
+	}
+	if err := a.EnsureAgentAccount(context.Background(), billing.AgentAccount{BillingRef: "billing-ref-1"}); err == nil {
+		t.Error("EnsureAgentAccount with no tenant = nil, want error")
 	}
 }
 
@@ -48,18 +51,26 @@ func TestFreeAdapter_CreditNoOp(t *testing.T) {
 	a := billing.FreeAdapter{}
 	one := billing.Amount{Value: big.NewRat(1, 1), Currency: billing.DemoCurrency}
 	for i := 0; i < 2; i++ {
-		if err := a.Credit(context.Background(), "billing-ref-1", one, billing.WelcomeCreditKey("billing-ref-1", billing.DemoCurrency)); err != nil {
+		if err := a.Credit(
+			context.Background(),
+			seatAcct("billing-ref-1"),
+			one,
+			billing.WelcomeCreditKey("billing-ref-1", billing.DemoCurrency),
+		); err != nil {
 			t.Errorf("Credit call %d = %v, want nil", i+1, err)
 		}
 	}
 	zero := billing.Amount{Value: new(big.Rat), Currency: billing.DemoCurrency}
 	otherCurrency := billing.Amount{Value: big.NewRat(1, 1), Currency: "EUR"}
 	for name, call := range map[string]func() error{
-		"empty ref":      func() error { return a.Credit(context.Background(), "", one, "k") },
-		"empty key":      func() error { return a.Credit(context.Background(), "billing-ref-1", one, "") },
-		"zero amount":    func() error { return a.Credit(context.Background(), "billing-ref-1", zero, "k") },
-		"reserved key":   func() error { return a.Credit(context.Background(), "billing-ref-1", one, "pending:x") },
-		"wrong currency": func() error { return a.Credit(context.Background(), "billing-ref-1", otherCurrency, "k") },
+		"empty ref": func() error { return a.Credit(context.Background(), seatAcct(""), one, "k") },
+		"empty tenant": func() error {
+			return a.Credit(context.Background(), billing.AgentAccount{BillingRef: "billing-ref-1"}, one, "k")
+		},
+		"empty key":      func() error { return a.Credit(context.Background(), seatAcct("billing-ref-1"), one, "") },
+		"zero amount":    func() error { return a.Credit(context.Background(), seatAcct("billing-ref-1"), zero, "k") },
+		"reserved key":   func() error { return a.Credit(context.Background(), seatAcct("billing-ref-1"), one, "pending:x") },
+		"wrong currency": func() error { return a.Credit(context.Background(), seatAcct("billing-ref-1"), otherCurrency, "k") },
 	} {
 		if err := call(); err == nil {
 			t.Errorf("Credit %s: expected an error", name)
@@ -67,7 +78,7 @@ func TestFreeAdapter_CreditNoOp(t *testing.T) {
 	}
 	// The currency mismatch maps to a 4xx, not a 500, so it reports the same
 	// sentinel a mismatched refund amount does.
-	err := a.Credit(context.Background(), "billing-ref-1", otherCurrency, "k")
+	err := a.Credit(context.Background(), seatAcct("billing-ref-1"), otherCurrency, "k")
 	if !errors.Is(err, billing.ErrInvalidAmount) {
 		t.Errorf("Credit wrong currency = %v, want ErrInvalidAmount", err)
 	}
@@ -78,7 +89,7 @@ func TestFreeAdapter_ReleaseNoOp(t *testing.T) {
 	t.Parallel()
 	a := billing.FreeAdapter{}
 	for _, id := range []string{"", "bogus-id", "any-id"} {
-		if err := a.Release(context.Background(), id, ""); err != nil {
+		if err := a.Release(context.Background(), confSeat, id, ""); err != nil {
 			t.Errorf("Release(%q) = %v, want nil", id, err)
 		}
 	}
@@ -89,7 +100,7 @@ func TestFreeAdapter_ReleaseNoOp(t *testing.T) {
 func TestFreeAdapter_RefundUnsupported(t *testing.T) {
 	t.Parallel()
 	a := billing.FreeAdapter{}
-	err := a.Refund(context.Background(), "any-id", mustAmount(t, "0.05", "USD"), "dispute", "idem-1")
+	err := a.Refund(context.Background(), confSeat, "any-id", mustAmount(t, "0.05", "USD"), "dispute", "idem-1")
 	if !errors.Is(err, billing.ErrRefundUnsupported) {
 		t.Errorf("Refund = %v, want ErrRefundUnsupported", err)
 	}
@@ -102,9 +113,14 @@ func TestFreeAdapter_AuthorizeApproves(t *testing.T) {
 	a := billing.FreeAdapter{}
 
 	cases := []billing.AuthorizeRequest{
-		{TenantID: "t", BillingRef: "ag", UnitCost: billing.Amount{Value: big.NewRat(0, 1), Currency: "USD"}, Quantity: 0},
-		{TenantID: "t", BillingRef: "ag", UnitCost: billing.Amount{Value: big.NewRat(5, 100), Currency: "USD"}, Quantity: 10, Unit: "tokens"},
-		{TenantID: "t", BillingRef: "", UnitCost: billing.Amount{Value: big.NewRat(1, 1), Currency: "EUR"}, Quantity: -1},
+		{BillingRef: "ag", UnitCost: billing.Amount{Value: big.NewRat(0, 1), Currency: "USD"}, Quantity: 0},
+		{
+			BillingRef: "ag",
+			UnitCost:   billing.Amount{Value: big.NewRat(5, 100), Currency: "USD"},
+			Quantity:   10,
+			Unit:       "tokens",
+		},
+		{BillingRef: "", UnitCost: billing.Amount{Value: big.NewRat(1, 1), Currency: "EUR"}, Quantity: -1},
 	}
 	for i, req := range cases {
 		res, err := a.Authorize(context.Background(), req)
@@ -127,7 +143,7 @@ func TestFreeAdapter_AuthorizeUniqueBillingIDs(t *testing.T) {
 	a := billing.FreeAdapter{}
 	seen := make(map[string]struct{}, 64)
 	for i := 0; i < 64; i++ {
-		res, err := a.Authorize(context.Background(), billing.AuthorizeRequest{BillingRef: "ag"})
+		res, err := a.Authorize(context.Background(), billing.AuthorizeRequest{Seat: confSeat, BillingRef: "ag"})
 		if err != nil {
 			t.Fatalf("authorize %d: %v", i, err)
 		}
@@ -153,7 +169,7 @@ func TestFreeAdapter_RecordNoOp(t *testing.T) {
 		{"bogus-id", -5},
 	}
 	for _, in := range inputs {
-		if err := a.Record(context.Background(), in.id, in.qty, ""); err != nil {
+		if err := a.Record(context.Background(), confSeat, in.id, in.qty, ""); err != nil {
 			t.Errorf("Record(%q, %d) = %v, want nil", in.id, in.qty, err)
 		}
 	}
@@ -165,7 +181,7 @@ func TestFreeAdapter_GetBalanceMaxInt64USD(t *testing.T) {
 	t.Parallel()
 	a := billing.FreeAdapter{}
 	for _, agentID := range []string{"", "ag-1", "never-seen"} {
-		bal, err := a.GetBalance(context.Background(), agentID, billing.DemoCurrency)
+		bal, err := a.GetBalance(context.Background(), confSeat, agentID, billing.DemoCurrency)
 		if err != nil {
 			t.Fatalf("GetBalance(%q): %v", agentID, err)
 		}

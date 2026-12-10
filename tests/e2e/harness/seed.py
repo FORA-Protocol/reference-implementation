@@ -3,13 +3,10 @@
 The e2e catalog is this harness's own publisher feeds
 (``fixtures/catalog/{philosophy,music,sfx}.jsonl``), ingested through the
 REAL production binary ``cmd/fora-ingest`` (ParseJSONL → mapRecord, which
-canonicalizes terms through the SDK helper → signed
-``CatalogService/PushResources`` RPC; the Exchange runs the SDK's ingest-tier
-term checks).
-There is NO Python re-implementation of mapper.go and NO ``push_catalog`` of
-demo content — the binary's signed RPCs are the only catalog write. It sends one
-per submission of at most the wire bound on ``entries``; every feed here fits in
-one.
+canonicalizes terms through the SDK helper; the Exchange runs the SDK's
+ingest-tier term checks). What the binary sends, and how its exit is the
+verdict, is in ``ingest_runner``. There is NO Python re-implementation of
+mapper.go and NO ``push_catalog`` of demo content.
 
 The binary ships in the runner image at ``/usr/local/bin/fora-ingest``
 (built by the Go builder stage of ``tests/e2e/Dockerfile``); the seed shells
@@ -73,7 +70,7 @@ from .broker_purchase import resolve_request
 from .poll import poll_until
 from . import seed_agents
 from .seed_accounts import open_credit_less_accounts
-from .seed_ingest import ingest_all_feeds
+from .seed_ingest import PublisherRow, ingest_all_feeds
 from .exchanges import (
     EXCHANGE_A_DOMAIN,
     EXCHANGE_B_DOMAIN,
@@ -82,13 +79,18 @@ from .exchanges import (
     EXCHANGE_C_INTERNAL_URL,
     EXCHANGE_D_DOMAIN,
     EXCHANGE_D_INTERNAL_URL,
+    HOSTED_SEAT_HOSTS,
+    SECOND_SEAT_OF_EXCHANGE_A_DOMAIN,
+    THIRD_SEAT_OF_EXCHANGE_A_DOMAIN,
 )
 from .e2e_catalog import (
     _FIXTURES_DIR,
     CANARY_MARKER,  # noqa: F401  (re-exported for the ~40 `from .seed import` call sites)
     CATALOG_CONTRIBUTOR_ID,  # noqa: F401  (re-exported)
     CONTRIBUTOR_KEY_PATH,  # noqa: F401  (re-exported)
+    DEMO_ANNEX_DOMAIN,
     DEMO_ARCHIVE_DOMAIN,
+    DEMO_GALLERY_DOMAIN,
     DEMO_MUSIC_DOMAIN,
     DEMO_PHILOSOPHY_DOMAIN,
     DEMO_SFX_DOMAIN,
@@ -98,6 +100,7 @@ from .e2e_catalog import (
     SEAT_OF_SFX,  # noqa: F401  (re-exported)
     SeededFixture,
     _build_fixture,
+    catalog_uri,
 )
 
 # ───── Multi-exchange topology: 4 REAL exchanges, each with its own
@@ -126,6 +129,9 @@ SELFPUB_SFX_KEY_PATH = _FIXTURES_DIR / "selfpub_sfx_key.json"
 # The archive publisher has no edge: its directory is served by the
 # key-directories service, which mounts this same fixture.
 SELFPUB_ARCHIVE_KEY_PATH = _FIXTURES_DIR / "selfpub_archive_key.json"
+# The hosted seats' publishers have no edge either.
+SELFPUB_ANNEX_KEY_PATH = _FIXTURES_DIR / "selfpub_annex_key.json"
+SELFPUB_GALLERY_KEY_PATH = _FIXTURES_DIR / "selfpub_gallery_key.json"
 
 # The e2e catalog feeds, owned by this harness — see fixtures/catalog/README.md.
 # They are resolved from this package, not from the repository root, because the
@@ -139,34 +145,49 @@ CATALOG_DIR = _FIXTURES_DIR / "catalog"
 # test_guards_exchange_boot_fixtures.py holds the fixtures to this table. No tenant
 # id appears here: the tenant is the seat, one per exchange, and it is looked up
 # from the exchange that fronts the site.
-#
-# (domain, exchange identity, feed path, self-publish key)
-E2E_PUBLISHERS: tuple[tuple[str, str, Path, Path], ...] = (
-    (
-        DEMO_PHILOSOPHY_DOMAIN,
-        EXCHANGE_A_DOMAIN,
-        CATALOG_DIR / "philosophy.jsonl",
-        SELFPUB_PHILOSOPHY_KEY_PATH,
+E2E_PUBLISHERS: tuple[PublisherRow, ...] = (
+    PublisherRow(
+        domain=DEMO_PHILOSOPHY_DOMAIN,
+        exchange=EXCHANGE_A_DOMAIN,
+        feed=CATALOG_DIR / "philosophy.jsonl",
+        key=SELFPUB_PHILOSOPHY_KEY_PATH,
     ),
-    (
-        DEMO_MUSIC_DOMAIN,
-        EXCHANGE_B_DOMAIN,
-        CATALOG_DIR / "music.jsonl",
-        SELFPUB_MUSIC_KEY_PATH,
+    PublisherRow(
+        domain=DEMO_MUSIC_DOMAIN,
+        exchange=EXCHANGE_B_DOMAIN,
+        feed=CATALOG_DIR / "music.jsonl",
+        key=SELFPUB_MUSIC_KEY_PATH,
     ),
-    (
-        DEMO_SFX_DOMAIN,
-        EXCHANGE_C_DOMAIN,
-        CATALOG_DIR / "sfx.jsonl",
-        SELFPUB_SFX_KEY_PATH,
+    PublisherRow(
+        domain=DEMO_SFX_DOMAIN,
+        exchange=EXCHANGE_C_DOMAIN,
+        feed=CATALOG_DIR / "sfx.jsonl",
+        key=SELFPUB_SFX_KEY_PATH,
     ),
-    (
-        DEMO_ARCHIVE_DOMAIN,
-        EXCHANGE_D_DOMAIN,
-        CATALOG_DIR / "archive.jsonl",
-        SELFPUB_ARCHIVE_KEY_PATH,
+    PublisherRow(
+        domain=DEMO_ARCHIVE_DOMAIN,
+        exchange=EXCHANGE_D_DOMAIN,
+        feed=CATALOG_DIR / "archive.jsonl",
+        key=SELFPUB_ARCHIVE_KEY_PATH,
+    ),
+    PublisherRow(
+        domain=DEMO_ANNEX_DOMAIN,
+        exchange=SECOND_SEAT_OF_EXCHANGE_A_DOMAIN,
+        feed=CATALOG_DIR / "annex.jsonl",
+        key=SELFPUB_ANNEX_KEY_PATH,
+    ),
+    PublisherRow(
+        domain=DEMO_GALLERY_DOMAIN,
+        exchange=THIRD_SEAT_OF_EXCHANGE_A_DOMAIN,
+        feed=CATALOG_DIR / "gallery.jsonl",
+        key=SELFPUB_GALLERY_KEY_PATH,
     ),
 )
+
+# The seats the Broker's registry file leaves out: the seed puts a catalog on
+# them but does not wait for the Broker to route to them, because a test
+# publishes them to the Broker at runtime.
+UNREGISTERED_SEATS = frozenset({THIRD_SEAT_OF_EXCHANGE_A_DOMAIN})
 
 
 def _wait_exchange_ready(exchange_host_url: str, timeout_seconds: float = 20.0) -> None:
@@ -199,7 +220,7 @@ def _first_uri(feed: Path) -> str:
     """The catalog URI of the first entry in ``feed``."""
     with feed.open() as lines:
         entry = json.loads(next(lines))
-    return f"http://{entry['domain']}{entry['path']}"
+    return catalog_uri(entry["domain"], entry["path"])
 
 
 def wait_until_broker_routes(broker: BrokerClient) -> None:
@@ -220,7 +241,13 @@ def wait_until_broker_routes(broker: BrokerClient) -> None:
     passes its own agent's (``fresh_agent.broker``); the seed passes the client of
     an agent it mints for the wait.
     """
-    pending = {exchange: _first_uri(feed) for _d, exchange, feed, _k in E2E_PUBLISHERS}
+    pending = {
+        row.exchange: _first_uri(row.feed)
+        for row in E2E_PUBLISHERS
+        if row.exchange not in UNREGISTERED_SEATS
+        # A host run ingests no hosted seat's feed (see seed_stack).
+        and (admin_plane_reachable() or row.exchange not in HOSTED_SEAT_HOSTS)
+    }
     last: dict[str, str | None] = {}
 
     def routed() -> bool:
@@ -275,11 +302,25 @@ def seed_stack(
         EXCHANGE_C_DOMAIN: exchange_c_host_url or EXCHANGE_C_INTERNAL_URL,
         EXCHANGE_D_DOMAIN: exchange_d_host_url or EXCHANGE_D_INTERNAL_URL,
     }
+    # exchange-a's hosted seats run in exchange-a's process, so exchange-a's own
+    # health covers them.
     for url in url_by_exchange.values():
         _wait_exchange_ready(url)
 
+    publishers = E2E_PUBLISHERS
+    url_by_seller = dict(url_by_exchange)
     if admin_plane_reachable():
         open_credit_less_accounts(url_by_exchange, seed_agents.CREDIT_LESS_BUYER)
+        # In-network, each hosted seat is called by its own name over https on
+        # exchange-a's port, the way the console calls it; the capture proxy
+        # forwards it to exchange-a, which selects the seat by the Host. They take
+        # a catalog push like any seat.
+        url_by_seller |= {seat: f"https://{seat}:8081" for seat in HOSTED_SEAT_HOSTS}
+    else:
+        # A host run reaches exchange-a through a mapped 127.0.0.1 port, which
+        # names no seat, and fora-ingest cannot set another Host. So a host run
+        # leaves the hosted seats' feeds out, and their tests skip there.
+        publishers = tuple(p for p in E2E_PUBLISHERS if p.exchange not in HOSTED_SEAT_HOSTS)
 
-    ingest_all_feeds(url_by_exchange, E2E_PUBLISHERS)
+    ingest_all_feeds(url_by_seller, publishers)
     return _build_fixture()

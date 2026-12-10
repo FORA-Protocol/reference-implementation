@@ -35,6 +35,7 @@ Changing config means rebuilding the zip and re-applying.
 | `zone_id` | Route 53 zone id for the certificate's DNS-validation record | — |
 | `origin_domain` | Custom origin CloudFront fetches verified content from (must serve TLS for its own name) | — |
 | `price_class` | CloudFront price class | `"PriceClass_100"` |
+| `s3_origin` | Optional private S3 origin (`bucket_regional_domain_name`) for the paths matching `path_patterns`, one ordered behavior per pattern, read through an origin access control and gated by the same function. The caller owns the bucket policy (grant `cloudfront.amazonaws.com` `s3:GetObject`, conditioned on `distribution_arn`) | `null` |
 
 ## Outputs
 
@@ -45,9 +46,17 @@ Changing config means rebuilding the zip and re-applying.
 | `distribution_id` | For invalidations and console lookups |
 | `lambda_qualified_arn` | The published (versioned) ARN CloudFront runs |
 | `certificate_arn` | The validated ACM certificate |
+| `distribution_arn` | For the `s3_origin` bucket policy's `AWS:SourceArn` condition |
 
 ## Design decisions encoded here
 
+- **An `s3_origin` adds one ordered behavior per path pattern and nothing
+  else**: each carries the same viewer-request association as the default
+  behavior, so an S3 path the function sells needs a signed URL exactly like
+  an origin path. It has no origin
+  request policy, because S3 needs no viewer header, query string or cookie,
+  and CloudFront signs the bucket request itself. Left `null`, the
+  distribution renders exactly as before.
 - **One default cache behavior, no `/.well-known/*` bypass**: the shared app
   handles the well-known routes before its bot gate (the publisher's own
   `fora.json` and `rsl.txt` are handed back to CloudFront, which fetches them

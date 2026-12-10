@@ -70,9 +70,9 @@ func (s *EvidenceReadService) TransactionEvidenceCrossTenant(
 	if err != nil {
 		return EvidenceView{}, evidenceReadErr(err, transactionID)
 	}
-	// admin:cross_tenant — the transaction-log row is read without a tenant
-	// filter too.
-	return s.assemble(ctx, evidence, s.transactions.ByID)
+	// admin:cross_tenant — the transaction-log row and the obligation are read
+	// without a tenant filter too.
+	return s.assemble(ctx, evidence, s.transactions.ByID, s.obligations.ByTransactionCrossTenant)
 }
 
 // TransactionEvidenceForPublisher returns the evidence view for one of the
@@ -97,9 +97,13 @@ func (s *EvidenceReadService) TransactionEvidenceForPublisher(
 	if err != nil {
 		return EvidenceView{}, evidenceReadErr(err, transactionID)
 	}
-	return s.assemble(ctx, evidence, func(ctx context.Context, id string) (repo.TransactionRecord, error) {
-		return s.transactions.ByTenantAndID(ctx, tenantID, id)
-	})
+	return s.assemble(ctx, evidence,
+		func(ctx context.Context, id string) (repo.TransactionRecord, error) {
+			return s.transactions.ByTenantAndID(ctx, tenantID, id)
+		},
+		func(ctx context.Context, id string) (repo.Obligation, error) {
+			return s.obligations.ByTenantAndTransaction(ctx, tenantID, id)
+		})
 }
 
 // errNoEvidence is the not-found answer of both evidence reads, for a
@@ -119,13 +123,17 @@ func evidenceReadErr(err error, transactionID string) error {
 // transactionRead reads a transaction-log row by id under its caller's scope.
 type transactionRead func(ctx context.Context, transactionID string) (repo.TransactionRecord, error)
 
+// obligationRead reads a transaction's obligation under its caller's scope.
+type obligationRead func(ctx context.Context, transactionID string) (repo.Obligation, error)
+
 // assemble reads the transaction-log row and the obligation beside an evidence
 // row the caller has already read under its own scope. The caller also
-// chooses the transaction-log read, so that read runs in the same scope. The
-// obligation table carries no tenant: its rows are reached only through the
-// transaction id the scoped reads above returned.
+// chooses the transaction-log read and the obligation read, so both run in the
+// same scope. The obligation table carries no tenant column: the tenant-scoped
+// obligation read filters through the transaction row.
 func (s *EvidenceReadService) assemble(
-	ctx context.Context, evidence repo.EvidenceRecord, readTransaction transactionRead,
+	ctx context.Context, evidence repo.EvidenceRecord,
+	readTransaction transactionRead, readObligation obligationRead,
 ) (EvidenceView, error) {
 	transactionID := evidence.TransactionID
 	transaction, err := readTransaction(ctx, transactionID)
@@ -143,7 +151,7 @@ func (s *EvidenceReadService) assemble(
 
 	view := EvidenceView{Evidence: evidence, Transaction: transaction}
 
-	obligation, err := s.obligations.ByTransaction(ctx, transactionID)
+	obligation, err := readObligation(ctx, transactionID)
 	switch {
 	case errors.Is(err, repo.ErrObligationNotFound):
 		// Left nil: the transaction minted no obligation.

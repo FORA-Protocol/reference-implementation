@@ -4,7 +4,7 @@ package transport_test
 
 // Fixture ARRANGEMENT for the Exchange integration suite: seeding agents and
 // tenants, and minting the signed clients that act as them. Split out of
-// integration_helper_test.go to keep both files inside the 800-line test cap.
+// integration_helper_test.go to keep both files shorter.
 //
 // Agents are seeded through the production repository surface (repo.AgentRepo),
 // publisher sites through repotest, which drives the registration write ports,
@@ -22,6 +22,7 @@ import (
 
 	connect "connectrpc.com/connect"
 	foraconnect "github.com/FORA-Protocol/protocol/gen/go/fora/v1/forav1connect"
+	"github.com/FORA-Protocol/protocol/sdk/go/resolvers"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -32,12 +33,13 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo/repotest"
 )
 
-// agentDirectoryURL mirrors the anchored WBA directory agentreg pins a key from
-// (registry.RegisterFromDirectory resolves exactly this shape), so seeded agents
-// carry the same key provenance production records rather than a NULL that would
-// make provenance assertions vacuous.
+// agentDirectoryURL is the discovery URL agentreg records for an agent whose key
+// it pins from the agent's own WBA directory: registry.RegisterFromDirectory
+// builds it with the same SDK call. Seeded agents therefore carry the key
+// provenance production records rather than a NULL that would make provenance
+// assertions vacuous.
 func agentDirectoryURL(agentID string) string {
-	return "https://" + agentID + "/.well-known/http-message-signatures-directory"
+	return resolvers.WBADirectoryURL("https", agentID)
 }
 
 // seedAgent registers one agent row: its directory identity, its REAL public key
@@ -97,14 +99,16 @@ func (h *testHarness) addCallerWithKey(
 // it via addCaller. Returns the new tenant_id + the new caller's
 // ExchangeService client.
 //
-// The push path sells as exactly one seat, so nothing here can push. This exists
-// for the tests that need a second tenant_id to prove a tenant-scoped read does
-// not cross it — obligations, evidence, reporting policy — and those write their
-// rows through the repositories, not through a push.
+// The seat lists no site and the harness manifests authorize only the harness
+// seat, so a push to it is refused. A test that pushes to both seats uses
+// newServedTenantPair, which adds the listing and the manifest entry.
 //
 // The seat's domain is derived from the slug, never from harnessExchangeDomain:
 // that value is the default seat's and tenants.domain is UNIQUE.
-func (h *testHarness) addTenant(t *testing.T, tenantSlug, agentID string) (tenantID string, client foraconnect.ExchangeServiceClient) {
+func (h *testHarness) addTenant(
+	t *testing.T,
+	tenantSlug, agentID string,
+) (tenantID string, client foraconnect.ExchangeServiceClient) {
 	t.Helper()
 	tenantID = "t_" + tenantSlug
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -121,7 +125,15 @@ func (h *testHarness) addTenant(t *testing.T, tenantSlug, agentID string) (tenan
 // tenant through the production relay-policy repository port.
 func (h *testHarness) enableBrokerRelay(t *testing.T, tenantID string) {
 	t.Helper()
-	n, err := repo.NewTenantRelayPolicyRepo(h.queries).SetAllowBrokerRelay(h.ctx, tenantID, true)
+	h.setBrokerRelay(t, tenantID, true)
+}
+
+// setBrokerRelay sets tenants.allow_broker_relay for the given tenant through
+// the production relay-policy repository port. No public route writes the flag,
+// so this is the arrange path every relay-policy test shares.
+func (h *testHarness) setBrokerRelay(t *testing.T, tenantID string, allow bool) {
+	t.Helper()
+	n, err := repo.NewTenantRelayPolicyRepo(h.queries).SetAllowBrokerRelay(h.ctx, tenantID, allow)
 	if err != nil {
 		t.Fatalf("set allow_broker_relay: %v", err)
 	}

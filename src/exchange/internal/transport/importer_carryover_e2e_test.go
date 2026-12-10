@@ -93,7 +93,7 @@ func TestImporter_StoredDataItCannotPushAgainFailsTheListing(t *testing.T) {
 			before := storedPage(t, r.h, stored)
 			fresh := sitePages(1)[0]
 			r.sitemap.serve(sitemaptest.Urlset(stored, fresh))
-			proxy := r.viaProxy(nil)
+			proxy := r.viaProxy()
 
 			out := r.run()
 			want(t, out, repo.ImportOutcome{Outcome: repo.ImportOutcomeFailed})
@@ -140,7 +140,7 @@ func TestImporter_LeavesARowItCannotPushUnderItsOwnID(t *testing.T) {
 func TestImporter_UnreadableCatalogFailsTheListing(t *testing.T) {
 	r := newImportRig(t, nil)
 	r.sitemap.serve(sitemaptest.Urlset(sitePages(2)...))
-	proxy := r.viaProxy(nil)
+	proxy := r.viaProxy()
 	r.deps.Pages = repo.NewSitePagesRepo(sqlc.New(closedPool(t)))
 
 	out := r.run()
@@ -169,7 +169,13 @@ func TestImporter_APageWithTwoRowsIsLeftAlone(t *testing.T) {
 	r.sitemap.serve(sitemaptest.Urlset(current))
 
 	want(t, r.run(), repo.ImportOutcome{Outcome: repo.ImportOutcomeComplete, Entries: 1, Skipped: 1})
-	if after := []repo.StoredPage{storedPage(t, r.h, current), storedPage(t, r.h, earlier)}; !reflect.DeepEqual(after, before) {
+	if after := []repo.StoredPage{
+		storedPage(t, r.h, current),
+		storedPage(t, r.h, earlier),
+	}; !reflect.DeepEqual(
+		after,
+		before,
+	) {
 		t.Fatalf("the rows of a page with two were changed: %+v, were %+v", after, before)
 	}
 	if got := r.pricing(current).GetRate(); got != handRate {

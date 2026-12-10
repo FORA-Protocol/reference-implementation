@@ -24,6 +24,7 @@ func confCrossAccountHold(t *testing.T, f adapterFactory) {
 	const sharedKey = "shared-key"
 	authFor := func(ref string) string {
 		res, err := a.Authorize(ctx, billing.AuthorizeRequest{
+			Seat:       confSeat,
 			BillingRef: ref, UnitCost: mustAmount(t, "0.05", "USD"), Quantity: 10,
 			IdempotencyKey: sharedKey, ResourceOwnerID: confResourceOwner,
 		})
@@ -38,10 +39,10 @@ func confCrossAccountHold(t *testing.T, f adapterFactory) {
 		t.Fatalf("two accounts sharing key %q collided on one hold id %q", sharedKey, idA)
 	}
 	// Each Record settles only its own account: 0.50 off each of the two 10.00 balances.
-	if err := a.Record(ctx, idA, 10, "rec-a"); err != nil {
+	if err := a.Record(ctx, confSeat, idA, 10, "rec-a"); err != nil {
 		t.Fatalf("record ag-a: %v", err)
 	}
-	if err := a.Record(ctx, idB, 10, "rec-b"); err != nil {
+	if err := a.Record(ctx, confSeat, idB, 10, "rec-b"); err != nil {
 		t.Fatalf("record ag-b: %v", err)
 	}
 	assertBalanceFor(t, a, "ag-a", "9.50")

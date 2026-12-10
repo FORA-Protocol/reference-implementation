@@ -18,6 +18,13 @@ X-Request-ID the test chose, which the Broker copies onto every request it sends
 for the agent's call. Requests of another test, or sent before the watch began,
 are never read.
 
+One check reads past the scope. A call that must send nothing at all cannot be
+checked by scope, because a request can carry nothing of the test's.
+:meth:`Traffic.caller_sends_nothing` therefore reads every request one service
+sends while the call runs. That is the test's own traffic only while no other
+test drives the stack, so the check fails at once under more than one
+pytest-xdist worker.
+
 **What a test reads.** Each :class:`CapturedRequest` carries the bytes as they
 arrived (method, request target, headers, body), the party it was sent to, the
 compose service that sent it, and for a FORA RPC the request message decoded from
@@ -33,10 +40,20 @@ seen a request of the same scope arrive on the same leg, so an empty answer cann
 mean the proxy was bypassed; ``harness/test_capture_proxy.py`` proves each leg
 runs through it.
 
-**Either leg.** The proxy is also the stack's one TLS endpoint, so a request may
-arrive over https on 443 as well as over plain http on the party's own port. It
-is recorded the same way, with ``scheme`` naming the leg; ``target`` is the Host
-the caller named, which carries no port on the https leg.
+**Faults.** :meth:`CaptureProxy.dropping` makes one party look unreachable to
+one sender for the length of a block: the proxy records and drops the requests
+it names, one kind of request to one party carrying one header value, and
+forwards everything else. :meth:`CaptureProxy.holding` makes the party slow to
+answer one of those requests instead: the proxy keeps the Nth that also carries
+a given string, such as one site's domain, and forwards the rest. The importer's
+catalog pushes to one seat are the case both exist for: in this stack only the
+importer labels its pushes, so no other sender's request is touched.
+
+**Behind the TLS front.** Every request reaches the proxy through the stack's TLS
+front, which terminates TLS and names the client's scheme and address. It is
+recorded with ``scheme`` naming the scheme the client used, ``caller`` naming
+the client, and ``target`` the Host the client named, which carries no port when
+the client named none.
 
 In-network only: the proxy publishes no host port, and the services reach it by
 names only the compose network resolves.
@@ -45,6 +62,7 @@ names only the compose network resolves.
 from __future__ import annotations
 
 import base64
+import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -77,7 +95,7 @@ class CapturedRequest:
     """One request as it reached the proxy, on its way from ``caller`` to ``target``."""
 
     seq: int
-    #: The leg it arrived on: "http", or "https" on the proxy's TLS listener.
+    #: The scheme the client used, as the TLS front reports it.
     scheme: str
     #: The party the request was sent to, as the host:port its caller addressed.
     target: str
@@ -93,6 +111,11 @@ class CapturedRequest:
     message: dict[str, Any] | None
     #: Why a body sent to a FORA RPC was not decoded; "" when it was, or is no RPC.
     decode_problem: str
+    #: Whether a fault armed through :meth:`CaptureProxy.dropping` dropped the
+    #: request instead of forwarding it.
+    dropped: bool
+    #: Whether a fault armed through :meth:`CaptureProxy.holding` held the request.
+    held: bool
 
     def header_values(self, name: str) -> list[str]:
         """Every value of header ``name``, in arrival order."""
@@ -138,10 +161,24 @@ class CaptureProxy:
     def watch(self, scope: str) -> Traffic:
         """The requests carrying ``scope`` from now on: the test's own agent host, or its request id."""
         assert scope, "a watch needs a scope only this test's requests carry"
-        return Traffic(self, scope, after=int(self._get("/latest", {})["latest"]))
+        return Traffic(self, scope, after=self.latest())
+
+    def latest(self) -> int:
+        """The sequence number of the latest request recorded, where a window begins."""
+        return int(self._get("/latest", {})["latest"])
+
+    def captured(self, scope: str, *, after: int) -> list[CapturedRequest]:
+        """The requests carrying ``scope`` that arrived after ``after``; all of them for ""."""
+        raw = self.read(scope, after=after)
+        if not raw:
+            return []
+        services = project_services()
+        return [_captured(record, services) for record in raw]
 
     def read(self, scope: str, *, after: int) -> list[dict[str, Any]]:
         """The raw records carrying ``scope`` that arrived after sequence number ``after``.
+
+        An empty ``scope`` reads every record, as the proxy matches "" everywhere.
 
         Refuses a window whose first records were evicted, so a reader never takes
         a missing record for one that was not sent.
@@ -152,6 +189,63 @@ class CaptureProxy:
             f"{window['oldest']}"
         )
         return list(window["records"])
+
+    @contextmanager
+    def dropping(
+        self, model: type[BaseModel], *, target: str, header: str, value: str
+    ) -> Iterator[None]:
+        """Drop every ``model`` request to ``target`` that carries ``header: value``, for the block.
+
+        The proxy records each such request with ``dropped`` set and closes the
+        front's connection without an answer, as it does for a party it cannot
+        reach. Every other request is forwarded as usual: one sent elsewhere, of
+        another kind, or without that header value. The fault is disarmed however
+        the block ends.
+        """
+        with self._armed(_fault(model, target=target, header=header, value=value)):
+            yield
+
+    @contextmanager
+    def holding(
+        self,
+        model: type[BaseModel],
+        *,
+        target: str,
+        header: str,
+        value: str,
+        contains: str,
+        nth: int,
+        seconds: int,
+    ) -> Iterator[None]:
+        """Hold the ``nth`` ``model`` request to ``target`` carrying ``header: value`` and ``contains``.
+
+        The proxy forwards every other such request as usual, and records the
+        ``nth`` with ``held`` set and keeps it for ``seconds``. If the client gives
+        up first, the proxy closes the front's connection without an answer and the
+        request never reaches its party; if the time runs out first, the request is
+        forwarded, as to a party that answers late. The count starts when the block
+        does, and the fault is disarmed however the block ends.
+        """
+        fault = _fault(model, target=target, header=header, value=value)
+        fault |= {"contains": contains, "hold": {"nth": nth, "seconds": seconds}}
+        with self._armed(fault):
+            yield
+
+    @contextmanager
+    def _armed(self, fault: dict[str, Any]) -> Iterator[None]:
+        """Arm ``fault`` on the proxy for the block, and disarm it however the block ends."""
+        armed = httpx.post(f"{self.control_url}/faults", json=fault, timeout=_TIMEOUT_SEC)
+        assert armed.status_code == httpx.codes.CREATED, (
+            f"the capture proxy refused the fault {fault}: {armed.status_code} {armed.text}"
+        )
+        fault_id = armed.json()["id"]
+        try:
+            yield
+        finally:
+            disarmed = httpx.delete(f"{self.control_url}/faults/{fault_id}", timeout=_TIMEOUT_SEC)
+            assert disarmed.status_code == httpx.codes.NO_CONTENT, (
+                f"the capture proxy did not disarm fault {fault_id}: {disarmed.status_code}"
+            )
 
     def _get(self, path: str, params: dict[str, str | int]) -> dict[str, Any]:
         response = httpx.get(f"{self.control_url}{path}", params=params, timeout=_TIMEOUT_SEC)
@@ -172,11 +266,11 @@ class Traffic:
 
     def requests(self) -> list[CapturedRequest]:
         """Every request in the window so far, in arrival order."""
-        raw = self.proxy.read(self.scope, after=self.after)
-        if not raw:
-            return []
-        services = project_services()
-        return [_captured(record, services) for record in raw]
+        return self.proxy.captured(self.scope, after=self.after)
+
+    def paths(self, *, caller: str, target: str) -> list[str]:
+        """The request target of each request ``caller`` sent ``target`` so far, in arrival order."""
+        return [r.path for r in self.requests() if r.caller == caller and r.target == target]
 
     def carrying(
         self, model: type[BaseModel], *, target: str | None = None, caller: str | None = None
@@ -231,6 +325,32 @@ class Traffic:
         sent = self.carrying(model, caller=caller)
         assert len(sent) == before, f"{what}: it sent {sent[before:]}"
 
+    @contextmanager
+    def caller_sends_nothing(self, caller: str, *, what: str) -> Iterator[None]:
+        """Assert that ``caller`` sends no request at all through the proxy while the block runs.
+
+        Every request ``caller`` sends in that time counts, whatever it carries and
+        whoever it is for, so a request that carries nothing of this scope is seen
+        too. That holds only while this test is the only one driving the stack, and
+        the check fails at once when pytest-xdist runs more than one worker. A request
+        from ``caller`` in this scope is awaited first, so the proxy is known to sit
+        in that caller's path.
+        """
+        workers = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))
+        assert workers == 1, (
+            f"{what}: the check reads every request {caller} sends, which is this test's "
+            f"own only while one test runs at a time; pytest-xdist runs {workers} workers"
+        )
+        poll_until(
+            lambda: [request for request in self.requests() if request.caller == caller],
+            DEFAULT_DEADLINE_S,
+            failure=lambda: f"no request from {caller} carrying {self.scope} reached the proxy",
+        )
+        start = self.proxy.latest()
+        yield
+        sent = [r for r in self.proxy.captured("", after=start) if r.caller == caller]
+        assert not sent, f"{what}: {caller} sent {[(r.method, r.target, r.path) for r in sent]}"
+
 
 def _describe_wait(
     model: type[BaseModel],
@@ -262,6 +382,11 @@ def _caller(record: dict[str, Any], services: dict[str, str]) -> str:
     return services.get(record["caller_address"], "")
 
 
+def _fault(model: type[BaseModel], *, target: str, header: str, value: str) -> dict[str, Any]:
+    """The fields every fault names: one kind of request to one party, carrying one header value."""
+    return {"target": target, "message_type": _type_name(model), "header": header, "value": value}
+
+
 def _captured(record: dict[str, Any], services: dict[str, str]) -> CapturedRequest:
     return CapturedRequest(
         seq=int(record["seq"]),
@@ -275,4 +400,6 @@ def _captured(record: dict[str, Any], services: dict[str, str]) -> CapturedReque
         message_type=record.get("message_type", ""),
         message=record.get("message"),
         decode_problem=record.get("decode_problem", ""),
+        dropped=bool(record.get("dropped", False)),
+        held=bool(record.get("held", False)),
     )

@@ -17,19 +17,25 @@ import (
 func confCreditFundsSpendable(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := f.new(conformanceSeed{})
-	if err := a.EnsureAgentAccount(ctx, "ag"); err != nil {
+	if err := a.EnsureAgentAccount(ctx, seatAcct("ag")); err != nil {
 		t.Fatalf("ensure account: %v", err)
 	}
-	if err := a.Credit(ctx, "ag", mustAmount(t, "1.00", "USD"), billing.WelcomeCreditKey("ag", confCurrency)); err != nil {
+	if err := a.Credit(
+		ctx,
+		seatAcct("ag"),
+		mustAmount(t, "1.00", "USD"),
+		billing.WelcomeCreditKey("ag", confCurrency),
+	); err != nil {
 		t.Fatalf("credit: %v", err)
 	}
 	assertBalance(t, a, "1.00")
 	id := authHold(t, a, 20, "k-spend") // reserve 0.05 * 20 = the full 1.00
-	if err := a.Record(ctx, id, 20, "k-spend-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 20, "k-spend-rec"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	assertBalance(t, a, "0.00")
 	authDenied(t, a, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.05", "USD"), Quantity: 1,
 		IdempotencyKey: "k-over", ResourceOwnerID: confResourceOwner,
 	})
@@ -40,10 +46,10 @@ func confCreditFundsSpendable(t *testing.T, f adapterFactory) {
 func confCreditSameKeyNoDouble(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := f.new(conformanceSeed{})
-	if err := a.Credit(ctx, "ag", mustAmount(t, "1.00", "USD"), "k-wel"); err != nil {
+	if err := a.Credit(ctx, seatAcct("ag"), mustAmount(t, "1.00", "USD"), "k-wel"); err != nil {
 		t.Fatalf("credit 1: %v", err)
 	}
-	if err := a.Credit(ctx, "ag", mustAmount(t, "2.00", "USD"), "k-wel"); err != nil {
+	if err := a.Credit(ctx, seatAcct("ag"), mustAmount(t, "2.00", "USD"), "k-wel"); err != nil {
 		t.Fatalf("credit replay (same key) must be a no-op success, got %v", err)
 	}
 	assertBalance(t, a, "1.00")
@@ -55,10 +61,10 @@ func confCreditSameKeyNoDouble(t *testing.T, f adapterFactory) {
 func confCreditDistinctKeys(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := f.new(conformanceSeed{})
-	if err := a.Credit(ctx, "ag", mustAmount(t, "1.00", "USD"), "k-w1"); err != nil {
+	if err := a.Credit(ctx, seatAcct("ag"), mustAmount(t, "1.00", "USD"), "k-w1"); err != nil {
 		t.Fatalf("credit 1: %v", err)
 	}
-	if err := a.Credit(ctx, "ag", mustAmount(t, "0.50", "USD"), "k-w2"); err != nil {
+	if err := a.Credit(ctx, seatAcct("ag"), mustAmount(t, "0.50", "USD"), "k-w2"); err != nil {
 		t.Fatalf("credit 2: %v", err)
 	}
 	assertBalance(t, a, "1.50")
@@ -76,23 +82,24 @@ func confCreditDistinctKeys(t *testing.T, f adapterFactory) {
 func confCreditBadArgs(t *testing.T, f adapterFactory) {
 	ctx := context.Background()
 	a := f.new(conformanceSeed{})
-	if err := a.EnsureAgentAccount(ctx, "ag"); err != nil {
+	if err := a.EnsureAgentAccount(ctx, seatAcct("ag")); err != nil {
 		t.Fatalf("ensure account: %v", err)
 	}
 	one := mustAmount(t, "1.00", "USD")
 	for name, call := range map[string]func() error{
-		"empty ref":            func() error { return a.Credit(ctx, "", one, "k") },
-		"empty key":            func() error { return a.Credit(ctx, "ag", one, "") },
-		"nil amount":           func() error { return a.Credit(ctx, "ag", billing.Amount{Currency: "USD"}, "k") },
-		"zero amount":          func() error { return a.Credit(ctx, "ag", mustAmount(t, "0.00", "USD"), "k") },
-		"negative amount":      func() error { return a.Credit(ctx, "ag", mustAmount(t, "-1.00", "USD"), "k") },
-		"empty currency":       func() error { return a.Credit(ctx, "ag", billing.Amount{Value: one.Value}, "k") },
-		"mismatched currency":  func() error { return a.Credit(ctx, "ag", mustAmount(t, "1.00", "EUR"), "k") },
-		"reserved key pending": func() error { return a.Credit(ctx, "ag", one, "pending:ag:k:0") },
-		"reserved key post":    func() error { return a.Credit(ctx, "ag", one, "post:abc") },
-		"reserved key void":    func() error { return a.Credit(ctx, "ag", one, "void:abc") },
-		"reserved key fee":     func() error { return a.Credit(ctx, "ag", one, "fee:abc") },
-		"reserved key refund":  func() error { return a.Credit(ctx, "ag", one, "refund:abc") },
+		"empty ref":            func() error { return a.Credit(ctx, seatAcct(""), one, "k") },
+		"empty tenant":         func() error { return a.Credit(ctx, billing.AgentAccount{BillingRef: "ag"}, one, "k") },
+		"empty key":            func() error { return a.Credit(ctx, seatAcct("ag"), one, "") },
+		"nil amount":           func() error { return a.Credit(ctx, seatAcct("ag"), billing.Amount{Currency: "USD"}, "k") },
+		"zero amount":          func() error { return a.Credit(ctx, seatAcct("ag"), mustAmount(t, "0.00", "USD"), "k") },
+		"negative amount":      func() error { return a.Credit(ctx, seatAcct("ag"), mustAmount(t, "-1.00", "USD"), "k") },
+		"empty currency":       func() error { return a.Credit(ctx, seatAcct("ag"), billing.Amount{Value: one.Value}, "k") },
+		"mismatched currency":  func() error { return a.Credit(ctx, seatAcct("ag"), mustAmount(t, "1.00", "EUR"), "k") },
+		"reserved key pending": func() error { return a.Credit(ctx, seatAcct("ag"), one, "pending:ag:k:0") },
+		"reserved key post":    func() error { return a.Credit(ctx, seatAcct("ag"), one, "post:abc") },
+		"reserved key void":    func() error { return a.Credit(ctx, seatAcct("ag"), one, "void:abc") },
+		"reserved key fee":     func() error { return a.Credit(ctx, seatAcct("ag"), one, "fee:abc") },
+		"reserved key refund":  func() error { return a.Credit(ctx, seatAcct("ag"), one, "refund:abc") },
 	} {
 		if err := call(); err == nil {
 			t.Errorf("%s: expected an error", name)
@@ -100,7 +107,7 @@ func confCreditBadArgs(t *testing.T, f adapterFactory) {
 	}
 	// A mismatched currency is an input fault, so it reports ErrInvalidAmount
 	// and the service maps it to a 4xx instead of a 500.
-	if err := a.Credit(ctx, "ag", mustAmount(t, "1.00", "EUR"), "k"); !errors.Is(err, billing.ErrInvalidAmount) {
+	if err := a.Credit(ctx, seatAcct("ag"), mustAmount(t, "1.00", "EUR"), "k"); !errors.Is(err, billing.ErrInvalidAmount) {
 		t.Errorf("mismatched currency = %v, want ErrInvalidAmount", err)
 	}
 	assertBalance(t, a, "0.00")

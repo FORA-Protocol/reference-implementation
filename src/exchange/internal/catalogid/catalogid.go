@@ -15,10 +15,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-)
 
-// schemeSeparator ends the scheme of every catalog URI.
-const schemeSeparator = "://"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/catalogfeed"
+)
 
 // Page is a catalog page as a push names it: the seat its row is stored
 // under, the site and path it lives at, and the publisher's own id for it. It
@@ -37,25 +36,29 @@ type Page struct {
 }
 
 // Key is the page's address without a scheme: the domain, then the path,
-// exactly as pushed. Nothing is parsed, decoded or case-folded. The Exchange
-// stores a page's URI by concatenating these same bytes, so two spellings of
-// one path are two pages, and a comparison on anything but the bytes would
-// call a stored page new.
+// exactly as pushed. Nothing is parsed, decoded or case-folded. It is
+// catalogfeed.ResourceKey, the bytes catalogfeed.ResourceURI stores a page
+// under, so two spellings of one path are two pages, and a comparison on
+// anything but the bytes would call a stored page new.
 func (p Page) Key() string {
-	return p.Domain + p.Path
+	return catalogfeed.ResourceKey(p.Domain, p.Path)
 }
 
-// URI is the address the page is stored and sold under: the scheme, "://",
-// then the key.
-func (p Page) URI(scheme string) string {
-	return scheme + schemeSeparator + p.Key()
+// URI is the address the page is stored and sold under: https, "://", then the
+// key. catalogfeed.ResourceURI builds it, the same builder the Broker's search
+// index uses, so a search match names the URI this row is stored under.
+func (p Page) URI() string {
+	return catalogfeed.ResourceURI(p.Domain, p.Path)
 }
 
 // ResourceID is the key of the page's catalog row. It is scoped to the seat
 // AND to the site the page belongs to, so a resource id can never collide
 // across either: a contributor for one site cannot address -- and so cannot
 // overwrite -- another site's row, even when both sites sell through the same
-// seat. The seat comes first. Row.ContentID strips it as an exact prefix
+// seat. That holds because the catalog push stores a page only when its URI
+// names Domain as its host, which is the host its contributor was authorized
+// for; a Domain the URI did not name would key the row to a site nobody
+// checked. The seat comes first. Row.ContentID strips it as an exact prefix
 // rather than splitting on ':', so it reads back correctly even though nothing
 // forbids a ':' in the id an operator gives a seat.
 //
@@ -73,9 +76,9 @@ func (p Page) URI(scheme string) string {
 // and upserts in place, instead of minting a new resource id that would falsely
 // collide with the incumbent under the URI-ownership gate. A URI-keyed id needs
 // no site prefix because the URI already contains the domain.
-func (p Page) ResourceID(scheme string) string {
+func (p Page) ResourceID() string {
 	if p.ContentID == "" {
-		return p.TenantID + ":" + p.URI(scheme)
+		return p.TenantID + ":" + p.URI()
 	}
 	return p.TenantID + ":" + p.Domain + ":" + p.ContentID
 }
@@ -92,13 +95,11 @@ type Row struct {
 // under an earlier identity scheme.
 var ErrUnrecognizedResourceID = errors.New("catalogid: resource id is not one this Exchange builds for the row's URI")
 
-// Key is the row's address without a scheme -- its URI with the leading
-// "<scheme>://" removed -- to compare with Page.Key. Whatever the scheme was,
-// the rest of the URI is the key the push concatenated; it is never parsed or
-// decoded. It reports false for a URI that carries no scheme.
+// Key is the row's address without a scheme, to compare with Page.Key:
+// catalogfeed.ResourceKeyOf, the inverse of the builder the row was stored
+// under. It reports false for a URI that carries no scheme.
 func (r Row) Key() (string, bool) {
-	_, key, ok := strings.Cut(r.URI, schemeSeparator)
-	return key, ok
+	return catalogfeed.ResourceKeyOf(r.URI)
 }
 
 // ContentID recovers the content id the row was pushed with, the inverse of

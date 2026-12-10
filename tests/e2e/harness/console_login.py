@@ -19,7 +19,9 @@ from html import unescape
 from urllib.parse import urlsplit
 
 import httpx
+import pytest
 
+from .in_network import in_network
 from .provider_login import (
     ALICE_PASSWORD,
     ALICE_USER,
@@ -40,6 +42,21 @@ _BOOT_RE = re.compile(r'data-boot="([^"]*)"')
 #: its business there, and the wizard opens on the step that asks for the name,
 #: so a new account's first sign-in lands on it.
 NEW_DOMAIN_PATH = "/domains/new"
+
+#: Skips a test that signs in to the console, unless the run is in-network.
+#: Signing in goes through the login provider, and the provider names itself by
+#: its in-network address, which does not resolve from the host. A mark rather
+#: than a skip inside a fixture: marks are evaluated before any fixture is set
+#: up, so a host run skips here instead of seeding the whole stack first for a
+#: test that cannot run.
+CONSOLE_IN_NETWORK_ONLY = pytest.mark.skipif(
+    not in_network(),
+    reason="the console sign-in reaches the login provider only in-network (FORA_E2E_IN_NETWORK=1)",
+)
+
+#: Where the home page sends a publisher with a verified domain, and the
+#: dashboard's first page (``src/console/internal/dashboard/paths.go``).
+OVERVIEW_PATH = "/overview"
 
 
 class ConsoleLoginError(ProviderLoginError):
@@ -85,7 +102,7 @@ def sign_in(
         browser.close()
         raise ConsoleLoginError(
             f"sign-in ended at {page.request.url} with {page.status_code}, "
-            f"not the console's home page or its add-a-domain wizard: {page.text[:400]}"
+            f"not the console's home page, its overview or its add-a-domain wizard: {page.text[:400]}"
         )
     return browser
 
@@ -140,18 +157,19 @@ def redirects_to_sign_in(browser: Browser, console_base: str) -> bool:
 
 
 def landed_in_console(console_base: str, page: httpx.Response) -> bool:
-    """Whether ``page`` is the console's home page or its add-a-domain wizard, answered 200.
+    """Whether ``page`` is where the console's home page leads, answered 200.
 
     An account that has not named its business lands on the wizard, which the
-    home page sends it to and which opens on the business step; one that has
-    lands on the home page.
+    home page sends it to and which opens on the business step. One with a
+    verified domain lands on its overview, where its sales are. Any other lands
+    on the home page.
     """
     landed = urlsplit(str(page.request.url))
     home = urlsplit(console_base)
     return (
         page.status_code == httpx.codes.OK
         and landed.netloc == home.netloc
-        and landed.path in ("/", NEW_DOMAIN_PATH)
+        and landed.path in ("/", NEW_DOMAIN_PATH, OVERVIEW_PATH)
     )
 
 

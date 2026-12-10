@@ -1,48 +1,46 @@
 -- name: CreateObligation :one
 INSERT INTO fora.reporting_obligations (
     obligation_id, transaction_id, state, window_seconds, deadline,
-    required_fields, estimated_quantity, quantity_tolerance
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    required_fields, estimated_quantity
+) VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
--- name: GetObligationByTransaction :one
+-- name: GetObligationByTransactionCrossTenant :one
+-- admin:cross_tenant: the operator plane's evidence read. The operator holds a
+-- transaction id and no tenant id, so this read has no tenant filter. Every
+-- other obligation read reaches the tenant through the transaction row.
 SELECT * FROM fora.reporting_obligations
  WHERE transaction_id = $1
  ORDER BY created_at DESC
  LIMIT 1;
 
--- name: GetObligationWithTransaction :one
--- Loads the most-recent obligation for a transaction together with the
--- transaction + tenant fields required for protocol validation AND for the
--- caller-identity / broker-relay authorization checks. Single round-trip
--- for ReportUsage's pre-persist validation; the *ForUpdate variant below
--- locks the obligation row so concurrent reports cannot race the state
--- transition.
-SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.deadline,
-       ro.consumed_quantity, ro.received_at, ro.created_at, ro.required_fields,
-       ro.estimated_quantity, ro.quantity_tolerance, ro.validation_outcome, ro.validated_at,
-       ro.source_report_id, ro.issued_report_id,
-       tl.created_at        AS tx_created_at,
-       tl.billing_id        AS tx_billing_id,
-       tl.tenant_id         AS tx_tenant_id,
-       tl.agent_id          AS tx_agent_id,
-       t.allow_broker_relay AS tenant_allow_broker_relay
-  FROM fora.reporting_obligations ro
+-- name: GetObligationByTenantAndTransaction :one
+-- The publisher's evidence read. reporting_obligations has no tenant column,
+-- so the tenant filter is on the joined transaction_log row. A transaction of
+-- another tenant matches no row, the same answer as a transaction that does
+-- not exist.
+SELECT ro.* FROM fora.reporting_obligations ro
   JOIN fora.transaction_log tl ON tl.transaction_id = ro.transaction_id
-  JOIN fora.tenants          t ON t.tenant_id        = tl.tenant_id
- WHERE ro.transaction_id = $1
+ WHERE ro.transaction_id = sqlc.arg(transaction_id)
+   AND tl.tenant_id      = sqlc.arg(tenant_id)
  ORDER BY ro.created_at DESC
  LIMIT 1;
 
 -- name: GetObligationWithTransactionForUpdate :one
--- Same join as GetObligationWithTransaction but locks the obligation row for
--- the duration of the surrounding transaction. ReportUsage uses this inside
--- pgx.BeginFunc so the load/validate/write happens atomically against a held
--- row. The transaction_log + tenants rows are read-only
--- on this path and need no lock.
+-- Loads the most-recent obligation for a transaction together with the
+-- transaction and tenant fields required for protocol validation AND for the
+-- caller-identity / broker-relay authorization checks, and locks the
+-- obligation row for the duration of the surrounding transaction. ReportUsage
+-- uses this inside its transaction so the load/validate/write happens
+-- atomically against a held row. The transaction_log + tenants rows are
+-- read-only on this path and need no lock.
+--
+-- reporting_obligations has no tenant column, so the tenant filter is on the
+-- joined transaction_log row: a report at one tenant for another tenant's
+-- transaction matches no row and is answered as not found.
 SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.deadline,
        ro.consumed_quantity, ro.received_at, ro.created_at, ro.required_fields,
-       ro.estimated_quantity, ro.quantity_tolerance, ro.validation_outcome, ro.validated_at,
+       ro.estimated_quantity, ro.validation_outcome, ro.validated_at,
        ro.source_report_id, ro.issued_report_id,
        tl.created_at        AS tx_created_at,
        tl.billing_id        AS tx_billing_id,
@@ -52,7 +50,8 @@ SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.dead
   FROM fora.reporting_obligations ro
   JOIN fora.transaction_log tl ON tl.transaction_id = ro.transaction_id
   JOIN fora.tenants          t ON t.tenant_id        = tl.tenant_id
- WHERE ro.transaction_id = $1
+ WHERE ro.transaction_id = sqlc.arg(transaction_id)
+   AND tl.tenant_id      = sqlc.arg(tenant_id)
  ORDER BY ro.created_at DESC
  LIMIT 1
  FOR UPDATE OF ro;
@@ -72,10 +71,16 @@ SELECT ro.obligation_id, ro.transaction_id, ro.state, ro.window_seconds, ro.dead
 -- empty report_id, and never re-validate -- the obligation would stay PENDING
 -- while the agent believed it had reported. issued_report_id is written only on
 -- acceptance, so it already means exactly "there is a result to replay".
-SELECT * FROM fora.reporting_obligations
- WHERE transaction_id = $1
-   AND source_report_id = $2
-   AND issued_report_id IS NOT NULL
+--
+-- The join to transaction_log carries the tenant filter: an accepted report of
+-- one tenant's transaction is not replayed at another tenant, which answers
+-- not found instead.
+SELECT ro.* FROM fora.reporting_obligations ro
+  JOIN fora.transaction_log tl ON tl.transaction_id = ro.transaction_id
+ WHERE ro.transaction_id   = sqlc.arg(transaction_id)
+   AND ro.source_report_id = sqlc.arg(source_report_id)
+   AND ro.issued_report_id IS NOT NULL
+   AND tl.tenant_id        = sqlc.arg(tenant_id)
  LIMIT 1;
 
 -- name: MarkValidationValidated :one

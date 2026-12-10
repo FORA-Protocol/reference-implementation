@@ -20,7 +20,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing/tbtest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing/tigerbeetle"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo/repotest"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 )
 
@@ -58,11 +58,12 @@ func (l *Ledger) adapter(t testing.TB, salt string) billing.Adapter {
 	return tbtest.Adapter(t, l.client, salt, ledgerCurrency)
 }
 
-// fund credits dollars to the agent account billingRef names, the operator's
-// manual credit and the only way a ledger balance is ever created.
-func (l *Ledger) fund(t testing.TB, salt, billingRef, dollars string) {
+// fund credits dollars to the agent account billingRef names on the seat whose
+// ledger namespace is namespace, the operator's manual credit and the only way
+// a ledger balance is ever created.
+func (l *Ledger) fund(t testing.TB, salt, namespace, billingRef, dollars string) {
 	t.Helper()
-	tbtest.LedgerFor(t, l.client, ledgerCurrency).MustFundAgent(t, salt, billingRef, dollars)
+	tbtest.LedgerFor(t, l.client, ledgerCurrency).MustFundAgent(t, salt, namespace, billingRef, dollars)
 }
 
 // market is the selling side of an Exchange started with a Ledger: the trading
@@ -96,22 +97,16 @@ func openMarket(
 	if e.SeatID == "" {
 		t.Fatal("exchangetest: a ledger sells on the seat Start seeds, so it cannot be combined with WithoutSeat")
 	}
-	keys := signing.NewInMemoryKeyStore()
-	seatPub, seatPriv := newKey(t)
-	keys.PutEd25519(repotest.SeatEd25519KeyRef(e.SeatID), seatPub, seatPriv)
-	offers, err := signing.GenerateEd25519Signer()
-	if err != nil {
-		t.Fatalf("offer signer: %v", err)
-	}
+	_, seatPriv := newKey(t)
 	registry := NewRegistry()
 	contributorPub, contributorPriv := newKey(t)
 	registry.Put(e.opts.ContributorHost, contributorPub)
 	queries := sqlc.New(pool)
 	trading := MountTrading(t, mux, TradingDeps{
 		Pool: pool, Queries: queries, Registry: registry, Manifests: e.Manifests,
-		Billing: e.opts.Billing, Signer: offers, KeyStore: keys,
+		Billing: e.opts.Billing, Keys: SharedKeys(t, seatPriv), KeyStore: signing.NewInMemoryKeyStore(),
 		ExchangeDomain: e.opts.ExchangeDomain, CallerKeys: map[string]ed25519.PublicKey{},
-		Clock: e.opts.Clock, DefaultTenantDomain: e.opts.ExchangeDomain,
+		Clock:            e.opts.Clock,
 		LedgerCurrencies: e.opts.LedgerCurrencies,
 	})
 	if err := trading.Catalog.Bootstrap(ctx); err != nil {
@@ -122,6 +117,21 @@ func openMarket(
 		trading: trading, registry: registry, ledger: e.opts.Ledger, salt: e.salt,
 		contributor: e.opts.ContributorHost, contributorPriv: contributorPriv,
 	}
+}
+
+// ledgerNamespace is the selling seat's ledger namespace, which the operator's
+// funding derives the agent account under. It is read through the production
+// tenant repository because no public surface reports a seat's namespace.
+func (m *market) ledgerNamespace(t testing.TB) string {
+	t.Helper()
+	seat, err := repo.NewTenantReadRepo(m.queries).ByID(m.ctx, m.seatID)
+	if err != nil {
+		t.Fatalf("read seat %s: %v", m.seatID, err)
+	}
+	if seat.LedgerNamespace == nil {
+		t.Fatalf("seat %s has no ledger namespace", m.seatID)
+	}
+	return *seat.LedgerNamespace
 }
 
 // serve records where the surface is served, once the server is up.

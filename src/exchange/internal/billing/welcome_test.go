@@ -78,3 +78,22 @@ func TestWelcomeCreditKey_PinnedTransferVector(t *testing.T) {
 			"the second currency's grant would silently do nothing")
 	}
 }
+
+// TestWelcomeCreditKey_NamespacedPinnedTransferVector pins the welcome slot of a
+// seat whose ledger namespace is "tenant-x:", under the empty process prefix.
+// The adapter derives the slot as TransferID(NUL + seat namespace +
+// WelcomeCreditKey), so each seat has its own slot for the same agent key. The
+// decimal is what the operator scripts compute.
+func TestWelcomeCreditKey_NamespacedPinnedTransferVector(t *testing.T) {
+	const ref = "00000000-0000-4000-8000-000000000000"
+	id, err := tigerbeetle.TransferID(tigerbeetle.Scope("", "tenant-x:") + billing.WelcomeCreditKey(ref, "EUR"))
+	if err != nil {
+		t.Fatalf("TransferID: %v", err)
+	}
+	if got, want := tigerbeetle.EncodeID(id), "1fab3fcc249ddb0ec5ff594102847920"; got != want {
+		t.Errorf("namespaced welcome transfer id = %s, want %s", got, want)
+	}
+	if got, want := id.BigInt().String(), "43166241241749356999864120070836824863"; got != want {
+		t.Errorf("namespaced welcome transfer id (decimal) = %s, want %s", got, want)
+	}
+}

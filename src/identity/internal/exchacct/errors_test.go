@@ -54,16 +54,22 @@ func TestSensitive_EveryKindCarriesADecision(t *testing.T) {
 		want bool
 		why  string
 	}{
-		exchacct.KindFieldsMalformed:        {true, "structpb quotes the value it refused"},
-		exchacct.KindUnknown:                {false, "reserved, classifies nothing"},
-		exchacct.KindExchangeShape:          {false, "names the argument's shape, and the argument is a domain"},
-		exchacct.KindNotPermitted:           {false, "names the operator's own policy and the domain it excludes"},
-		exchacct.KindRequirements:           {false, "names a manifest that could not be read"},
-		exchacct.KindManifestVersionRefused: {false, "names a version the Exchange published, never anything the caller sent"},
-		exchacct.KindFieldsOutOfBounds:      {false, "names the SDK's verdict, not the payload"},
-		exchacct.KindFieldsRefused:          {true, "its cause points at members by name, and a name the caller chose is the caller's data"},
-		exchacct.KindOutbound:               {false, "carries the peer's own text, bounded at the transport"},
-		exchacct.KindNotes:                  {false, "names this service's own store"},
+		exchacct.KindFieldsMalformed: {true, "structpb quotes the value it refused"},
+		exchacct.KindUnknown:         {false, "reserved, classifies nothing"},
+		exchacct.KindExchangeShape:   {false, "names the argument's shape, and the argument is a domain"},
+		exchacct.KindNotPermitted:    {false, "names the operator's own policy and the domain it excludes"},
+		exchacct.KindRequirements:    {false, "names a manifest that could not be read"},
+		exchacct.KindManifestVersionRefused: {
+			false,
+			"names a version the Exchange published, never anything the caller sent",
+		},
+		exchacct.KindFieldsOutOfBounds: {false, "names the SDK's verdict, not the payload"},
+		exchacct.KindFieldsRefused: {
+			true,
+			"its cause points at members by name, and a name the caller chose is the caller's data",
+		},
+		exchacct.KindOutbound: {false, "carries the peer's own text, bounded at the transport"},
+		exchacct.KindNotes:    {false, "names this service's own store"},
 	}
 	for _, kind := range declaredKinds() {
 		t.Run(kind.String(), func(t *testing.T) {

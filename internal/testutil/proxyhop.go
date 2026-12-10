@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/dialaddr"
 )
 
 // HTTPSVariant rewrites an httptest server's http:// base URL to https:// so a
@@ -43,4 +45,15 @@ func (p TLSTerminatingProxyTransport) RoundTrip(req *http.Request) (*http.Respon
 	r2 := req.Clone(req.Context())
 	DowngradeToProxiedWire(r2)
 	return p.Base.RoundTrip(r2)
+}
+
+// TLSFrontClient returns a client that sends every request, whatever host it
+// names, over plain http to the listener at target, with its Host unchanged.
+func TLSFrontClient(t *testing.T, target string) *http.Client {
+	t.Helper()
+	tr, err := dialaddr.Transport(target)
+	if err != nil {
+		t.Fatalf("dialaddr.Transport: %v", err)
+	}
+	return &http.Client{Transport: TLSTerminatingProxyTransport{Base: tr}}
 }

@@ -48,9 +48,9 @@ from .guard_harness import (
     GITLEAKS_ABSENT,
     SECRET_SCAN_CONFIG,
     commit_all,
-    fixture_env,
     git,
     guard_marks,
+    run_command,
     hold_back,
     init_scratch_repo,
     run_git,
@@ -255,7 +255,7 @@ def run_publish(
     tool itself unless a case runs a modified copy of it, which only
     ``publish_without_hold_back`` produces.
     """
-    return subprocess.run(
+    return run_command(
         [
             "bash",
             str(script),
@@ -269,12 +269,8 @@ def run_publish(
             str(worktree),
             "--skip-build",
         ],
-        cwd=str(cwd if cwd is not None else source),
-        capture_output=True,
-        text=True,
-        check=False,
+        cwd=cwd if cwd is not None else source,
         timeout=600,
-        env=fixture_env(),
     )
 
 

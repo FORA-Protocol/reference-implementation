@@ -47,31 +47,20 @@ func TestConsole_PricesInTheExchangesDenomination(t *testing.T) {
 	}
 }
 
-// TestConsole_TakesTheBlameWhenTheExchangeHasNoSeat covers an Exchange whose
-// operator never seeded its seat. No registration can succeed, and nothing the
-// publisher changes would help, so they are told the problem is on our side and
-// are never shown the Exchange's instruction to its operator.
-func TestConsole_TakesTheBlameWhenTheExchangeHasNoSeat(t *testing.T) {
+// TestConsole_AnswersNotFoundWhenNoSeatHasItsHostname covers an Exchange whose
+// operator never seeded its seat. No seat has the console's hostname, so the
+// tenant lookup answers that nobody is served there, and every page answers
+// 404 without the Exchange's instruction to its operator.
+func TestConsole_AnswersNotFoundWhenNoSeatHasItsHostname(t *testing.T) {
 	f := startConsoleOver(t, verifiedClaims(), func(o *exchangetest.Options) { o.WithoutSeat = true })
 
-	// Signing in lands on the home page, whose read of the person's
-	// registrations is the first call that needs the seat.
-	status, body := f.get(t, "/login")
-	if status != http.StatusInternalServerError {
-		t.Fatalf("the home page with no seat = %d, want %d", status, http.StatusInternalServerError)
+	for _, path := range []string{"/login", "/domains/new"} {
+		status, body := f.get(t, path)
+		if status != http.StatusNotFound {
+			t.Fatalf("%s with no seat = %d, want %d", path, status, http.StatusNotFound)
+		}
+		assertNoOperatorText(t, body)
 	}
-	if !strings.Contains(body, "on our side") {
-		t.Fatalf("the page does not say the fault is ours: %s", head(body))
-	}
-	assertNoOperatorText(t, body)
-
-	// The wizard's page sits behind the same read, so it cannot hand out a
-	// form either.
-	status, body = f.get(t, "/domains/new")
-	if status != http.StatusInternalServerError {
-		t.Fatalf("the wizard with no seat = %d, want %d", status, http.StatusInternalServerError)
-	}
-	assertNoOperatorText(t, body)
 }
 
 // TestConsole_ShowsTermsRefusalsWithoutInternalText covers a price that is not

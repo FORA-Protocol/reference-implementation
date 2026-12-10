@@ -48,10 +48,13 @@ func newExecuteDelegation(t *testing.T) *executeDelegation {
 	d := &executeDelegation{h: h, clk: clk, logs: logs, scope: "subscription:" + h.siteDomain + ":premium"}
 	gated := exchangetest.FreeTerm()
 	gated.Scopes = []string{d.scope}
-	if _, err := h.catalogClient.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{
-		{Domain: h.siteDomain, Path: "/sub/gated", Terms: []*forav1.LicenseTerm{gated}},
-		{Domain: h.siteDomain, Path: "/sub/public", Terms: []*forav1.LicenseTerm{seedFreeTerm()}},
-	}))); err != nil {
+	if _, err := h.catalogClient.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{
+			{Domain: h.siteDomain, Path: "/sub/gated", Terms: []*forav1.LicenseTerm{gated}},
+			{Domain: h.siteDomain, Path: "/sub/public", Terms: []*forav1.LicenseTerm{seedFreeTerm()}},
+		})),
+	); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 	d.gatedURI, d.pubURI = "https://"+h.siteDomain+"/sub/gated", "https://"+h.siteDomain+"/sub/public"
@@ -87,7 +90,10 @@ func (d *executeDelegation) gatedOffer(t *testing.T) *forav1.Offer {
 	t.Helper()
 	requester := newRequester("agent-test", "agent.example")
 	requester.Delegation = &forav1.Delegation{Token: testutil.MintDelegation(t, d.chain())}
-	resp, err := d.h.exchangeClient.DiscoverResources(d.h.ctx, connect.NewRequest(newResourceQuery(requester, []string{d.gatedURI})))
+	resp, err := d.h.exchangeClient.DiscoverResources(
+		d.h.ctx,
+		connect.NewRequest(newResourceQuery(requester, []string{d.gatedURI})),
+	)
 	if err != nil || len(resp.Msg.GetOffers()) != 1 {
 		t.Fatalf("discover gated offer: %v (offers=%d)", err, len(resp.Msg.GetOffers()))
 	}
@@ -103,7 +109,13 @@ type gatedItem struct {
 // request builds a request for client with the given requester (the chain goes
 // on it as Delegation), signing every accepted item and the complete-set proof
 // with the harness caller's key.
-func (d *executeDelegation) request(t *testing.T, requester *forav1.Requester, token []byte, idem string, items ...gatedItem) *forav1.TransactionRequest {
+func (d *executeDelegation) request(
+	t *testing.T,
+	requester *forav1.Requester,
+	token []byte,
+	idem string,
+	items ...gatedItem,
+) *forav1.TransactionRequest {
 	t.Helper()
 	if token != nil {
 		requester.Delegation = &forav1.Delegation{Token: token}
@@ -155,7 +167,8 @@ func TestExecute_GatedItemDirectAndRelayed(t *testing.T) {
 	if itemSignedURL(t, resp) == "" {
 		t.Fatal("no delivery URL")
 	}
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey("tx-gated-direct", offer)); err != nil {
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey("tx-gated-direct", offer)); err != nil {
 		t.Fatalf("transaction row: %v", err)
 	}
 
@@ -188,10 +201,20 @@ func TestExecute_RelayedChainBoundToBrokerKeyIsRefused(t *testing.T) {
 	boundToBroker := d.chain()
 	boundToBroker.Holder = brokerPub
 	offer := d.gatedOffer(t)
-	req := d.request(t, h.relayRequester(), testutil.MintDelegation(t, boundToBroker), "tx-broker-bound", gatedItem{offer, true})
+	req := d.request(
+		t,
+		h.relayRequester(),
+		testutil.MintDelegation(t, boundToBroker),
+		"tx-broker-bound",
+		gatedItem{offer, true},
+	)
 	resp, err := h.brokerOnlyClientAs(brokerPriv).ExecuteTransaction(h.ctx, connect.NewRequest(req))
 	assertItemDenied(t, resp, err, forav1.DenialReason_DENIAL_REASON_DELEGATION_INVALID)
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey("tx-broker-bound", offer)); !errors.Is(err, repo.ErrTransactionNotFound) {
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey("tx-broker-bound", offer)); !errors.Is(
+		err,
+		repo.ErrTransactionNotFound,
+	) {
 		t.Fatalf("purchase under a Broker-bound chain persisted: %v", err)
 	}
 	d.assertRefusalJournaled(t, "holder_mismatch")
@@ -220,7 +243,8 @@ func TestExecute_RelayedMixedBatch(t *testing.T) {
 	if len(items) != 3 {
 		t.Fatalf("items = %d, want 3", len(items))
 	}
-	if items[0].GetDenialReason() != forav1.DenialReason_DENIAL_REASON_DELEGATION_INVALID || items[0].GetRetrievalEndpoint() != "" {
+	if items[0].GetDenialReason() != forav1.DenialReason_DENIAL_REASON_DELEGATION_INVALID ||
+		items[0].GetRetrievalEndpoint() != "" {
 		t.Fatalf("stripped item = %v, want DELEGATION_INVALID and no URL", items[0])
 	}
 	for i := 1; i < 3; i++ {
@@ -232,7 +256,10 @@ func TestExecute_RelayedMixedBatch(t *testing.T) {
 	d.assertRefusalJournaled(t, "no agent_acceptance")
 
 	// The agent retries the stripped item under a new key, acceptance present.
-	resp, err = broker.ExecuteTransaction(h.ctx, connect.NewRequest(d.request(t, h.relayRequester(), token, "tx-mixed-retry", gatedItem{stripped, true})))
+	resp, err = broker.ExecuteTransaction(
+		h.ctx,
+		connect.NewRequest(d.request(t, h.relayRequester(), token, "tx-mixed-retry", gatedItem{stripped, true})),
+	)
 	if err != nil || itemSignedURL(t, resp) == "" {
 		t.Fatalf("retry with acceptance: %v", err)
 	}
@@ -279,7 +306,8 @@ func TestExecute_DelegationFailuresDenyTheItem(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			offer := d.gatedOffer(t)
 			idem := "tx-fail-" + string(rune('a'+i))
-			resp, err := d.direct().ExecuteTransaction(h.ctx, connect.NewRequest(d.request(t, d.directRequester(), tc.token, idem, gatedItem{offer, true})))
+			resp, err := d.direct().
+				ExecuteTransaction(h.ctx, connect.NewRequest(d.request(t, d.directRequester(), tc.token, idem, gatedItem{offer, true})))
 			assertItemDenied(t, resp, err, forav1.DenialReason_DENIAL_REASON_DELEGATION_INVALID)
 			assertNoTransaction(t, h, derivedTxKey(idem, offer))
 			d.assertRefusalJournaled(t, tc.failure)
@@ -288,14 +316,19 @@ func TestExecute_DelegationFailuresDenyTheItem(t *testing.T) {
 	// The denial journal counts the refusals for the publisher (read through the
 	// journal's read port, the console's surface, tier 2).
 	counts, err := repo.NewDenialCountRepo(h.queries).DenialCounts(h.ctx, repo.DenialCountQuery{
-		TenantID: h.tenantID, PublisherID: harnessResourceOwner, From: d.clk.Now().Add(-time.Hour), To: d.clk.Now().Add(time.Hour),
+		TenantID:    h.tenantID,
+		PublisherID: harnessResourceOwner,
+		From:        d.clk.Now().Add(-time.Hour),
+		To:          d.clk.Now().Add(time.Hour),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var denied int64
 	for _, c := range counts {
-		if c.Reason == repo.DenialReason(forav1.DenialReason_DENIAL_REASON_DELEGATION_INVALID.String()[len("DENIAL_REASON_"):]) {
+		if c.Reason == repo.DenialReason(
+			forav1.DenialReason_DENIAL_REASON_DELEGATION_INVALID.String()[len("DENIAL_REASON_"):],
+		) {
 			denied = c.Count
 		}
 	}
@@ -344,13 +377,23 @@ func TestExecute_ReplayOutlivesTrust(t *testing.T) {
 
 	// A fresh purchase under the withdrawn key is denied; the chain is also
 	// expired, and either alone would deny it.
-	fresh := d.request(t, d.directRequester(), token, "tx-after-withdrawal", gatedItem{discoverOffer(t, h, d.pubURI), true})
+	fresh := d.request(
+		t,
+		d.directRequester(),
+		token,
+		"tx-after-withdrawal",
+		gatedItem{discoverOffer(t, h, d.pubURI), true},
+	)
 	fresh.Items[0].Offer = offer // the gated offer, still within its own lifetime
 	fresh.Items[0].AgentAcceptance = signAcceptanceFor(t, h.callerPriv, offer, fresh.Requester, "tx-after-withdrawal")
 	fresh.AgentRequestAcceptance = signRequestAcceptanceFor(t, h.callerPriv, fresh)
 	resp, err := d.direct().ExecuteTransaction(h.ctx, connect.NewRequest(fresh))
 	assertItemDenied(t, resp, err, forav1.DenialReason_DENIAL_REASON_DELEGATION_INVALID)
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey("tx-after-withdrawal", offer)); !errors.Is(err, repo.ErrTransactionNotFound) {
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey("tx-after-withdrawal", offer)); !errors.Is(
+		err,
+		repo.ErrTransactionNotFound,
+	) {
 		t.Fatalf("fresh denied purchase persisted: %v", err)
 	}
 }

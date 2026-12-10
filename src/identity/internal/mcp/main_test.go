@@ -2,7 +2,7 @@
 
 // Every FORA peer this suite stands up is an httptest TLS server, because a key
 // directory is only ever fetched over https; the setting below lets the test
-// binary trust their certificate (testutil.TrustHTTPTestTLS).
+// binary trust their certificate (httptesttls.TrustProcess).
 //go:debug x509usefallbackroots=1
 
 package mcp_test
@@ -17,6 +17,7 @@ import (
 
 	sharedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/httptesttls"
 	identitydb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/db"
 )
 
@@ -36,7 +37,7 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	testutil.TrustHTTPTestTLS()
+	httptesttls.TrustProcess()
 	os.Exit(testutil.RunPostgresVaultMain(m, testutil.PostgresVaultMain{
 		Migrations:      identitydb.Migrations,
 		MigrationsDir:   identitydb.MigrationsDir,

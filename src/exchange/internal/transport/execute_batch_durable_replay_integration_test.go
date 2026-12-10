@@ -27,13 +27,25 @@ import (
 // purely DURABLE (it reads the original result back out of transaction_log), not
 // dependent on any in-memory cache that a restart/failover would lose.
 //
-// It reuses h's pool/queries (same DB → the leg-1 row persists), h's billing
-// inner adapter (same balance → a double charge is observable), h's offerSigner
+// It reuses h's pool/queries (same DB → the leg-1 row persists), the billing
+// adapter h's server calls (same balance → a double charge is observable), h's offer key
 // + keystore (so URL minting/well-known wiring matches), and the SAME caller
 // identity (h.callerPub/callerPriv) registered with a fresh exchangetest.Registry +
 // allowAllManifestCache so the second server authenticates the same agent. The
 // returned client signs with h.callerPriv, exactly like h.exchangeClient.
 func restartedExchangeClient(t *testing.T, h *testHarness) foraconnect.ExchangeServiceClient {
+	t.Helper()
+	srv := restartExchange(t, h)
+	signingClient := &http.Client{Transport: newSigningTransport(srv.baseTransport, h.callerID, h.callerPriv)}
+	return foraconnect.NewExchangeServiceClient(signingClient, srv.server.URL, connect.WithGRPC())
+}
+
+// restartExchange is the second Exchange server restartedExchangeClient talks
+// to, for a test that addresses it by more than one seat hostname: the
+// server's transport dials it whatever host a request names. It reads the
+// account System of Record h was given (harnessOptions.sor); a harness given
+// none leaves the restarted server a fresh, empty one.
+func restartExchange(t *testing.T, h *testHarness) *exchangeServerFixture {
 	t.Helper()
 	const callerID = "agent-test"
 	registry := exchangetest.NewRegistry()
@@ -45,8 +57,9 @@ func restartedExchangeClient(t *testing.T, h *testHarness) foraconnect.ExchangeS
 		queries:     h.queries,
 		registry:    registry,
 		manifests:   manifests,
-		bill:        h.billing,
-		signer:      h.offerSigner,
+		bill:        h.serverBilling,
+		sor:         h.sor,
+		offerKey:    h.offerKey,
 		keystore:    h.keystore,
 		logger:      testutil.DiscardLogger(),
 		httpsigKeys: map[string]ed25519.PublicKey{rwtestutil.MustThumbprintPriv(h.callerPriv): h.callerPub},
@@ -58,9 +71,7 @@ func restartedExchangeClient(t *testing.T, h *testHarness) foraconnect.ExchangeS
 	if err := srv.catalogSvc.Bootstrap(h.ctx); err != nil {
 		t.Fatalf("restart catalog bootstrap: %v", err)
 	}
-
-	signingClient := &http.Client{Transport: newSigningTransport(srv.baseTransport, callerID, h.callerPriv)}
-	return foraconnect.NewExchangeServiceClient(signingClient, srv.server.URL, connect.WithGRPC())
+	return srv
 }
 
 // TestExecuteTransaction_DurableReplayAfterRestartReturnsOriginalResult exercises
@@ -93,7 +104,7 @@ func restartedExchangeClient(t *testing.T, h *testHarness) foraconnect.ExchangeS
 //     the durable replay code that a same-process test never reaches cold.
 //   - side-effect ABSENCE (no second row, charged exactly once): the no-row leg
 //     is a PERSISTENCE check via the production repository surface
-//     repo.TransactionRepo.ByIdempotencyKey (the documented tier-2 fallback —
+//     repo.TransactionRepo.ByTenantAndIdempotencyKey (the documented tier-2 fallback —
 //     there is no public transaction-read RPC),
 //     plus the billing adapter's GetBalance. No raw sqlc / SQL / second DB
 //     connection (Testing Doctrine §9). The persisted row lives under the
@@ -139,12 +150,12 @@ func TestExecuteTransaction_DurableReplayAfterRestartReturnsOriginalResult(t *te
 
 	derivedKey := idem + ":" + offer.GetOfferId()
 	repoTx := repo.NewTransactionRepo(h.queries)
-	if rec, rerr := repoTx.ByIdempotencyKey(ctx, derivedKey); rerr != nil {
-		t.Fatalf("ByIdempotencyKey(derived %q) after first call = %v, want a persisted row", derivedKey, rerr)
+	if rec, rerr := repoTx.ByTenantAndIdempotencyKey(ctx, h.tenantID, derivedKey); rerr != nil {
+		t.Fatalf("ByTenantAndIdempotencyKey(derived %q) after first call = %v, want a persisted row", derivedKey, rerr)
 	} else if rec.TransactionID == "" {
 		t.Fatal("first-call persisted transaction has empty transaction_id")
 	}
-	balAfterFirst, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterFirst, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after first: %v", err)
 	}
@@ -171,7 +182,7 @@ func TestExecuteTransaction_DurableReplayAfterRestartReturnsOriginalResult(t *te
 	// The durable replay must not double-persist or double-charge: balance
 	// unchanged at 9.95 (still exactly one charge), and the derived-key row is
 	// still the lone persisted transaction.
-	balAfterReplay, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterReplay, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after replay: %v", err)
 	}
@@ -179,8 +190,8 @@ func TestExecuteTransaction_DurableReplayAfterRestartReturnsOriginalResult(t *te
 		t.Fatalf("balance after durable replay = %s, want unchanged 9.95 (no double charge)",
 			balAfterReplay.Value.FloatString(4))
 	}
-	if _, rerr := repoTx.ByIdempotencyKey(ctx, derivedKey); rerr != nil {
-		t.Fatalf("ByIdempotencyKey(derived %q) after replay = %v, want the single persisted row to survive",
+	if _, rerr := repoTx.ByTenantAndIdempotencyKey(ctx, h.tenantID, derivedKey); rerr != nil {
+		t.Fatalf("ByTenantAndIdempotencyKey(derived %q) after replay = %v, want the single persisted row to survive",
 			derivedKey, rerr)
 	}
 }

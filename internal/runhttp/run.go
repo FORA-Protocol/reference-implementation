@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/configuredfile"
 )
 
 // EnvOrFile resolves a value from the environment variable key, or when that is
@@ -42,14 +44,15 @@ func EnvOrFile(key string) (string, error) {
 }
 
 // EnvFile returns the bytes of the file the environment variable key names, or
-// nil when key is unset. A file that is named and unreadable is an error naming
-// key and the path, never the content.
+// nil when key is unset or holds only whitespace. A file that is named and
+// cannot be read is an error that names key once, in front of os.ReadFile's
+// error, which names the path and never the content.
 func EnvFile(key string) ([]byte, error) {
-	path := EnvOr(key, "")
+	path := EnvTrimmed(key)
 	if path == "" {
 		return nil, nil
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // operator-controlled path, same trust as the env var naming it
+	data, err := configuredfile.Read(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}

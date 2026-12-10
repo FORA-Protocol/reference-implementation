@@ -56,10 +56,14 @@ curl -s https://broker.example/.well-known/fora.json
 # Expect: "role":"ROLE_BROKER" and your own domain
 
 curl -s https://broker.example/.well-known/http-message-signatures-directory
-# Expect: a "keys" array plus "revocation_url".
+# Expect: a "keys" array plus
+# "revocation_url": "https://broker.example/.well-known/fora-key-revocations.json".
 # The keys MUST be identical across a restart — if not, see §3.1.
 
-curl -s https://broker.example/.well-known/fora-key-revocations.json
+url=$(curl -s https://broker.example/.well-known/http-message-signatures-directory | jq -r '.revocation_url')
+curl -sS -o /dev/null -w '%{http_code}\n' "$url"
+# Expect: 200 at that address itself, never a 3xx (DEPLOYMENT.md check D).
+curl -s "$url"
 # Expect: an "as_of" you recognise. "1970-01-01T00:00:00Z" means the
 # withdrawn-keys file is unset or missing, so the Exchange believes
 # nothing has ever been withdrawn.
@@ -83,6 +87,8 @@ Broker and the Exchange — grep it in all three to trace one request end to end
 |---|---|---|
 | `broker.exit` | ERROR | Refused to start. The message names the cause. |
 | `broker.revocation.unavailable` | ERROR | The withdrawn-keys file is unreadable or malformed. |
+| `broker.revocation.advertised` | INFO | The `revocation_url` the Broker's key directory advertises, logged once at start-up: `<BROKER_PUBLIC_ORIGIN>/.well-known/fora-key-revocations.json`. Field `revocation_url`. It is the address the Exchange polls for withdrawn keys, and the one [`DEPLOYMENT.md`](DEPLOYMENT.md) check D fetches. |
+| `broker.revocation.retired_setting` | WARN | `BROKER_REVOCATION_URL` is still set, to exactly the address above, so the Broker started. Field `setting`. Expected while a deployment keeps the line so that a rollback to an image from before the Broker derived the address still advertises its list; the production template keeps it for that reason ([`CONFIGURATION.md`](CONFIGURATION.md) §2). Any other value stops the start-up instead (§3.1). |
 | `broker.resolve.record` | ERROR | Could not write the audit row. The request itself succeeded. |
 | `broker.httpsig.reject` | WARN | A request was rejected before it reached a handler. `outcome` says why: `signature`, `replay`, `broken_chain`, `hop_budget` or `body_too_large`. The first four are authentication outcomes and point at the caller's key, clock or relay chain. `body_too_large` is not one of them — the body passed the read cap before verification, and the caller fixes it by sending less. This Broker caps every agent-facing request body at 64 KiB. **On this Broker the line appears only for a request that went through the verification seam: every purchase (`ExecuteTransaction`), signed or not, and any other request that carried a `Signature-Input` header.** The seam is what writes it, and this Broker admits an unsigned `Resolve` to the handler without entering the seam, so an unsigned `Resolve` body past the cap is still refused and still bounded but leaves no audit line. Watching this line for over-size abuse therefore does not show you unauthenticated `Resolve` callers. |
 | `foraaudience.refused` | WARN, **ERROR** for an unusable identity | A request named a recipient other than this Broker and was refused before the handler ran. Carries `path` (the RPC — the same key `broker.httpsig.reject` uses), `verdict`, `self` (the identity this service answers to) and `reason`. No agent-facing RPC names a recipient today, so on this service the line should be rare; at **ERROR** it means this Broker's own identity is unusable and every addressed request would be refused. |
@@ -111,10 +117,9 @@ Broker and the Exchange — grep it in all three to trace one request end to end
 | `broker.es.ready` | INFO | The start-up probe rendered the search template and ran it. |
 | `broker.es.misconfigured` | WARN | The start-up probe reached the cluster, which cannot serve the configured search: the stored template is missing, the template does not render as a JSON object, the index is missing, or the probe's hit carries no URL at `BROKER_ES_HIT_URL_PATH`. Field `err`. The Broker started; every query answers `TEMPORARILY_UNAVAILABLE` until it is fixed. |
 | `broker.es.unreachable` | WARN | The start-up probe got no usable answer. Field `err`. The Broker started, and queries work again once the cluster does, without a restart. |
-| `broker.es.plain_http` | WARN | Logged once at start-up while `BROKER_ES_URL` is plain `http`, which `BROKER_ES_ALLOW_HTTP` admitted. Field `endpoint`. The credential and every query travel unencrypted. |
 | `broker.es.no_auth` | WARN | Logged once at start-up when `BROKER_ES_AUTH=none`: the Broker sends the cluster no credentials. Field `endpoint`. |
 | `broker.es.search` | INFO | One Elasticsearch search. Fields `index`, `hits` and `took_ms`, the cluster's own timing. Neither the query text nor a filter value is logged. |
-| `broker.query_search` | INFO | One tag search on the `llm` provider, with the tags it used and `matches`. |
+| `broker.query_search` | INFO | One tag search on the `in_memory` provider, with the tags it used and `matches`. |
 | `broker.resolve.query_search_failed` | WARN | A catalog search failed, and the agent got `TEMPORARILY_UNAVAILABLE`. Field `err` names the cause: for Elasticsearch the status, then the error type and reason the cluster reported. The reason is the cluster's own text, and it can quote the agent's query text or a filter value. Requests that name URLs are unaffected. |
 
 The four `broker.registry.*` failures at WARN above (`set_probe_result`, `resolve`,
@@ -138,7 +143,7 @@ on duty, at any hour.**
 | `broker.revocation.unavailable` | **Wake on-call** | While broken, the Exchange cannot learn of any withdrawal. |
 | `broker.discover.offer_rejected` in bulk | Business hours | Exchange key rotation, or clocks that are out of sync between the two. |
 | `broker.resolve.query_search_failed` sustained | Business hours | The catalog search is failing, so queries answer `TEMPORARILY_UNAVAILABLE`. Requests that name URLs and purchases still work. Read `err`, then §3.1. |
-| `broker.es.plain_http` or `broker.es.no_auth` at start-up in production | Business hours | The connection to the cluster is unprotected. Confirm it was meant: `BROKER_ES_ALLOW_HTTP` and `BROKER_ES_AUTH` ([`CONFIGURATION.md`](CONFIGURATION.md) §7). |
+| `broker.es.no_auth` at start-up in production | Business hours | The Broker sends the cluster no credentials. Confirm it was meant: `BROKER_ES_AUTH` ([`CONFIGURATION.md`](CONFIGURATION.md) §7). |
 
 **Purchase `outcome` values.** Every refusal the purchase service records begins with
 `REJECTED_`, so one filter on that prefix catches all of them, and each stays
@@ -171,6 +176,7 @@ strict wire validation refuses never reaches it either, and is not recorded.
 | Mass authentication failures, no code change | Redis is down; the Broker rejects the request rather than letting it through, and the error reaches the client as an auth failure | Check Redis first. |
 | Discovery returns nothing **and the logs are empty** | Several paths return "no offers" silently | §3.2 — read the `absence_reason` the agent got. |
 | Refuses to start: "no Broker identity key" | Neither `BROKER_ED25519_SEED` nor `BROKER_ED25519_KEY_FILE` is set. The Broker will not mint one for you, because the key it publishes must survive a restart | Set a seed: [`DEPLOYMENT.md`](DEPLOYMENT.md) §5. |
+| Refuses to start, naming `BROKER_REVOCATION_URL` | The setting is retired. The Broker derives the address of its withdrawn-keys list from `BROKER_PUBLIC_ORIGIN`, as `<BROKER_PUBLIC_ORIGIN>/.well-known/fora-key-revocations.json`, and a value that is still set must be exactly that address. The refusal names the setting, not the value | Unset it. While an image from before the derivation is still a rollback target, set it to exactly that address instead: [`CONFIGURATION.md`](CONFIGURATION.md) §2. |
 | The Exchange answers the Broker with 401 | Relay key missing, or its public half not loaded by the Exchange | Check for `broker.relay.signing` at start-up, then confirm the key with the Exchange operator. |
 | Broker will not start | `BROKER_DSN` unset or the database unreachable, or `BROKER_LOG_LEVEL` set to something other than `DEBUG`, `INFO`, `WARN` or `ERROR` | Read the `broker.exit` line; it names the cause. |
 | Ed25519 PEM rejected at start-up | `openssl genpkey` writes a format the Broker does not accept | Use `BROKER_ED25519_SEED`: [`CONFIGURATION.md`](CONFIGURATION.md) §3. |
@@ -182,7 +188,7 @@ strict wire validation refuses never reaches it either, and is not recorded.
 | Every query answers `NOT_IN_CATALOG` | With `elasticsearch`, read `hits` on `broker.es.search`. At 0, the template matches nothing for these queries. Above 0, the documents' URLs differ from the URIs the Exchange stores, so no hit gets an offer. | At 0, render the template for one query and run it ([`SEARCH-TEMPLATE.md`](SEARCH-TEMPLATE.md) §6). Above 0, compare one document's URL with the catalog, byte for byte: [`CONFIGURATION.md`](CONFIGURATION.md) §7. |
 | Search filters answer `UNIMPLEMENTED` on `search_filters.<key>` | The key is not one the `elasticsearch` provider applies: it is not in the deployment's filter schema, or no schema is configured. | Add the key to the schema and the template if it should apply ([`SEARCH-TEMPLATE.md`](SEARCH-TEMPLATE.md) §4), or tell the agent the key is not offered. |
 | Search filters answer `UNIMPLEMENTED` on the field `search_filters` | `BROKER_QUERY_PROVIDER=none`: there is no catalog search to apply a fora-music-v1 filter, and an answer without it would answer a different question. A key outside that profile is ignored rather than refused. | Choose a provider that applies the filters ([`CONFIGURATION.md`](CONFIGURATION.md) §7), or tell the agent this Broker takes no filters. |
-| Refuses to start, naming `BROKER_QUERY_PROVIDER` or a `BROKER_ES_` setting | A setting is missing or invalid, or the cluster refused the credentials. | The `broker.exit` line names every fault at once. [`CONFIGURATION.md`](CONFIGURATION.md) §7. |
+| Refuses to start, naming `BROKER_QUERY_PROVIDER`, a `BROKER_IN_MEMORY_` setting or a `BROKER_ES_` setting | A setting is missing or invalid, or the cluster refused the credentials. | The `broker.exit` line names every fault at once. [`CONFIGURATION.md`](CONFIGURATION.md) §7. |
 | An agent starts getting `NOT_AUTHORIZED` part-way through the month | Spend accumulates per agent per calendar month: every admitted discovery adds the winning offer's value to that agent's counter, and a request is refused once the counter has reached the request's budget limit. The counters live in Redis (or per process without Redis) and reset at the month boundary. | Working as designed — §6. |
 
 ### 3.2 Diagnostics
@@ -274,10 +280,7 @@ No row means the discovery produced no offers. `outcome` is `discovered` or
 
 ### 4.1 Routine operations
 
-**Restart.** Takes about ten seconds and loses nothing — *provided*
-`BROKER_ED25519_SEED` is set. Without it the restart silently changes the Broker's
-published identity and everyone who cached the old key stops recognising it. While
-the Broker is stopped, the **Exchange** rejects every signed request (§1).
+**Restart.** Takes about ten seconds and loses nothing.
 
 **Everything needs a restart** except the withdrawn-keys file, which is re-read
 whenever it changes.
@@ -384,7 +387,7 @@ confirm:
 ```
 
 ```bash
-curl -s https://broker.example/.well-known/fora-key-revocations.json
+curl -s "$(curl -s https://broker.example/.well-known/http-message-signatures-directory | jq -r '.revocation_url')"
 # Expect: your as_of, and your fingerprint in "revoked"
 ```
 
@@ -472,7 +475,7 @@ PostgreSQL and Redis are covered by their own operating guides.
 - **Free-text search needs a catalog search provider.** With
   `BROKER_QUERY_PROVIDER=none` and `EXA_API_KEY` set, EXA supplies candidate
   publisher domains, but the query is never forwarded to the Exchange, so a
-  compliant Exchange returns no offers for a free-text request (§3.3). The `llm`
+  compliant Exchange returns no offers for a free-text request (§3.3). The `in_memory`
   and `elasticsearch` providers return offers.
 - **The `elasticsearch` provider runs the index owner's template.** The Broker does
   not interpret a query, and it applies only the `search_filters` keys the

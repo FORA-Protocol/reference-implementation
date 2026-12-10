@@ -20,8 +20,7 @@ import (
 // 1 MiB, checks the response signatures at clk, and keeps only the keys that
 // signed. Request verification (internal/agentkeys, through the SDK's
 // WBAKeyResolver) reads a directory through the same SDK path, so the two
-// cannot disagree about one document. FORA_WELLKNOWN_SCHEME and
-// FORA_WELLKNOWN_PORT never apply here.
+// cannot disagree about one document.
 //
 // The domain is pasted into the URL as given, so a caller vets it first: a
 // userinfo part would be sent as a Basic credential, and a path would move the

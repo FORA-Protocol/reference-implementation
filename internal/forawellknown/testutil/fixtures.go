@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/httptesttls"
 )
 
 // NewSigningKey returns a deterministic Ed25519 private key plus its published
@@ -175,18 +176,11 @@ func PublisherExchange(domain, endpoint string, rel forav1.ProviderRelationship)
 }
 
 // Client returns the HTTP client the forawellknown tests use in place of
-// http.DefaultClient. httptest.Server.Close() calls
-// http.DefaultTransport.CloseIdleConnections() as a convenience, which drops
-// every idle keep-alive connection pooled on the shared global transport. With
-// the package's parallel tests each running an Origin and deferring Close(), one
-// test's Close() can close an idle connection a concurrent test is reusing,
-// surfacing as "connection broken: http: CloseIdleConnections called". A private
-// transport with keep-alives disabled keeps no idle pool to race and never
-// touches the global transport, so no peer's Close() can disturb an in-flight
-// request.
-func Client() *http.Client {
-	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-}
+// http.DefaultClient. Every well-known document is read over https, and every
+// Origin is an httptest TLS server, so the client trusts the certificate all
+// httptest TLS servers share. Its keep-alives are off, so one parallel test's
+// Origin.Close cannot close a connection another test is reusing.
+func Client() *http.Client { return httptesttls.Client(0) }
 
 // endpoint is one swappable well-known document endpoint: a body, an optional
 // forced status code, an optional Cache-Control header, a request gate (to force
@@ -282,22 +276,23 @@ type Origin struct {
 // the production constant so fixtures and producers share one source.
 const RevocationPath = forawellknown.RevocationPath
 
-// NewOrigin starts an Origin serving the given initial manifest bytes over plain
-// http. The WBA and revocation documents start empty; set them with SetWBA /
-// SetRevocation. A key directory is only ever fetched over https, so a test
-// that reads the directory uses NewTLSOrigin.
+// NewOrigin starts an Origin serving the given initial manifest bytes over
+// https, the only scheme a well-known document is read over. Its URL is
+// https://127.0.0.1:<port>; HTTPClient and Client return clients that trust its
+// certificate. The WBA and revocation documents start empty; set them with
+// SetWBA / SetRevocation.
 func NewOrigin(manifest []byte) *Origin {
 	o := newOrigin(manifest)
-	o.Server = httptest.NewServer(o.mux())
+	o.Server = httptest.NewTLSServer(o.mux())
 	return o
 }
 
-// NewTLSOrigin is NewOrigin over https, the only scheme a key directory is
-// fetched over. Its URL is https://127.0.0.1:<port>; HTTPClient returns a client
-// that trusts the origin's certificate.
-func NewTLSOrigin(manifest []byte) *Origin {
+// NewPlaintextOrigin is NewOrigin over plain http, for a test that shows a
+// plaintext origin refused: nothing reads a well-known document over http, so
+// no other test has a use for one. Its URL is http://127.0.0.1:<port>.
+func NewPlaintextOrigin(manifest []byte) *Origin {
 	o := newOrigin(manifest)
-	o.Server = httptest.NewTLSServer(o.mux())
+	o.Server = httptest.NewServer(o.mux())
 	return o
 }
 
@@ -318,19 +313,13 @@ func (o *Origin) mux() *http.ServeMux {
 	return mux
 }
 
-// HTTPClient returns a client for this origin: for a TLS origin one that trusts
-// its certificate, with keep-alives disabled for the reason Client gives.
-func (o *Origin) HTTPClient() *http.Client {
-	if o.TLS == nil {
-		return Client()
-	}
-	tr := o.Server.Client().Transport.(*http.Transport).Clone()
-	tr.DisableKeepAlives = true
-	return &http.Client{Transport: tr}
-}
+// HTTPClient returns a client for this origin: Client, which trusts the
+// certificate every httptest TLS server presents and also reaches a plaintext
+// origin.
+func (o *Origin) HTTPClient() *http.Client { return Client() }
 
 // DirectoryOrigin is the origin as a Signature-Agent member names it:
-// https://127.0.0.1:<port> for a TLS origin.
+// https://127.0.0.1:<port>.
 func (o *Origin) DirectoryOrigin() string { return o.URL }
 
 // SetWBASigners makes the WBA directory's response carry one response

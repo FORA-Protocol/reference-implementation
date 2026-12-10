@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/transport"
 )
 
@@ -16,12 +17,8 @@ import (
 // off the steady-state request path without losing restart-free operator edits.
 func TestRevocationSource_CachesAndRefreshesOnMtime(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "revoked.json")
 	first := []byte(`{"as_of":"2026-06-04T00:00:00Z","revoked":["k1"]}`)
-	if err := os.WriteFile(path, first, 0o600); err != nil {
-		t.Fatalf("write first: %v", err)
-	}
+	path := testfile.Write(t, "revoked.json", first)
 	base := time.Date(2026, 6, 4, 0, 0, 0, 0, time.UTC)
 	if err := os.Chtimes(path, base, base); err != nil {
 		t.Fatalf("chtimes first: %v", err)

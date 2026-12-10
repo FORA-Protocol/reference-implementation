@@ -5,7 +5,7 @@ protocol, because that answer is read the same way as an edge's.
 
 Under Phase 2b every demo publisher domain resolves in-network to its edge on
 port 80 via a docker-compose network alias, so a broker-returned signed URL
-(``http://demo.fora-protocol.org/...``) is fetched DIRECTLY: no netloc rewrite,
+(``https://demo.fora-protocol.org/...``) is fetched DIRECTLY: no netloc rewrite,
 no Host override (both are forbidden).
 
 The ways to read an edge, and what each sends:
@@ -34,7 +34,6 @@ Each returns a parsed, typed answer, never a raw response: the SDK's
 from __future__ import annotations
 
 import json
-import os
 import re
 from contextlib import closing
 from collections.abc import Mapping
@@ -44,7 +43,9 @@ from pathlib import Path
 
 import httpx
 from fora_sdk.client import Content
+from fora_sdk.signing_transport import SigningTransport
 
+from .in_network import in_network
 from .sdk_client import sdk_content_client
 from .stack_urls import StackURLs
 
@@ -115,7 +116,7 @@ def edge_fetch_target(signed: str, compose_stack: StackURLs) -> tuple[str, dict[
     entries; the suites' primary execution mode is in-network.
     """
     del compose_stack  # in-network: the demo domain resolves natively
-    if os.environ.get("FORA_E2E_IN_NETWORK") == "1":
+    if in_network():
         return signed, {}
     # Host fallback: the demo domains do not resolve off the compose network.
     # Returning the URL unchanged lets a host run surface a clear DNS error
@@ -160,24 +161,26 @@ def fetch_signed(
     signed: str,
     compose_stack: StackURLs,
     *,
-    key_path: Path,
+    key_path: Path | None = None,
+    signer: SigningTransport | None = None,
     expect_marker: str | None = None,
 ) -> Content:
-    """Fetch a delivered signed URL through the SDK as the agent at ``key_path``.
+    """Fetch a delivered signed URL through the SDK as the agent at ``key_path``,
+    or the one ``signer`` signs as (``signer`` wins when both are given).
 
     The single home for the happy-path content-delivery idiom. The SDK's
     ``fetch`` presents proof of possession of the agent's key (X-FORA-Agent-Key
     plus an RFC 9421 signature over the GET), which an agent-bound URL requires
     (ADR-013): the edge checks agent_id == keyid == thumbprint(presented key), so
-    ``key_path`` MUST be the key the Exchange bound the URL to at execute time. A
-    CloudFront RSA URL carries no binding and the shim ignores the proof.
+    whichever key signs MUST be the key the Exchange bound the URL to at execute
+    time. A CloudFront RSA URL carries no binding and the shim ignores the proof.
 
     A refusal raises the SDK's typed ``CallError``. When ``expect_marker`` is
     given, the delivered body must contain it, so a 200 edge error-stub or a
     wrong-route body fails here.
     """
     url, _headers = edge_fetch_target(signed, compose_stack)
-    with closing(sdk_content_client(compose_stack, key_path)) as client:
+    with closing(sdk_content_client(compose_stack, key_path=key_path, signer=signer)) as client:
         content = client.fetch(url)
     if expect_marker is not None:
         text = content.body.decode("utf-8", errors="replace")
@@ -208,15 +211,25 @@ def present(
     headers: Mapping[str, str],
     method: str = "GET",
     body: bytes | None = None,
+    target: str | None = None,
 ) -> EdgeAnswer:
     """Send ``method`` to ``url`` with exactly ``headers`` and ``body``; redirects are not followed.
+
+    ``target`` replaces the request line's target, for an absolute-form target
+    (``GET https://host/path``) sent to the server ``url`` names.
 
     Exactly: with no User-Agent in ``headers`` the request carries none. The answer
     is the one the edge this URL names gave, so a refusal is the edge's own and a
     served read is what the edge forwarded from the origin.
     """
     return _send(
-        method, url, dict(headers), content=body, follow_redirects=False, exact_headers=True
+        method,
+        url,
+        dict(headers),
+        content=body,
+        follow_redirects=False,
+        exact_headers=True,
+        target=target,
     )
 
 
@@ -244,6 +257,7 @@ def _send(
     content: bytes | None = None,
     follow_redirects: bool = True,
     exact_headers: bool = False,
+    target: str | None = None,
 ) -> EdgeAnswer:
     """Send one request. ``exact_headers`` drops the User-Agent httpx adds by default.
 
@@ -255,6 +269,8 @@ def _send(
         request = client.build_request(method, url, headers=headers, content=content)
         if exact_headers and "user-agent" not in {name.lower() for name in headers}:
             del request.headers["user-agent"]
+        if target is not None:
+            request.extensions["target"] = target.encode()
         response = client.send(request)
     return EdgeAnswer(
         status=HTTPStatus(response.status_code),

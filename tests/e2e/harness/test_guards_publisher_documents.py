@@ -77,7 +77,7 @@ _ORIGIN_URL = re.compile(rf"^http://{_ORIGIN_SERVICE}:(\d+)$")
 _LISTEN = re.compile(r"^\s*listen\s+(\d+);", re.MULTILINE)
 _MAP = re.compile(r"map \$server_port \$publisher_documents \{(.*?)\}", re.DOTALL)
 _MAP_ENTRY = re.compile(rf"^\s*(\d+)\s+{re.escape(_DOCUMENTS_MOUNT)}/([^;\s]+);", re.MULTILINE)
-_LAMBDA_EXCHANGE = re.compile(r"^const EXCHANGE_URL = 'http://([^']+)';", re.MULTILINE)
+_LAMBDA_EXCHANGE = re.compile(r"^const EXCHANGE_URL = 'https://([^']+)';", re.MULTILINE)
 #: The contributor an edge-fronted publisher authorizes: the harness's own.
 _HARNESS_CONTRIBUTOR = {"domain": CATALOG_CONTRIBUTOR_ID, "relationship": "harness"}
 
@@ -134,7 +134,7 @@ def _document_problem(
         return f"{domain}'s fora.json is {document.get('role')} for {document.get('domain')!r}"
     entry = {
         "domain": exchange,
-        "endpoint": f"http://{exchange}",
+        "endpoint": f"https://{exchange}",
         "ext": {"resource_owner_id": DEMO_PUBLISHER_ID},
     }
     listed = [{k: e.get(k) for k in entry} for e in document.get("exchanges") or []]
@@ -182,7 +182,7 @@ def _problems(
         problem = _edge_problem(service, services.get(service) or {}, nginx)
         if problem:
             problems.append(problem)
-    exchanges = {domain: exchange for domain, exchange, _feed, _key in E2E_PUBLISHERS}
+    exchanges = {row.domain: row.exchange for row in E2E_PUBLISHERS}
     exchanges[LAMBDA_PUBLISHER] = lambda_exchange
     for domain, document in sorted(documents.items()):
         if domain not in exchanges:
@@ -258,7 +258,7 @@ def _dropped_contributor(services: dict, nginx: dict, documents: dict, origins: 
 def _lambda_on_another_exchange(
     services: dict, nginx: dict, documents: dict, origins: dict
 ) -> None:
-    documents[LAMBDA_PUBLISHER]["exchanges"][0]["endpoint"] = "http://exchange-b:8081"
+    documents[LAMBDA_PUBLISHER]["exchanges"][0]["endpoint"] = "https://exchange-b:8081"
 
 
 def _unmapped_documents(services: dict, nginx: dict, documents: dict, origins: dict) -> None:

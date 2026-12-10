@@ -12,17 +12,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/xclient"
 )
 
 // writeRelayKeyFile mirrors scripts/gen-broker-relay-key.sh's output shape.
-func writeRelayKeyFile(tb testing.TB, dir, kid string, priv ed25519.PrivateKey, pub ed25519.PublicKey) string {
+func writeRelayKeyFile(tb testing.TB, kid string, priv ed25519.PrivateKey, pub ed25519.PublicKey) string {
 	tb.Helper()
 	b64u := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 	doc := map[string]string{
@@ -33,15 +32,11 @@ func writeRelayKeyFile(tb testing.TB, dir, kid string, priv ed25519.PrivateKey, 
 		"private_key": b64u(priv.Seed()),
 		"public_key":  b64u(pub),
 	}
-	path := filepath.Join(dir, "broker-key.json")
 	data, err := json.Marshal(doc)
 	if err != nil {
 		tb.Fatalf("marshal: %v", err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		tb.Fatalf("write: %v", err)
-	}
-	return path
+	return testfile.Write(tb, "broker-key.json", data)
 }
 
 // exchangeStub wraps a handler with an inline RFC 9421 verify gate that mirrors
@@ -89,8 +84,7 @@ func TestIntegration_BrokerRelaySignedRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gen: %v", err)
 	}
-	keyDir := t.TempDir()
-	path := writeRelayKeyFile(t, keyDir, kid, priv, pub)
+	path := writeRelayKeyFile(t, kid, priv, pub)
 
 	key, err := xclient.LoadRelayKey(path)
 	if err != nil {
@@ -144,8 +138,7 @@ func TestIntegration_BrokerRelayRejectedAfterKeySwap(t *testing.T) {
 	}
 	_ = attackerPub
 
-	keyDir := t.TempDir()
-	path := writeRelayKeyFile(t, keyDir, "ignored-kid", attackerPriv, attackerPriv.Public().(ed25519.PublicKey))
+	path := writeRelayKeyFile(t, "ignored-kid", attackerPriv, attackerPriv.Public().(ed25519.PublicKey))
 	key, err := xclient.LoadRelayKey(path)
 	if err != nil {
 		t.Fatalf("LoadRelayKey: %v", err)
@@ -187,8 +180,7 @@ func TestIntegration_BrokerRelayDerivesKeyidFromKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gen: %v", err)
 	}
-	keyDir := t.TempDir()
-	path := writeRelayKeyFile(t, keyDir, "any-legacy-kid", priv, pub)
+	path := writeRelayKeyFile(t, "any-legacy-kid", priv, pub)
 	key, err := xclient.LoadRelayKey(path)
 	if err != nil {
 		t.Fatalf("LoadRelayKey rejected a keyless-kid file: %v", err)

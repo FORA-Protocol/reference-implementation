@@ -25,12 +25,6 @@ import (
 //go:embed templates/*.html
 var templateFS embed.FS
 
-//go:embed static/*
-var staticFS embed.FS
-
-// StaticPrefix is where the styles are served from.
-const StaticPrefix = "/static/"
-
 // pages names each content template. Each is parsed with the layout, so a page
 // is one template set rather than a layout that looks up a name at render time
 // -- a missing content block is then a boot failure rather than a blank page.
@@ -57,11 +51,6 @@ func NewRenderer() (*Renderer, error) {
 		sets[name] = t
 	}
 	return &Renderer{sets: sets}, nil
-}
-
-// StaticHandler serves the vendored styles.
-func StaticHandler() http.Handler {
-	return http.StripPrefix("/", http.FileServerFS(staticFS))
 }
 
 // Page is what every template is rendered with. One shape for all of them, so

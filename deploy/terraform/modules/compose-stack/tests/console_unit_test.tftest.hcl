@@ -79,12 +79,13 @@ run "console_off_renders_nothing" {
 
   # Every rendered document of master mentions "console" only in comment
   # lines (the Zitadel console), so the comment-free documents are where a
-  # console artefact would show.
+  # console artefact would show. The seat directory's console subdirectory is
+  # created on every stack, console or not, so it is taken out first.
   assert {
     condition = (
       !strcontains(lower(output.compose_yaml_without_comments), "console") &&
       !strcontains(lower(output.caddyfile_without_comments), "console") &&
-      !strcontains(lower(output.user_data_without_comments), "console") &&
+      !strcontains(lower(replace(output.user_data_without_comments, "/var/lib/fora/seats/console", "")), "console") &&
       !strcontains(lower(output.init_sql), "console")
     )
     error_message = "With console_hostname unset no console service, setting, site, key file or database may render."
@@ -161,8 +162,8 @@ run "console_off_with_neighbours_off" {
   }
 
   assert {
-    condition     = endswith(output.caddyfile, "\treverse_proxy zitadel:8080 {\n\t\ttransport http {\n\t\t\tversions h2c 2\n\t\t}\n\t}\n}\n")
-    error_message = "With no optional site the Caddyfile must end with the Zitadel site, as before the console existed."
+    condition     = endswith(output.caddyfile, "\treverse_proxy zitadel:8080 {\n\t\ttransport http {\n\t\t\tversions h2c 2\n\t\t}\n\t}\n}\n\n# Seat site files, written by the seat setup command. None imports nothing.\nimport /seats/proxy/*.caddy\n")
+    error_message = "With no optional site the Caddyfile must end with the Zitadel site, as before the console existed, followed only by the seat files' import."
   }
 
   assert {
@@ -198,12 +199,13 @@ run "console_renders_when_configured" {
       CONSOLE_OIDC_REDIRECT_URL       = "https://console.staging.example/auth/callback"
       CONSOLE_OIDC_SCOPES             = "openid profile email"
       CONSOLE_EXCHANGE_URL            = "https://exchange.staging.example"
-      CONSOLE_EXCHANGE_DOMAIN         = "exchange.staging.example"
-      CONSOLE_EXCHANGE_WBA_URL        = "https://exchange.staging.example/.well-known/http-message-signatures-directory"
       CONSOLE_CONTRIBUTOR_HOST        = "catalog-contributor.staging.example"
       CONSOLE_SUPPORT_EMAIL           = "help@staging.example"
+      CONSOLE_TENANT_CREDENTIALS_DIR  = "/seats/console"
+      CONSOLE_STATUS_TLS_CERT_FILE    = "/keys/status-tls.crt"
+      CONSOLE_STATUS_TLS_KEY_FILE     = "/keys/status-tls.key"
     }
-    error_message = "The console's environment must be exactly the derived settings: public origins only, the publishers' own Zitadel instance as the issuer, the session key from state, the client files from the console's own directory, and no default rate unless one is given."
+    error_message = "The console's environment must be exactly the derived settings: public origins only, the publishers' own Zitadel instance as the issuer, the session key from state, the client files from the console's own directory, the status listener's certificate and key from its key directory, and no default rate unless one is given."
   }
 
   assert {
@@ -230,6 +232,18 @@ run "console_renders_when_configured" {
     error_message = "Both FORA stylesheets must be embedded and scoped to their respective login hosts, with the original stylesheet still reachable for its import."
   }
 
+  # Production ships the Caddyfile with every line whose first non-blank
+  # character is # removed. A stylesheet line that starts with # (an id
+  # selector, or a colour on a line of its own) would vanish there and nowhere
+  # else, so both stylesheets must survive that removal byte for byte.
+  assert {
+    condition = (
+      strcontains(output.caddyfile_without_comments, file("../../../zitadel/developer-login.css")) &&
+      strcontains(output.caddyfile_without_comments, file("../../../zitadel/publisher-login.css"))
+    )
+    error_message = "Both FORA stylesheets must reach the comment-free Caddyfile the production bundle ships, byte for byte: no stylesheet line may start with #."
+  }
+
   assert {
     condition = (
       length(random_password.console_login_admin) == 1 &&
@@ -244,10 +258,10 @@ run "console_renders_when_configured" {
     # The address guard's overrides, the proxy-header switch the console does
     # not read, and the edge release, which the image carries.
     condition = (
-      alltrue([for name in ["SKIP_SSRF", "ALLOW_INSECURE", "FORA_TRUST_PROXY_HEADERS", "CONSOLE_FETCH_SCHEME", "CONSOLE_EDGE_RELEASE_REF"] : !contains(keys(yamldecode(output.compose_yaml).services.console.environment), name)]) &&
+      alltrue([for name in ["SKIP_SSRF", "ALLOW_INSECURE", "FORA_TRUST_PROXY_HEADERS", "CONSOLE_EDGE_RELEASE_REF"] : !contains(keys(yamldecode(output.compose_yaml).services.console.environment), name)]) &&
       !strcontains(output.compose_yaml, "SKIP_SSRF") && !strcontains(output.compose_yaml, "ALLOW_INSECURE")
     )
-    error_message = "SKIP_SSRF, ALLOW_INSECURE, CONSOLE_FETCH_SCHEME, FORA_TRUST_PROXY_HEADERS and CONSOLE_EDGE_RELEASE_REF must never render for the console: the console reads publishers' own sites."
+    error_message = "SKIP_SSRF, ALLOW_INSECURE, FORA_TRUST_PROXY_HEADERS and CONSOLE_EDGE_RELEASE_REF must never render for the console: the console reads publishers' own sites."
   }
 
   assert {
@@ -273,7 +287,7 @@ run "console_renders_when_configured" {
 
   assert {
     condition = (
-      yamldecode(output.compose_yaml).services.console.volumes == ["/opt/fora/keys/console:/keys:ro", "/opt/fora/console-oidc:/console-oidc:ro"] &&
+      yamldecode(output.compose_yaml).services.console.volumes == ["/opt/fora/keys/console:/keys:ro", "/opt/fora/console-oidc:/console-oidc:ro", "/var/lib/fora/seats/console:/seats/console:ro"] &&
       alltrue(flatten([for name, service in yamldecode(output.compose_yaml).services : [for mount in try(service.volumes, []) : !strcontains(mount, "keys/console") && !strcontains(mount, "console-oidc")] if name != "console"]))
     )
     error_message = "The console must mount its own key directory and its own login-client directory, read-only, and nothing else; no other service may mount either."
@@ -341,11 +355,50 @@ run "console_renders_when_configured" {
     condition = (
       setsubtract(keys(yamldecode(output.compose_yaml).services), keys(yamldecode(run.console_off_renders_nothing.compose_yaml).services)) == toset(["console"]) &&
       length(setsubtract(keys(yamldecode(run.console_off_renders_nothing.compose_yaml).services), keys(yamldecode(output.compose_yaml).services))) == 0 &&
-      alltrue([for name, service in yamldecode(run.console_off_renders_nothing.compose_yaml).services : contains(["exchange", "zitadel"], name) || yamldecode(output.compose_yaml).services[name] == service]) &&
+      alltrue([for name, service in yamldecode(run.console_off_renders_nothing.compose_yaml).services : contains(["exchange", "zitadel", "seat-setup"], name) || yamldecode(output.compose_yaml).services[name] == service]) &&
       yamldecode(output.compose_yaml).volumes == yamldecode(run.console_off_renders_nothing.compose_yaml).volumes &&
       yamldecode(output.compose_yaml).networks == yamldecode(run.console_off_renders_nothing.compose_yaml).networks
     )
-    error_message = "Turning the console on must add the console service and change no other service, volume or network (the Exchange and Zitadel are checked below)."
+    error_message = "Turning the console on must add the console service and change no other service, volume or network (the Exchange, Zitadel and seat-setup are checked below)."
+  }
+
+  # The seat setup command gets the console's three values and its CA, and
+  # nothing else.
+  assert {
+    condition = yamldecode(output.compose_yaml).services["seat-setup"].environment == merge(yamldecode(run.console_off_renders_nothing.compose_yaml).services["seat-setup"].environment, {
+      CONSOLE_OIDC_ISSUER    = "https://login.console.staging.example"
+      CONSOLE_STATUS_URL     = "https://console:8086/tenants"
+      CONSOLE_STATUS_CA_FILE = "/internal-tls/ca.pem"
+      }) && !can(yamldecode(run.console_off_renders_nothing.compose_yaml).services["seat-setup"].environment.CONSOLE_STATUS_URL) && (
+      yamldecode(output.compose_yaml).services["seat-setup"].volumes == concat(yamldecode(run.console_off_renders_nothing.compose_yaml).services["seat-setup"].volumes, ["/opt/fora/internal-tls/ca.pem:/internal-tls/ca.pem:ro"])
+    )
+    error_message = "With the console on, seat-setup must add exactly the console's issuer, its https status address and the CA file it trusts for it, and mount that CA; with the console off, none of them."
+  }
+
+  # The status listener's certificate is issued by the deployment's private CA
+  # for the compose name seat-setup dials, and only for the server role.
+  assert {
+    condition = (
+      tls_locally_signed_cert.internal["console-status"].ca_cert_pem == tls_self_signed_cert.internal_ca[0].cert_pem &&
+      tls_cert_request.internal["console-status"].dns_names == tolist(["console"]) &&
+      toset(tls_locally_signed_cert.internal["console-status"].allowed_uses) == toset(["digital_signature", "server_auth"]) &&
+      tls_self_signed_cert.internal_ca[0].is_ca_certificate &&
+      nonsensitive(output.internal_tls_files["keys/console/status-tls.crt"].content) == tls_locally_signed_cert.internal["console-status"].cert_pem &&
+      nonsensitive(output.internal_tls_files["internal-tls/ca.pem"].mode) == "0644" &&
+      nonsensitive(output.internal_tls_files["keys/console/status-tls.key"].mode) == "0600"
+    )
+    error_message = "The console's status certificate must be the private CA's, for the name console, for server authentication only; the CA certificate is public and the key is written owner-only."
+  }
+
+  # Every certificate the module issues reaches the host with its key, and
+  # nothing else is written but the CA certificate.
+  assert {
+    condition = (
+      length(output.internal_tls_files) == 1 + 2 * length(tls_locally_signed_cert.internal) &&
+      alltrue([for name, cert in tls_locally_signed_cert.internal : contains([for file in values(output.internal_tls_files) : nonsensitive(file.content)], cert.cert_pem)]) &&
+      alltrue([for name, key in tls_private_key.internal : contains([for file in values(output.internal_tls_files) : file.content], key.private_key_pem_pkcs8)])
+    )
+    error_message = "Each internal listener's certificate and key must be among the internal TLS files, beside the CA certificate and nothing else."
   }
 
   assert {
@@ -371,11 +424,11 @@ run "console_renders_when_configured" {
         "\nlogin.staging.example, login.console.staging.example {\n${var.system_api_block}",
       "\nlogin.staging.example {\n") == run.console_off_renders_nothing.caddyfile_without_comments &&
       output.init_sql == replace(run.console_off_renders_nothing.init_sql, "CREATE DATABASE sor;\n", "CREATE DATABASE sor;\n\nCREATE DATABASE console;\n") &&
-      setsubtract([for f in yamldecode(output.user_data).write_files : f.path], [for f in yamldecode(run.console_off_renders_nothing.user_data).write_files : f.path]) == toset(["/opt/fora/keys/console/console-signing-key.pem"]) &&
+      setsubtract([for f in yamldecode(output.user_data).write_files : f.path], [for f in yamldecode(run.console_off_renders_nothing.user_data).write_files : f.path]) == toset(["/opt/fora/keys/console/console-signing-key.pem", "/opt/fora/internal-tls/ca.pem", "/opt/fora/keys/console/status-tls.crt", "/opt/fora/keys/console/status-tls.key"]) &&
       length(setsubtract([for f in yamldecode(run.console_off_renders_nothing.user_data).write_files : f.path], [for f in yamldecode(output.user_data).write_files : f.path])) == 0 &&
       yamldecode(output.user_data).runcmd == yamldecode(run.console_off_renders_nothing.user_data).runcmd
     )
-    error_message = "Turning the console on must add its Caddy site, the publishers' hostname, stylesheet and System API block to the Zitadel site, its database and its key file, and change nothing else in the Caddyfile, the init SQL or cloud-init."
+    error_message = "Turning the console on must add its Caddy site, the publishers' hostname, stylesheet and System API block to the Zitadel site, its database, its key file and the internal TLS files of its status listener, and change nothing else in the Caddyfile, the init SQL or cloud-init."
   }
 }
 
@@ -418,7 +471,7 @@ run "console_on_external_postgres" {
 
   assert {
     condition = (
-      yamldecode(output.compose_yaml).services.console.volumes == ["/opt/fora/keys/console:/keys:ro", "/opt/fora/console-oidc:/console-oidc:ro", "/opt/fora/database/ca.pem:/db-ca/ca.pem:ro"] &&
+      yamldecode(output.compose_yaml).services.console.volumes == ["/opt/fora/keys/console:/keys:ro", "/opt/fora/console-oidc:/console-oidc:ro", "/var/lib/fora/seats/console:/seats/console:ro", "/opt/fora/database/ca.pem:/db-ca/ca.pem:ro"] &&
       yamldecode(output.compose_yaml).services.console.depends_on == { zitadel = { condition = "service_started" } }
     )
     error_message = "On external PostgreSQL the console must also mount the CA file, and must not depend on a local database service."

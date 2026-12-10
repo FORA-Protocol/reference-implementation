@@ -118,7 +118,7 @@ func buildPurchaseTestEnv(t *testing.T, exchangeURL string, trustProxyHeaders bo
 	brokerPub, brokerPriv := newBrokerKeyPair(t)
 	brokerKID := rwtestutil.MustThumbprint(t, brokerPub)
 
-	exchangeDom := strings.TrimPrefix(exchangeURL, "http://")
+	exchangeDom := strings.TrimPrefix(exchangeURL, "https://")
 	exchangeRepo, registryPool := seedExchangeRegistry(t, t.Context(), exchangeDom, exchangeURL)
 
 	// The Broker's outbound transport signs each sub-request with the Broker's
@@ -129,10 +129,11 @@ func buildPurchaseTestEnv(t *testing.T, exchangeURL string, trustProxyHeaders bo
 		t.Fatalf("broker signing transport: %v", err)
 	}
 	xpool := xclient.NewPool(&http.Client{Transport: signingRT})
-	// The production endpoint resolver over plain HTTP: the Exchanges here are
-	// loopback servers the production SSRF guard would refuse, as it should.
+	// The production endpoint resolver, over https: the Exchanges here are
+	// loopback servers the production SSRF guard would refuse, as it should, so
+	// the client is an unguarded one that trusts their certificate.
 	endpoints := resolvers.NewWellKnownEndpointResolver(
-		resolvers.WellKnownOptions{Scheme: "http", HTTP: http.DefaultClient})
+		resolvers.WellKnownOptions{HTTP: http.DefaultClient})
 
 	logs, logger := testutil.NewLogCapture()
 	handler := transport.WrapPublicSurface(logger,

@@ -12,7 +12,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	client, err := s.cfg.Clients.ClientByID(r.Context(), q.Get("client_id"))
 	if err != nil {
-		if storeUnavailable(err) {
+		if transientFailure(err) {
 			s.serviceUnavailable(w, r, "oauthserver.authorize.store", err)
 			return
 		}

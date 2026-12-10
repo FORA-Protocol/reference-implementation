@@ -93,15 +93,17 @@ func verifyAgentAcceptance(
 // it returns are the authenticated request identity persisted by ClaimRequest.
 // It verifies against the same snapshot every item check uses, so the proof and
 // the items it covers can never be checked against different keys.
+// recipient is the domain of the seat the request selected, which the
+// projection is addressed to.
 func (s *ExchangeService) verifyRequestAcceptance(
-	req *forav1.TransactionRequest, key agentKey,
+	req *forav1.TransactionRequest, key agentKey, recipient string,
 ) (agentBinding, []byte, error) {
 	pub, err := key.verifier()
 	if err != nil {
 		return agentBinding{}, nil, err
 	}
 	canonical, err := helpers.VerifyRequestAcceptanceProjection(
-		req, req.GetAgentRequestAcceptance(), s.cfg.Exchange, pub,
+		req, req.GetAgentRequestAcceptance(), recipient, pub,
 	)
 	if err != nil {
 		return agentBinding{}, nil, exchange.Wrap(exchange.KindSignatureInvalid, err,

@@ -15,26 +15,33 @@
 # services must hold a static address, because what points at them takes an IP
 # and not a name: the services' `dns:` setting (the wildcard-DNS sidecar), the
 # sidecar's own answers for the wildcard zones and the hosts-file entries that
-# send calls through the capture proxy (both point at the capture proxy), the
+# send calls through the TLS front (both point at the TLS front), the
 # TigerBeetle client (it does not resolve hostnames), and each Exchange's admin
 # allowlist, which admits the runner by source address. Docker refuses a second
 # network whose subnet overlaps a first, so a fixed subnet allows one stack per
 # daemon.
 #
-# So the subnet is chosen per stack, and the daemon chooses it. network-up asks
-# Docker for a network with no subnet given, which Docker allocates from its own
-# address pools (whatever the box's daemon.json configures) and never overlapping
-# a network that exists. It reads that allocation, removes the probe, and creates
-# the stack's network on the first /24 of it, with Docker's own automatic
-# assignment confined to the lower half (--ip-range .0/25). The static addresses
+# So the subnet is chosen per stack, from public address space. A real
+# deployment's peers have public addresses, and the SDK's SSRF guard refuses
+# every private, shared, loopback, documentation and benchmarking range, so a
+# stack on one of Docker's own (private) pools could only run with the guard
+# switched off. network-up therefore takes a /24 from STACK_BLOCK instead: it
+# starts at a random /24 and walks the block, and Docker's refusal of an
+# overlapping subnet keeps two stacks apart. Docker's own automatic assignment is
+# confined to the lower half of the /24 (--ip-range .0/25). The static addresses
 # docker-compose.e2e.yml gives out all sit in the upper half, so no container
-# started without one can be handed one of them, the runner's included. Another
-# allocation can take the subnet between the probe's removal and the create; the
-# create then fails on the overlap, and network-up tries again.
+# started without one can be handed one of them, the runner's included.
+#
+# The block is allocated, routed public space the stack never needs to reach:
+# inside the stack, the real hosts of the /24 in use are hidden. 30.0.0.0/8 is
+# announced by AS749 (US DoD Network Information Center). The harness checks the
+# stack's addresses against the SDK's own classifier
+# (tests/e2e/harness/test_guards_stack_addresses.py), so a change of block, or of
+# the SDK's blocked ranges, fails a test rather than a run.
 #
 # compose exports the two values docker-compose.e2e.yml interpolates:
 #   FORA_E2E_NETWORK  the network's name (the project name);
-#   FORA_E2E_NET      the first three octets of its /24, e.g. 172.18.0.
+#   FORA_E2E_NET      the first three octets of its /24, e.g. 30.64.17.
 # When the network does not exist (a `down` after a failed `up`, say) FORA_E2E_NET
 # is empty: compose only reads the addresses when it attaches a container, and an
 # empty prefix makes that attach fail rather than land somewhere else.
@@ -52,6 +59,9 @@ COMPOSE_FILE="$ROOT/docker-compose.e2e.yml"
 # definition.
 # published-ref-allow: the stack adds the onboarding overlay when the tree carries it
 OPTIONAL_OVERLAY="$ROOT/docker-compose.e2e.onboarding.yml"
+
+# The /16 every stack's /24 comes from: 256 stacks per daemon. See the header.
+STACK_BLOCK="30.64"
 
 # Marks every network this script creates, so prune touches nothing else.
 STACK_LABEL="fora.e2e.stack"
@@ -87,20 +97,14 @@ net_prefix() {
 }
 
 network_up() {
-    local name="$1" probe="$1-probe" subnet bits base attempt out
+    local name="$1" start step base out
     if network_exists "$name"; then
         net_prefix "$name"
         return 0
     fi
-    for attempt in $(seq 1 20); do
-        docker network rm "$probe" >/dev/null 2>&1 || true
-        docker network create --label "$STACK_LABEL=probe" "$probe" >/dev/null
-        subnet="$(ipv4_subnet "$probe")"
-        docker network rm "$probe" >/dev/null
-        [ -n "$subnet" ] || die "Docker allocated $probe no IPv4 subnet"
-        bits="${subnet#*/}"
-        [ "$bits" -le 24 ] || die "Docker allocates /$bits networks here; the stack needs a /24 (see the address plan in docker-compose.e2e.yml)"
-        base="${subnet%.*/*}"
+    start=$((RANDOM % 256))
+    for step in $(seq 0 255); do
+        base="$STACK_BLOCK.$(((start + step) % 256))"
         if out="$(docker network create \
             --subnet "$base.0/24" --ip-range "$base.0/25" \
             --label "$STACK_LABEL=$name" \
@@ -110,16 +114,18 @@ network_up() {
             printf '%s\n' "$base"
             return 0
         fi
-        # Lost the subnet to a concurrent allocation, or the name to a concurrent
-        # network-up of the same project: the latter is success.
+        # A concurrent network-up of the same project took the name: success.
         if network_exists "$name"; then
             net_prefix "$name"
             return 0
         fi
-        echo "e2e-stack: attempt $attempt: $out" >&2
-        sleep $((RANDOM % 3 + 1))
+        # Another network holds this /24: try the next. Any other refusal is real.
+        case "$out" in
+            *overlap*) continue ;;
+            *) die "could not create network $name on $base.0/24: $out" ;;
+        esac
     done
-    die "could not create network $name after 20 attempts"
+    die "every /24 of $STACK_BLOCK.0.0/16 is taken; remove stale networks (scripts/e2e-stack.sh prune <workdir>)"
 }
 
 network_down() {

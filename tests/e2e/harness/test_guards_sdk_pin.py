@@ -46,33 +46,40 @@ version this tree will never pin again: ``v0.0.1`` and ``v1.0.9`` are forgeries,
 ``v1.0.2`` is a released tag behind the current one, and
 ``HISTORICAL_PSEUDO_VERSION`` is a pseudo-version of an old commit.
 
+A tagged prerelease (a beta, a release candidate) is checked in the same form,
+and test_guards_sdk_pin_tagged drives it.
+
 The environment this module needs -- a Go toolchain, a module proxy or warm
 cache, installed edge SDKs -- is listed once, in ``sdk_pin_tree``.
 """
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
 import pytest
 
+from .conftest import REPO_ROOT
+from .sdk_pin_npm import SDK_ENTRY, edit_json, sdk_version
 from .sdk_pin_tree import (
+    CORPORA,
     HISTORICAL_COMMIT,
     HISTORICAL_PSEUDO_VERSION,
     MODULE,
     SDK_PIN_MARKS,
+    VERBATIM_CORPORA,
     build_release_tree,
     bump_patch,
     fail_lines,
     gate,
+    module_corpus,
     module_version,
+    pinned_module_dir,
     pyproject_version,
     read,
     replace_module_version,
     retable,
-    sdk_version,
     write,
 )
 
@@ -519,9 +526,8 @@ def test_an_integrity_that_is_not_a_sha512_sri_is_rejected(tree: Path) -> None:
     fails `npm ci` with EINTEGRITY -- so an entry that never had a well-formed one
     is the case this catches before `npm ci` ever runs.
     """
-    doc = json.loads(read(tree, "src/edge/package-lock.json"))
-    doc["packages"]["node_modules/@fora-protocol/sdk"]["integrity"] = "sha1-deadbeef"
-    write(tree, "src/edge/package-lock.json", json.dumps(doc, indent=2) + "\n")
+    lock = "src/edge/package-lock.json"
+    edit_json(tree, lock, lambda doc: doc["packages"][SDK_ENTRY].update(integrity="sha1-deadbeef"))
 
     result = gate(tree)
     assert result.returncode == 1
@@ -567,15 +573,21 @@ def test_a_version_range_is_not_a_pin(tree: Path) -> None:
     assert "pin not found" in failures, failures
 
 
-def test_a_stale_testdata_corpus_is_rejected(tree: Path) -> None:
+@pytest.mark.parametrize("corpus", VERBATIM_CORPORA)
+def test_a_stale_testdata_corpus_is_rejected(tree: Path, corpus: str) -> None:
     """The corpora are oracles, and a re-pin that leaves one behind is silent.
 
     The replay suites read these files. A corpus that stops matching the pinned
     module makes those suites assert the previous revision's answers and pass,
     which is the one failure a re-pin is most likely to produce.
+
+    There is one case per verbatim copy in CORPORA, whichever SDK package it comes
+    from. The gate keeps its lists by hand, so a copy dropped from them fails its
+    own case here. The wrapped copy is compared as JSON and has the case below.
     """
-    corpus = "testdata/licenseterm-vectors.json"
-    write(tree, corpus, read(tree, corpus).replace("[", "[ ", 1))
+    original = read(tree, corpus)
+    assert "[" in original, f"{corpus} has no '[' for this case to change"
+    write(tree, corpus, original.replace("[", "[ ", 1))
 
     result = gate(tree)
     assert result.returncode == 1
@@ -591,13 +603,39 @@ def test_a_stale_wrapped_corpus_is_rejected(tree: Path) -> None:
     and fails the gate the same way.
     """
     corpus = "testdata/pop-sign-vectors.json"
-    wrapped = json.loads(read(tree, corpus))
-    wrapped["vectors"] = wrapped["vectors"][:-1]
-    write(tree, corpus, json.dumps(wrapped, indent=2) + "\n")
+    edit_json(tree, corpus, lambda doc: doc.update(vectors=doc["vectors"][:-1]))
 
     result = gate(tree)
     assert result.returncode == 1
     failures = fail_lines(result)
     assert f"{corpus}'s \"vectors\" differ from the pinned module's pop-vectors.json" in failures, (
         failures
+    )
+
+
+def test_every_sdk_corpus_copy_is_listed_under_its_module_directory() -> None:
+    """CORPORA names every corpus copy under testdata/, and the directory it comes from.
+
+    The stale-corpus cases above hold the gate's lists to CORPORA; this case holds
+    CORPORA to the tree. A file under testdata/ named like a file in a testdata
+    directory of the pinned module's Go SDK is a copy, and a copy CORPORA leaves
+    out is one no re-pin refreshes. Each entry must also name the module directory
+    that holds its original: a pre-release tree refreshes its corpora from there,
+    and that path never runs in the release form, so this is where a wrong
+    directory shows.
+    """
+    module = pinned_module_dir()
+    sdk_names = {path.name for path in module.glob("sdk/go/*/testdata/*") if path.is_file()}
+    copies = {
+        f"testdata/{path.name}"
+        for path in (REPO_ROOT / "testdata").iterdir()
+        if path.name in sdk_names
+    }
+    unlisted = sorted(copies - set(CORPORA))
+    assert not unlisted, (
+        f"copies of the pinned module's corpora that CORPORA does not name: {unlisted}"
+    )
+    misplaced = sorted(rel for rel in CORPORA if not module_corpus(module, rel).is_file())
+    assert not misplaced, (
+        f"CORPORA entries whose original is not in the directory they name: {misplaced}"
     )

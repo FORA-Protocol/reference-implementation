@@ -9,6 +9,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
 	sordb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor/db"
 )
@@ -71,4 +72,14 @@ func newPostgresSoRAdapter(ctx context.Context, logger *slog.Logger) (sorBackend
 	adapter := sor.NewCachingAdapter(store, ttl, clock.System{})
 	logger.Info("sor adapter: postgres", "cache_ttl", ttl)
 	return sorBackend{adapter: adapter, store: store}, pool.Close, nil
+}
+
+// unownedAccounts is the store the registrations step assigns seats in: the
+// Postgres store, or nil when the in-memory SoR keeps nothing between starts.
+// A nil *sor.PostgresAdapter must not reach the interface as a typed nil.
+func unownedAccounts(store *sor.PostgresAdapter) service.UnownedAccounts {
+	if store == nil {
+		return nil
+	}
+	return store
 }

@@ -1,49 +1,37 @@
 package testutil
 
 import (
-	"context"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 )
 
 // mainReturnedExit marks a child whose main() returned instead of exiting.
-// None of the cases below lets a service boot, so every main() they run must
-// end in os.Exit(1); this code turns one that returned into a visible failure
-// rather than an exit status that happens to match.
+// No boot test lets a service boot: AssertBootStopped, which every one of them
+// runs, wants exit 1. So every main() they run must end in os.Exit(1); this
+// code turns one that returned into a visible failure rather than an exit
+// status that happens to match.
 const mainReturnedExit = 42
 
-// RunMainAsHelper is the body of the helper test through which
-// AssertLogLevelContract runs a service's main(). Outside a helper process it
+// RunMainAsHelper is the body of the helper test, Boot.Helper, through which a
+// boot test runs a service's main() in a child. Outside a helper process it
 // skips, so a normal test run never calls main() in-process.
 func RunMainAsHelper(t *testing.T, main func()) {
 	if !InHelperProcess(t) {
-		t.Skip("helper process for AssertLogLevelContract; run via subprocess only")
+		t.Skip("helper process for a boot test; run via subprocess only")
 	}
 	os.Args = os.Args[:1]
 	main()
 	os.Exit(mainReturnedExit)
 }
 
-// LogLevelContract describes one service binary's log-level setting.
+// LogLevelContract describes one service binary's log-level setting: how its
+// boot runs, and the level variable that boot reads.
 type LogLevelContract struct {
-	// Command re-executes the current test binary with no arguments of its own,
-	// exec.CommandContext(ctx, os.Args[0]). The caller builds it in its own
-	// _test.go file (see RunHelper).
-	Command func(ctx context.Context) *exec.Cmd
-	// Helper is the test whose body is RunMainAsHelper(t, main).
-	Helper string
+	Boot
 	// Var is the level variable, such as BROKER_LOG_LEVEL.
 	Var string
-	// ExitEvent is the record main() writes when the service refuses to start,
-	// such as broker.exit.
-	ExitEvent string
-	// DSNVar is the service's database variable. Every child runs with it
-	// empty, so each boot that gets past the level setting stops at the missing
-	// database, deterministically and without touching a network.
-	DSNVar string
 	// BootInfoEvent is an INFO record the service's boot writes before it stops
 	// at the missing database, when there is one. It lets the contract see the
 	// INFO threshold itself: the record is required when the variable is unset,
@@ -76,20 +64,17 @@ func AssertLogLevelContract(t *testing.T, c LogLevelContract) {
 	t.Helper()
 	t.Run("value that is not a level stops start-up", func(t *testing.T) {
 		t.Parallel()
-		code, records := runServiceMain(t, c, c.Var+"=WARNING")
-		if code != 1 || len(records) != 1 {
-			t.Fatalf("exit %d with %d records, want exit 1 with only the exit record: %v", code, len(records), records)
+		stop := AssertRefusedBeforeDatabase(t, c.Boot, Refusal{Named: []string{c.Var + ": ", `"WARNING"`}}, c.Var+"=WARNING")
+		if len(stop.Records) != 1 {
+			t.Fatalf("%d records, want only the exit record: %v", len(stop.Records), stop.Records)
 		}
-		rec := records[0]
-		errText, _ := rec["err"].(string)
-		if rec["msg"] != c.ExitEvent || rec["level"] != "ERROR" ||
-			!strings.HasPrefix(errText, c.Var+": ") || !strings.Contains(errText, `"WARNING"`) {
-			t.Errorf("record = %v, want an ERROR %s naming %s and the refused value", rec, c.ExitEvent, c.Var)
+		if rec := stop.Records[0]; rec["level"] != "ERROR" || !strings.HasPrefix(stop.Err, c.Var+": ") {
+			t.Errorf("record = %v, want an ERROR %s whose err starts with %s", rec, c.ExitEvent, c.Var)
 		}
 	})
 	t.Run("unset writes no DEBUG record", func(t *testing.T) {
 		t.Parallel()
-		records := assertStoppedAtDatabase(t, c)
+		records := AssertStoppedAtDatabase(t, c.Boot)
 		if slices.ContainsFunc(records, isDebugRecord) {
 			t.Errorf("unset %s wrote a DEBUG record: %v", c.Var, records)
 		}
@@ -101,14 +86,14 @@ func AssertLogLevelContract(t *testing.T, c LogLevelContract) {
 	})
 	t.Run("debug in any case adds DEBUG records", func(t *testing.T) {
 		t.Parallel()
-		records := assertStoppedAtDatabase(t, c, c.Var+"=debug")
+		records := AssertStoppedAtDatabase(t, c.Boot, c.Var+"=debug")
 		if !slices.ContainsFunc(records, isDebugRecord) {
 			t.Errorf("%s=debug wrote no DEBUG record: %v", c.Var, records)
 		}
 	})
 	t.Run("ERROR writes only ERROR records", func(t *testing.T) {
 		t.Parallel()
-		for _, rec := range assertStoppedAtDatabase(t, c, c.Var+"=ERROR") {
+		for _, rec := range AssertStoppedAtDatabase(t, c.Boot, c.Var+"=ERROR") {
 			if rec["level"] != "ERROR" {
 				t.Errorf("%s=ERROR wrote a %v record: %v", c.Var, rec["level"], rec)
 			}
@@ -116,29 +101,17 @@ func AssertLogLevelContract(t *testing.T, c LogLevelContract) {
 	})
 }
 
-// assertStoppedAtDatabase runs main() with env and fails unless the boot got
-// past the level setting and stopped at the missing database, which the exit
-// record names. It returns every record the child wrote.
-func assertStoppedAtDatabase(t *testing.T, c LogLevelContract, env ...string) []map[string]any {
+// AssertStoppedAtDatabase runs main() with b.Required and env and fails unless
+// the boot exited 1 at the missing database, which the exit record names: a
+// boot that stopped earlier, or a main() that returned, fails it. It returns
+// every record the child wrote.
+func AssertStoppedAtDatabase(t *testing.T, b Boot, env ...string) []map[string]any {
 	t.Helper()
-	code, records := runServiceMain(t, c, env...)
-	if code != 1 || len(records) == 0 {
-		t.Fatalf("exit %d with %d records, want exit 1 ending in %s: %v", code, len(records), c.ExitEvent, records)
+	stop := AssertBootStopped(t, b, env...)
+	if !strings.Contains(stop.Err, b.DSNVar+" is required") {
+		t.Fatalf("exit record err = %q, want %s reporting %s is required", stop.Err, b.ExitEvent, b.DSNVar)
 	}
-	last := records[len(records)-1]
-	errText, _ := last["err"].(string)
-	if last["msg"] != c.ExitEvent || !strings.Contains(errText, c.DSNVar+" is required") {
-		t.Fatalf("last record = %v, want %s reporting %s is required", last, c.ExitEvent, c.DSNVar)
-	}
-	return records
-}
-
-// runServiceMain runs the service's main() in a child with the database
-// variable empty plus env, and returns its exit code and log records.
-func runServiceMain(t *testing.T, c LogLevelContract, env ...string) (int, []map[string]any) {
-	t.Helper()
-	res := RunHelper(t, c.Command(t.Context()), c.Helper, append([]string{c.DSNVar + "="}, env...)...)
-	return res.Code, DecodeRecords(t, res.Stdout)
+	return stop.Records
 }
 
 func isDebugRecord(rec map[string]any) bool {

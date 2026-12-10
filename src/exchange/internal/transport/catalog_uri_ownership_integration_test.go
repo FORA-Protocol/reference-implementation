@@ -13,14 +13,16 @@ import (
 )
 
 // TestPushResources_DuplicateURIUnderDifferentResourceIDRejected proves that
-// a single URI belongs to exactly one catalog row. The catalog URI is
-// materialized server-side from (domain, path), and the domain pins the URI to
-// exactly one tenant (tenants.domain is UNIQUE). The residual exposure
-// is therefore SAME-tenant: one contributor pushing the SAME (domain, path) under
-// a DIFFERENT content_id — which namespaces to a DIFFERENT resource_id — would,
-// without ownership enforcement, INSERT a second row carrying the same URI and
-// shadow the first in the discovery trie's longest-prefix lookup. A requester for
-// that URI would then resolve to the shadowing row's terms + signing identity.
+// within one seat a URI belongs to exactly one catalog row. The catalog URI is
+// materialized server-side from (domain, path). A site listed on two seats has
+// the URI in both catalogs, one row per seat, and each seat answers from its
+// own index; catalog_uri_per_tenant_integration_test.go covers that. The
+// exposure this test guards is within ONE seat: one contributor pushing the
+// SAME (domain, path) under a DIFFERENT content_id — which namespaces to a
+// DIFFERENT resource_id — would, without ownership enforcement, INSERT a second
+// row carrying the same URI and shadow the first in the seat's discovery
+// index. A requester for that URI would then resolve to the shadowing row's
+// terms.
 //
 // Enforced behavior: the second push (same URI, different resource_id) is rejected
 // per-entry; the original owner's row — its URI binding and its terms — is
@@ -45,11 +47,15 @@ func TestPushResources_DuplicateURIUnderDifferentResourceIDRejected(t *testing.T
 	uri := "https://" + h.publisherDom + path
 
 	// First push: the owner claims the URI under content_id "original".
-	if resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-		ContentId: proto.String("original"),
-		Domain:    h.publisherDom, Path: path,
-		Terms: []*forav1.LicenseTerm{seedPricedTermEst(1)},
-	}}))); err != nil || resp.Msg.GetAccepted() != 1 {
+	if resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+			ContentId: proto.String("original"),
+			Domain:    h.publisherDom, Path: path,
+			Terms: []*forav1.LicenseTerm{seedPricedTermEst(1)},
+		}})),
+	); err != nil ||
+		resp.Msg.GetAccepted() != 1 {
 		t.Fatalf("owner push: err=%v accepted=%d, want 1", err, accepted(resp))
 	}
 
@@ -60,11 +66,14 @@ func TestPushResources_DuplicateURIUnderDifferentResourceIDRejected(t *testing.T
 
 	// Second push: SAME (domain, path) -> SAME URI, but a DIFFERENT content_id, so
 	// a DIFFERENT resource_id. This must be rejected, not silently shadow the owner.
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-		ContentId: proto.String("shadow"),
-		Domain:    h.publisherDom, Path: path,
-		Terms: []*forav1.LicenseTerm{seedPricedTermEst(2)},
-	}})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+			ContentId: proto.String("shadow"),
+			Domain:    h.publisherDom, Path: path,
+			Terms: []*forav1.LicenseTerm{seedPricedTermEst(2)},
+		}})),
+	)
 	// All-or-nothing: a duplicate-URI (shadow) entry rejects the whole push.
 	if err == nil {
 		t.Fatalf("want rejection, got accepted=%d (duplicate URI must be rejected)", resp.Msg.GetAccepted())
@@ -112,11 +121,14 @@ func TestPushResources_RepushSameResourceUpsertsCleanly(t *testing.T) {
 	uri := "https://" + h.publisherDom + path
 
 	push := func(est int32) *connect.Response[forav1.PushResourcesResponse] {
-		resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-			ContentId: proto.String("stable"),
-			Domain:    h.publisherDom, Path: path,
-			Terms: []*forav1.LicenseTerm{seedPricedTermEst(est)},
-		}})))
+		resp, err := client.PushResources(
+			h.ctx,
+			connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+				ContentId: proto.String("stable"),
+				Domain:    h.publisherDom, Path: path,
+				Terms: []*forav1.LicenseTerm{seedPricedTermEst(est)},
+			}})),
+		)
 		if err != nil {
 			t.Fatalf("push est=%d: %v", est, err)
 		}

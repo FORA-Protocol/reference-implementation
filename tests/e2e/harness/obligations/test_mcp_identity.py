@@ -45,11 +45,14 @@ absent.
 from __future__ import annotations
 
 import json
-import uuid
+from http import HTTPStatus
+import secrets
+from concurrent.futures import Future
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import pytest
+from fora_sdk.b64 import b64url_nopad
 from fora_sdk.resolvers import (
     MANIFEST_MEDIA_TYPE,
     WBA_DIRECTORY_MEDIA_TYPE,
@@ -59,12 +62,24 @@ from wire.models import GetAccountStatusRequest, Role
 
 from ..admin_plane import ObligationEvidence, require_admin_plane, transaction_evidence
 from ..capture_proxy import CaptureProxy
-from ..exchanges import EXCHANGE_C_DOMAIN
 from ..identity_signup import (
     CLIENT_REDIRECT,
+    EXCHANGE_LONGEST_READ_S,
+    SIGN_UP_WAIT_S,
+    Login,
     authorization_server_metadata,
     authorize_with,
+    callback_and_consent_status,
+    pending_sign_in,
     token_grant,
+)
+from ..local_ca import (
+    WINDOWS_PAST_A_READ,
+    HttpsAnswer,
+    https_request,
+    queued_orders,
+    require_in_network,
+    saturated_orders,
 )
 from ..mcp_agents import (
     McpAgentFactory,
@@ -75,22 +90,22 @@ from ..mcp_agents import (
     signature_agent_card,
     thumbprints,
 )
-from ..identity_requests import PRICED_URI
+from ..identity_requests import PRICED_SELLER, PRICED_URI
 from ..mcp_client import McpSession, mcp_session
-from ..mcp_helpers import first_discovered_offer
+from ..mcp_helpers import (
+    execute_offer,
+    first_discovered_offer,
+    register_and_confirm,
+    report_arguments,
+    status_entry,
+)
+from ..seed_accounts import REGISTRATION_DATA
 from ..obligation_registry import Obligation, obligation
 from ..poll import poll_until
 from ..seed import SeededFixture
 from ..stack_urls import StackURLs
 
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
-
-#: exchange-c sells the wooden door creak at 0.25 USD per access and accepts
-#: purchases relayed through the Broker, which is how the identity service buys;
-#: every sale mints a reporting obligation there. Its registration schema requires
-#: these two members.
-_SELLER = EXCHANGE_C_DOMAIN
-_REGISTRATION_FIELDS = {"company_name": "Example Buyer", "billing_email": "billing@buyer.example"}
 
 #: How long a test waits for an accepted report to show on the obligation.
 _REPORT_WAIT_SECONDS = 15.0
@@ -105,36 +120,19 @@ async def _assert_input_refused(
 
 async def _buy(mcp: McpSession, offer: dict[str, Any]) -> dict[str, Any]:
     """License ``offer`` without fetching its content; return the delivered item."""
-    executed = (
-        await mcp.call("fora_execute", {"offers": [offer], "embed_content": False})
-    ).structured
-    items = executed["items"]
-    assert len(items) == 1, f"one offer answered {len(items)} items: {executed}"
-    item: dict[str, Any] = items[0]
+    item = await execute_offer(mcp, offer)
     assert item.get("retrieval_endpoint"), f"the purchase delivered nothing: {item}"
     return item
 
 
-async def _status_entry(mcp: McpSession, exchange: str) -> dict[str, Any]:
-    """The one entry ``exchange`` itself answers fora_status with."""
-    status = (await mcp.call("fora_status", {"exchange": exchange})).structured
-    assert len(status["accounts"]) == 1, status
-    entry: dict[str, Any] = status["accounts"][0]
-    assert entry["source"] == "exchange", f"the entry is not the Exchange's own answer: {entry}"
-    return entry
-
-
-async def _register_at_seller(mcp: McpSession) -> None:
-    registered = (
-        await mcp.call("fora_register", {"exchange": _SELLER, "fields": _REGISTRATION_FIELDS})
-    ).structured
-    assert registered["billing_ref"], f"the registration opened no account: {registered}"
-
-
 def _obligation_of(transaction_id: str) -> ObligationEvidence:
-    """The reporting obligation the seller holds for ``transaction_id``."""
-    held = transaction_evidence(_SELLER, transaction_id).obligation
-    assert held is not None, f"{_SELLER} minted no reporting obligation for {transaction_id}"
+    """The reporting obligation the seller holds for ``transaction_id``.
+
+    PRICED_SELLER accepts purchases relayed through the Broker, which is how the
+    identity service buys, and mints a reporting obligation for every sale.
+    """
+    held = transaction_evidence(PRICED_SELLER, transaction_id).obligation
+    assert held is not None, f"{PRICED_SELLER} minted no reporting obligation for {transaction_id}"
     return held
 
 
@@ -202,15 +200,13 @@ async def test_no_tool_argument_chooses_the_agent_signed_for(
     }
 
     async with mcp_session(compose_stack, caller.bearer) as mcp:
-        await _register_at_seller(mcp)
-        own = await _status_entry(mcp, _SELLER)
-        assert own["registered"] is True, f"the caller's own account is not reported: {own}"
+        _, own = await register_and_confirm(mcp, PRICED_SELLER, REGISTRATION_DATA)
         offer = await first_discovered_offer(mcp, PRICED_URI)
         as_caller = capture_proxy.watch(caller.subdomain)
         as_other = capture_proxy.watch(other.subdomain)
         for argument, value in naming_other.items():
             await _assert_input_refused(
-                mcp, "fora_status", {"exchange": _SELLER, argument: value}, argument
+                mcp, "fora_status", {"exchange": PRICED_SELLER, argument: value}, argument
             )
             await _assert_input_refused(
                 mcp,
@@ -219,14 +215,14 @@ async def test_no_tool_argument_chooses_the_agent_signed_for(
                 argument,
             )
         sent_while_refused = as_caller.requests() + as_other.requests()
-        after = await _status_entry(mcp, _SELLER)
-    as_caller.await_carrying(GetAccountStatusRequest, caller="identity", target=_SELLER)
+        after = await status_entry(mcp, PRICED_SELLER)
+    as_caller.await_carrying(GetAccountStatusRequest, caller="identity", target=PRICED_SELLER)
     assert not sent_while_refused, (
         f"the refused calls were followed by outbound requests: "
         f"{[(r.caller, r.target, r.path) for r in sent_while_refused]}"
     )
     async with mcp_session(compose_stack, other.bearer) as mcp:
-        others = await _status_entry(mcp, _SELLER)
+        others = await status_entry(mcp, PRICED_SELLER)
 
     assert others["registered"] is False, f"the other agent was registered at the seller: {others}"
     assert after["balances"] == own["balances"], (
@@ -309,9 +305,11 @@ async def test_fora_report_takes_no_endpoint_and_reaches_the_seller(
 
     async with mcp_session(compose_stack, agent.bearer) as mcp:
         schema = mcp.contract("fora_report").input_schema
-        await _register_at_seller(mcp)
+        await register_and_confirm(mcp, PRICED_SELLER, REGISTRATION_DATA)
         offer = await first_discovered_offer(mcp, PRICED_URI)
-        assert offer.get("exchange") == _SELLER, f"the priced resource is sold elsewhere: {offer}"
+        assert offer.get("exchange") == PRICED_SELLER, (
+            f"the priced resource is sold elsewhere: {offer}"
+        )
         item = await _buy(mcp, offer)
 
     declared = set(schema.get("properties", {}))
@@ -320,17 +318,10 @@ async def test_fora_report_takes_no_endpoint_and_reaches_the_seller(
     transaction_id = str(item["transaction_id"])
     assert _obligation_of(transaction_id).fulfilled_at is None, "a report was filed before any"
 
-    report = {
-        "exchange": offer["exchange"],
-        "transaction_id": transaction_id,
-        "idempotency_key": f"report-{uuid.uuid4().hex}",
-        "function": ["ai-input"],
-    }
-    if item.get("billing_id"):
-        report["billing_id"] = item["billing_id"]
+    report = report_arguments(offer["exchange"], item)
     async with mcp_session(compose_stack, agent.bearer) as mcp:
         for argument in ("endpoint", "url"):
-            arguments = {**report, argument: f"http://{_SELLER}/"}
+            arguments = {**report, argument: f"http://{PRICED_SELLER}/"}
             await _assert_input_refused(mcp, "fora_report", arguments, argument)
     assert _obligation_of(transaction_id).fulfilled_at is None, "a refused report was filed"
 
@@ -340,7 +331,7 @@ async def test_fora_report_takes_no_endpoint_and_reaches_the_seller(
     poll_until(
         lambda: _obligation_of(transaction_id).fulfilled_at,
         _REPORT_WAIT_SECONDS,
-        failure=lambda: f"{_SELLER} never recorded the report for {transaction_id}",
+        failure=lambda: f"{PRICED_SELLER} never recorded the report for {transaction_id}",
     )
 
 
@@ -399,3 +390,251 @@ def test_token_endpoint_refuses_client_credentials(identity_ready: StackURLs) ->
     assert answer.status == 400, f"the token endpoint answered {answer.status}: {answer.error}"
     assert answer.error == "unsupported_grant_type", answer.error
     assert not answer.access_token, "a token was issued for client_credentials"
+
+
+#: Where a code is not bound to: another client, and another redirect.
+_FOREIGN_CLIENT = "mcp-someone-else"
+_FOREIGN_REDIRECT = "http://127.0.0.1:5599/other"
+
+#: What /consent answers a caller that holds no sign-in, on the render and the
+#: submission alike.
+_NO_SESSION = "no active sign-in session"
+
+#: How long the probe of a fresh name must go unanswered: sign-up's wait, plus
+#: the moment between the probe's handshake and sign-up's own.
+_PAST_THE_SIGN_UP_WAIT_S = SIGN_UP_WAIT_S + 5.0
+
+#: How long the test keeps signing new developers in while the queue grows,
+#: before it gives up on the queue ever holding a name back.
+_HELD_BACK_WITHIN_S = 300.0
+
+
+@obligation(Obligation.MCP_017)
+def test_a_returning_developer_signs_in_to_the_agent_it_already_has(
+    identity_ready: StackURLs, fresh_mcp_agent_factory: McpAgentFactory
+) -> None:
+    """A second sign-in reaches consent again, naming the agent the first one minted.
+
+    A second developer signs up in between, so the first developer's account is
+    not the only one sign-in could resolve to.
+    """
+    login = fresh_mcp_agent_factory.new_login()
+    with pending_sign_in(identity_ready.identity, login) as first:
+        first.approve()
+    with pending_sign_in(identity_ready.identity, fresh_mcp_agent_factory.new_login()) as other:
+        other.approve()
+    with pending_sign_in(identity_ready.identity, login) as again:
+        again.approve()
+
+    assert other.subdomain != first.subdomain, (first.subdomain, other.subdomain)
+    assert again.subdomain == first.subdomain, (
+        f"the returning developer was given {again.subdomain}, not {first.subdomain}"
+    )
+
+
+@obligation(Obligation.MCP_017, negative=True)
+def test_a_registered_redirect_cannot_seed_iss(
+    identity_ready: StackURLs, fresh_mcp_agent_factory: McpAgentFactory
+) -> None:
+    """An iss a client registers in its redirect is replaced by this server's; its other parameters stay.
+
+    A refusal and an approval each carry exactly one iss, the issuer the metadata
+    names, and keep the registered ``keep`` parameter (RFC 6749 §3.1.2).
+    """
+    issuer = authorization_server_metadata(identity_ready.identity)["issuer"]
+    seeded = f"{CLIENT_REDIRECT}?{urlencode({'keep': '1', 'iss': 'https://other-as.example'})}"
+
+    refused = authorize_with(
+        identity_ready.identity, challenge_method="S256", response_type="token", redirect_uri=seeded
+    )
+    with pending_sign_in(
+        identity_ready.identity, fresh_mcp_agent_factory.new_login(), redirect_uri=seeded
+    ) as pending:
+        approved = pending.decide("approve")
+
+    assert refused.params.get("error") == "unsupported_response_type", refused.params
+    for answer in (refused, approved):
+        assert answer.issuers == (issuer,), f"iss values {answer.issuers}, want only {issuer!r}"
+        assert answer.params.get("keep") == "1", (
+            f"the registered query was dropped: {answer.params}"
+        )
+    assert approved.params.get("code"), f"the approval issued no code: {approved.params}"
+
+
+@obligation(Obligation.MCP_017, negative=True)
+def test_a_code_is_redeemed_once(
+    identity_ready: StackURLs, fresh_mcp_agent_factory: McpAgentFactory
+) -> None:
+    """The token endpoint exchanges a code once; the replay is refused invalid_grant."""
+    with pending_sign_in(identity_ready.identity, fresh_mcp_agent_factory.new_login()) as pending:
+        code = pending.approve()["code"]
+        first = pending.redeem(code)
+        replay = pending.redeem(code)
+
+    assert first.status == 200 and first.access_token, first
+    assert replay.status == 400 and replay.error == "invalid_grant", replay
+    assert not replay.access_token, "a replayed code was exchanged for a token"
+
+
+@obligation(Obligation.MCP_017, negative=True)
+def test_a_code_presented_wrongly_is_refused_and_not_spent(
+    identity_ready: StackURLs, fresh_mcp_agent_factory: McpAgentFactory
+) -> None:
+    """A wrong PKCE verifier, another client or another redirect is refused, and the code survives.
+
+    Each is checked before the code is spent: the code still redeems afterwards.
+    """
+    wrongly = {
+        "a wrong verifier": {"code_verifier": b64url_nopad(secrets.token_bytes(32))},
+        "another client": {"client_id": _FOREIGN_CLIENT},
+        "another redirect": {"redirect_uri": _FOREIGN_REDIRECT},
+    }
+    with pending_sign_in(identity_ready.identity, fresh_mcp_agent_factory.new_login()) as pending:
+        code = pending.approve()["code"]
+        refusals = {name: pending.redeem(code, **changed) for name, changed in wrongly.items()}
+        legitimate = pending.redeem(code)
+
+    for name, answer in refusals.items():
+        assert answer.status == 400 and answer.error == "invalid_grant", (name, answer)
+        assert not answer.access_token, f"{name} was exchanged for a token"
+    assert legitimate.status == 200 and legitimate.access_token, (
+        f"the code was spent by a refused redemption: {legitimate}"
+    )
+
+
+@obligation(Obligation.MCP_017, negative=True)
+def test_a_denied_consent_issues_no_code(
+    identity_ready: StackURLs, fresh_mcp_agent_factory: McpAgentFactory
+) -> None:
+    """Denying the consent screen sends the client access_denied and no code."""
+    with pending_sign_in(identity_ready.identity, fresh_mcp_agent_factory.new_login()) as pending:
+        denied = pending.decide("deny")
+
+    assert denied.status == 302 and denied.target == CLIENT_REDIRECT, denied
+    assert denied.params.get("error") == "access_denied", denied.params
+    assert "code" not in denied.params, f"a denied consent issued a code: {denied.params}"
+
+
+@obligation(Obligation.MCP_017, negative=True)
+def test_consent_refuses_a_submission_it_cannot_trust_and_keeps_the_sign_in(
+    identity_ready: StackURLs, fresh_mcp_agent_factory: McpAgentFactory
+) -> None:
+    """A submission without the form token, a malformed one, or one from a caller with no session is refused.
+
+    Each is answered 400 with no redirect, so no code leaves. The missing session
+    is refused in the same words on the render and the submission, and neither
+    names the agent being signed up. None of them spends the developer's own
+    sign-in: approving it afterwards still issues a code.
+    """
+    approve = urlencode({"decision": "approve"})
+    with pending_sign_in(identity_ready.identity, fresh_mcp_agent_factory.new_login()) as pending:
+        answers = {
+            "no form token": (pending.submit_consent(approve), "invalid or expired form token"),
+            "a malformed body": (pending.submit_consent("%zz"), "malformed submission"),
+            "a render with no session": (pending.render_consent(as_stranger=True), _NO_SESSION),
+            "a submission with no session": (
+                pending.submit_consent(approve, as_stranger=True),
+                _NO_SESSION,
+            ),
+        }
+        afterwards = pending.approve()
+
+    for name, (answer, refusal) in answers.items():
+        assert answer.status == 400, f"{name}: answered {answer.status}"
+        assert refusal in answer.body, f"{name}: answered {answer.body[:200]!r}, want {refusal!r}"
+        assert pending.subdomain not in answer.body, f"{name}: the answer names the agent"
+        assert not answer.location, f"{name}: redirected to {answer.location}"
+    assert afterwards.get("code"), f"the refused submissions spent the sign-in: {afterwards}"
+
+
+@obligation(Obligation.MCP_017, negative=True)
+def test_sign_in_answers_503_while_a_queued_name_is_held_then_a_retry_completes(
+    identity_ready: StackURLs, fresh_mcp_agent_factory: McpAgentFactory
+) -> None:
+    """While a fresh name in ``local_ca.QUEUE_ZONE`` is held past sign-up's wait, /callback answers 503.
+
+    The front's order queue is kept growing with fresh names in QUEUE_ZONE. A
+    fresh name read as /callback is called must get no answer within sign-up's
+    wait; an attempt where it does answer is made again with a new developer
+    while the queue grows, for a few minutes at most. Then /callback has
+    answered 503 and no consent screen is shown. Once a fresh name is served
+    again, the same developer signs in once more and reaches consent.
+    """
+    require_in_network()
+    served: list[HttpsAnswer] = []
+
+    with saturated_orders() as queue:
+
+        def held_back_sign_in() -> tuple[Login, HTTPStatus, HTTPStatus] | None:
+            login = fresh_mcp_agent_factory.new_login()
+            probes: list[Future[HttpsAnswer]] = []
+            callback, consent = callback_and_consent_status(
+                identity_ready.identity,
+                login,
+                before_callback=lambda: probes.append(
+                    queue.probe_fresh_name(within_s=_PAST_THE_SIGN_UP_WAIT_S)
+                ),
+            )
+            probed = probes[0].result()
+            if not probed.refused:
+                served.append(probed)
+                return None
+            return login, callback, consent
+
+        login, callback, consent = poll_until(
+            held_back_sign_in,
+            _HELD_BACK_WITHIN_S,
+            failure=lambda: (
+                f"in {len(served)} sign-ins a fresh name was served within "
+                f"{_PAST_THE_SIGN_UP_WAIT_S}s ({served}): the queue never held a fresh name "
+                "back past sign-up's wait, so the 503 was never tested"
+            ),
+            interval_s=0.0,
+        )
+
+    assert callback == 503, f"/callback answered {callback} while a queued name was held back"
+    assert consent == 400, f"/consent answered {consent} after the 503; no sign-in may be pending"
+    with pending_sign_in(identity_ready.identity, login) as retried:
+        retried.approve()
+
+
+_SERVED_AT_ONCE_S = 2.0
+
+
+@obligation(Obligation.MCP_017)
+def test_sign_in_reaches_consent_while_a_queued_name_is_held_past_a_read(
+    identity_ready: StackURLs, fresh_mcp_agent_factory: McpAgentFactory
+) -> None:
+    """Sign-up reaches consent while a fresh ``local_ca.QUEUE_ZONE`` name is held past one read.
+
+    A fresh name in QUEUE_ZONE read as /callback is called must get no answer
+    within ``EXCHANGE_LONGEST_READ_S``; a run where it answers fails. Once
+    /callback has led to the consent screen, the agent it names is read at its
+    address, still inside the queue.
+    """
+    require_in_network()
+    login = fresh_mcp_agent_factory.new_login()
+    probes: list[Future[HttpsAnswer]] = []
+
+    with queued_orders(WINDOWS_PAST_A_READ) as queue:
+        with pending_sign_in(
+            identity_ready.identity,
+            login,
+            before_callback=lambda: probes.append(
+                queue.probe_fresh_name(within_s=EXCHANGE_LONGEST_READ_S)
+            ),
+        ) as pending:
+            directory = https_request(
+                "GET",
+                f"https://{pending.subdomain}{WBA_DIRECTORY_PATH}",
+                timeout_s=_SERVED_AT_ONCE_S,
+            )
+        held = probes[0].result()
+
+    assert held.refused, (
+        f"a fresh name was served within {EXCHANGE_LONGEST_READ_S}s as /callback was called "
+        f"({held}); the queue held nothing back, so this run proves nothing"
+    )
+    assert directory.status == 200, (
+        f"the agent the consent screen names was not served at its address: {directory}"
+    )

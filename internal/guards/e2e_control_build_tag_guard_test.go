@@ -20,7 +20,8 @@ package guards
 import (
 	"errors"
 	"go/build"
-	"io/fs"
+	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -99,36 +100,15 @@ func TestTheE2EBuildImportsTheControlPackage(t *testing.T) {
 	}
 }
 
-// goPackageDirs is every directory under src/ and internal/ holding a .go file,
-// repo-relative. node_modules and testdata trees hold no package of this module.
+// goPackageDirs is every directory under src/ and internal/ holding a Go file
+// of the module (moduleGoFiles), repo-relative and slash-separated.
 func goPackageDirs(t *testing.T, root string) []string {
 	t.Helper()
 	seen := map[string]bool{}
-	for _, top := range []string{"src", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, top), func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && (d.Name() == "node_modules" || d.Name() == "testdata") {
-				return filepath.SkipDir
-			}
-			if !d.IsDir() && strings.HasSuffix(path, ".go") {
-				rel, relErr := filepath.Rel(root, filepath.Dir(path))
-				if relErr != nil {
-					return relErr
-				}
-				seen[rel] = true
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", top, err)
+	for _, rel := range moduleGoFiles(t, root) {
+		if strings.HasPrefix(rel, "src/") || strings.HasPrefix(rel, "internal/") {
+			seen[path.Dir(rel)] = true
 		}
 	}
-	dirs := make([]string, 0, len(seen))
-	for dir := range seen {
-		dirs = append(dirs, dir)
-	}
-	slices.Sort(dirs)
-	return dirs
+	return slices.Sorted(maps.Keys(seen))
 }

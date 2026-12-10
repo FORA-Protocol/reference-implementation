@@ -66,6 +66,11 @@ type PendingTransfer struct {
 	// Record, so the fee is computed from one transaction's truth without a database
 	// read. Zero when unused. A post-pending transfer inherits it from the pending.
 	UserData128 ID
+	// UserData64 carries the token of the derivation scope that owns the
+	// hold (SeatToken): the process prefix and the seat namespace. Record,
+	// Release and Refund compare it with the caller's scope before they
+	// resolve the hold. Zero is the token of the empty scope.
+	UserData64 uint64
 }
 
 // ResolveParams references a pending transfer to post or void. The resolving
@@ -90,6 +95,7 @@ func (c *Client) CreatePending(ctx context.Context, p PendingTransfer) (PendingO
 			CreditAccountID: p.Credit,
 			Amount:          tb.BigIntToUint128(p.Amount),
 			UserData128:     p.UserData128,
+			UserData64:      p.UserData64,
 			Timeout:         p.Timeout,
 			Ledger:          p.Ledger,
 			Code:            uint16(transferCode),

@@ -10,6 +10,7 @@ import (
 	connect "connectrpc.com/connect"
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 )
 
@@ -19,27 +20,27 @@ func TestSmoke_PushDiscoverExecuteReport(t *testing.T) {
 	ctx := h.ctx
 
 	// 1. PushResources via CatalogService. Pricing (and its estimated_quantity)
-	// is carried on a LicenseTerm now: the term is the sole source of
-	// the offer price, and its Pricing.estimated_quantity feeds the reporting-side
-	// tolerance check — the zero-estimate-rejects-non-zero-consumed rule means the
-	// estimate must be non-zero whenever the smoke path reports a non-zero
-	// ConsumedQuantity.
+	// is carried on a LicenseTerm: the term is the sole source of the offer
+	// price.
 	smokeEstimated := int32(50)
 	smokeUnit := "accesses"
-	pushResp, err := h.catalogClient.PushResources(ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
-		Domain: h.siteDomain,
-		Path:   "/articles/hello",
-		Terms: []*forav1.LicenseTerm{{
-			Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
-			Pricing: &forav1.Pricing{
-				Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
-				Rate:              "0.05",
-				Currency:          "USD",
-				Unit:              &smokeUnit,
-				EstimatedQuantity: &smokeEstimated,
-			},
-		}},
-	}})))
+	pushResp, err := h.catalogClient.PushResources(
+		ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
+			Domain: h.siteDomain,
+			Path:   "/articles/hello",
+			Terms: []*forav1.LicenseTerm{{
+				Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
+				Pricing: &forav1.Pricing{
+					Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+					Rate:              "0.05",
+					Currency:          "USD",
+					Unit:              &smokeUnit,
+					EstimatedQuantity: &smokeEstimated,
+				},
+			}},
+		}})),
+	)
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}
@@ -55,7 +56,15 @@ func TestSmoke_PushDiscoverExecuteReport(t *testing.T) {
 	}
 
 	// 2. DiscoverResources.
-	discovered, err := h.exchangeClient.DiscoverResources(ctx, connect.NewRequest(newResourceQuery(newRequester("agent-test", "agent.example"), []string{"https://" + h.siteDomain + "/articles/hello"})))
+	discovered, err := h.exchangeClient.DiscoverResources(
+		ctx,
+		connect.NewRequest(
+			newResourceQuery(
+				newRequester("agent-test", "agent.example"),
+				[]string{"https://" + h.siteDomain + "/articles/hello"},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -102,7 +111,17 @@ func TestSmoke_PushDiscoverExecuteReport(t *testing.T) {
 	assertTransactionLogged(t, ctx, h, "tx-1"+":"+offer.GetOfferId())
 
 	// 4. ReportUsage marks obligation RECEIVED.
-	reportResp, err := h.exchangeClient.ReportUsage(ctx, connect.NewRequest(newUsageReport("r-1", item.GetTransactionId(), item.GetBillingId(), &forav1.Usage{ConsumedQuantity: 42, Function: []string{"ai_input"}})))
+	reportResp, err := h.exchangeClient.ReportUsage(
+		ctx,
+		connect.NewRequest(
+			newUsageReport(
+				"r-1",
+				item.GetTransactionId(),
+				item.GetBillingId(),
+				&forav1.Usage{ConsumedQuantity: 42, Function: []string{exchangetest.AIInput}},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("report: %v", err)
 	}
@@ -120,9 +139,9 @@ func TestSmoke_PushDiscoverExecuteReport(t *testing.T) {
 func assertTransactionLogged(t *testing.T, ctx context.Context, h *testHarness, idempotencyKey string) {
 	t.Helper()
 	// Production repository surface, not the raw sqlc Querier (Testing Doctrine pt9).
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(ctx, idempotencyKey)
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(ctx, h.tenantID, idempotencyKey)
 	if err != nil {
-		t.Fatalf("TransactionRepo.ByIdempotencyKey: %v", err)
+		t.Fatalf("TransactionRepo.ByTenantAndIdempotencyKey: %v", err)
 	}
 	if rec.IdempotencyKey != idempotencyKey {
 		t.Fatalf("idempotency_key = %q", rec.IdempotencyKey)

@@ -74,11 +74,14 @@ func seedResourceWithRates(t *testing.T, h *testHarness, path string, rates ...s
 			},
 		})
 	}
-	if _, err := h.catalogClient.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
-		Domain: h.siteDomain,
-		Path:   path,
-		Terms:  terms,
-	}}))); err != nil {
+	if _, err := h.catalogClient.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
+			Domain: h.siteDomain,
+			Path:   path,
+			Terms:  terms,
+		}})),
+	); err != nil {
 		t.Fatalf("push %s @ %v: %v", path, rates, err)
 	}
 	return "https://" + h.siteDomain + path
@@ -241,8 +244,16 @@ func assertItemDenied(
 // transaction-read RPC exists yet).
 func assertNoTransaction(t *testing.T, h *testHarness, idempotencyKey string) {
 	t.Helper()
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, idempotencyKey); !errors.Is(err, repo.ErrTransactionNotFound) {
-		t.Fatalf("ByIdempotencyKey(%q) after rejected Execute = %v, want ErrTransactionNotFound (no side effect)", idempotencyKey, err)
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, idempotencyKey); !errors.Is(
+		err,
+		repo.ErrTransactionNotFound,
+	) {
+		t.Fatalf(
+			"ByTenantAndIdempotencyKey(%q) after rejected Execute = %v, want ErrTransactionNotFound (no side effect)",
+			idempotencyKey,
+			err,
+		)
 	}
 }
 
@@ -250,7 +261,7 @@ func assertNoTransaction(t *testing.T, h *testHarness, idempotencyKey string) {
 // seed, proving a rejected Execute reserved/charged nothing.
 func assertBalanceUnchanged(t *testing.T, h *testHarness) {
 	t.Helper()
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}
@@ -282,9 +293,9 @@ func TestExecuteTransaction_PresentedOfferAccepted(t *testing.T) {
 	// Persisted side effect observed through the production read surface. The
 	// items[] path persists under the DERIVED key idempotency_key:offer_id, not
 	// the bare request key.
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(txID, offer))
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(txID, offer))
 	if err != nil {
-		t.Fatalf("ByIdempotencyKey after accepted Execute: %v", err)
+		t.Fatalf("ByTenantAndIdempotencyKey after accepted Execute: %v", err)
 	}
 	if rec.TransactionID == "" {
 		t.Error("persisted transaction has empty transaction_id")
@@ -392,7 +403,7 @@ func TestExecuteTransaction_SignedPriceHonoredOnCatalogDrift(t *testing.T) {
 	}
 
 	// Billing surface: balance debited by X (0.05) → 9.95, not by Y (0.50) → 9.50.
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}
@@ -406,9 +417,9 @@ func TestExecuteTransaction_SignedPriceHonoredOnCatalogDrift(t *testing.T) {
 
 	// Persisted unit_cost mirrors the signed X (production repo surface, tier-2).
 	// The items[] path persists under the DERIVED key.
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(txID, offer))
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(txID, offer))
 	if err != nil {
-		t.Fatalf("ByIdempotencyKey: %v", err)
+		t.Fatalf("ByTenantAndIdempotencyKey: %v", err)
 	}
 	gotPersisted := mustBillingAmount(t, rec.UnitCostDecimal, rec.Currency)
 	if gotPersisted.Value.Cmp(mustBillingAmount(t, "0.05", "USD").Value) != 0 {
@@ -464,7 +475,7 @@ func TestExecuteTransaction_EachTermOfferChargesItsOwnPrice(t *testing.T) {
 	}
 
 	// Billing surface: both charges landed — 10.00 - 0.05 - 0.02 = 9.93.
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}

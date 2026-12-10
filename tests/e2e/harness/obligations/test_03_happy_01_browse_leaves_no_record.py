@@ -50,7 +50,7 @@ from .flow import buy_verified_and_observe_charge
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 
-_RESOURCE_URI = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
+_RESOURCE_URI = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
 
 #: exchange-d sells the lecture notes, and every sale of them owes a usage report.
 _SEAT = EXCHANGE_D_DOMAIN

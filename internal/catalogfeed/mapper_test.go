@@ -312,8 +312,14 @@ func TestMapRecordScalarMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mapRecord: %v", err)
 	}
-	if entry.GetContentId() != "pub-rt-0001" || entry.GetContentHash() != "sha256:abc" || entry.GetHashMethod() != "sha256" {
-		t.Errorf("scalar metadata = content_id %q hash %q method %q", entry.GetContentId(), entry.GetContentHash(), entry.GetHashMethod())
+	if entry.GetContentId() != "pub-rt-0001" || entry.GetContentHash() != "sha256:abc" ||
+		entry.GetHashMethod() != "sha256" {
+		t.Errorf(
+			"scalar metadata = content_id %q hash %q method %q",
+			entry.GetContentId(),
+			entry.GetContentHash(),
+			entry.GetHashMethod(),
+		)
 	}
 	if entry.GetWordCount() != 812 || entry.GetEstimatedQuantity() != 1072 {
 		t.Errorf("int32 metadata = word_count %d estimated_quantity %d", entry.GetWordCount(), entry.GetEstimatedQuantity())
@@ -453,7 +459,10 @@ func TestMapRecordMetering(t *testing.T) {
 	}{
 		"omitted leaves the field unset": {token: "", want: nil},
 		"online":                         {token: "online", want: forav1.PricingMetering_PRICING_METERING_ONLINE.Enum()},
-		"offline_self_reported":          {token: "offline_self_reported", want: forav1.PricingMetering_PRICING_METERING_OFFLINE_SELF_REPORTED.Enum()},
+		"offline_self_reported": {
+			token: "offline_self_reported",
+			want:  forav1.PricingMetering_PRICING_METERING_OFFLINE_SELF_REPORTED.Enum(),
+		},
 		"none":                           {token: "none", want: forav1.PricingMetering_PRICING_METERING_NONE.Enum()},
 		"case and spacing are tolerated": {token: "  NONE  ", want: forav1.PricingMetering_PRICING_METERING_NONE.Enum()},
 	}

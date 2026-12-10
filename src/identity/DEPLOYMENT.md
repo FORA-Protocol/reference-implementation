@@ -75,7 +75,7 @@ is down will not come back up. Plan restarts accordingly.
 | Optional: a separate public hostname for the MCP endpoint, say `mcp.example.com` beside `id.example.com` | `IDENTITY_TOKEN_AUDIENCE`, set to that origin; a proxy route from it to this same service | `curl -s https://mcp.example.com/.well-known/oauth-protected-resource` names `https://mcp.example.com` as `resource` (Check E) |
 | A wildcard DNS record for the identity zone | `IDENTITY_BASE_DOMAIN` | `dig +short anything.agents.example.com` returns your address |
 | A wildcard TLS certificate matching that zone | your proxy or load balancer | `openssl s_client -connect anything.agents.example.com:443` shows a `*.agents.example.com` certificate |
-| The address of your Broker | `IDENTITY_MCP_BROKER_URL` | It does not have to be answering yet. No Exchange address is configured — an agent names the Exchange per call. |
+| The https address of your Broker | `IDENTITY_MCP_BROKER_URL` | It must be an https origin, and it does not have to be answering yet. No Exchange address is configured — an agent names the Exchange per call. |
 | Optional: the Broker's search-filter schema file, when its catalog search runs on Elasticsearch ([`CONFIGURATION.md`](CONFIGURATION.md) §2) | `IDENTITY_MCP_SEARCH_FILTERS_SCHEMA_FILE` | `cmp <the Broker's copy> <this service's copy>` prints nothing: both services read the same file. |
 | A container runtime | — | `docker version` |
 | Python 3 (to generate keys in §7) | — | `python3 --version` |
@@ -101,7 +101,7 @@ this is the only place this document names one, and every command below reuses
 it:
 
 ```bash
-VERSION=1.1.0
+VERSION=1.2.0
 docker pull ghcr.io/fora-protocol/identity:$VERSION
 ```
 
@@ -140,6 +140,8 @@ Facts about the image:
   uid.
 - It publishes **port 8083**, matching the `IDENTITY_ADDR` default. If you change
   `IDENTITY_ADDR`, change the published port to match.
+- It also listens on **port 8087** (`IDENTITY_ASK_ADDR`) for the certificate ask.
+  The ask port must not be published.
 - **The image defines no health check of its own**, and there is no shell or `curl`
   inside it to write one with. The binary is its own probe instead: running
   `/identity healthcheck` calls the local `/healthz` and exits with the result, so a
@@ -325,6 +327,8 @@ services:
     environment:
       IDENTITY_DSN: "postgres://fora:${DB_PASSWORD}@db.internal:5432/identity?sslmode=require"
       IDENTITY_ADDR: ":8083"
+      # The certificate ask listener. The ask port must not be published.
+      IDENTITY_ASK_ADDR: ":8087"
       # Optional; unset means INFO. The start-up check below reads INFO lines.
       IDENTITY_LOG_LEVEL: "INFO"
       IDENTITY_BASE_DOMAIN: "agents.example"
@@ -335,9 +339,6 @@ services:
       IDENTITY_SESSION_KEY: "${IDENTITY_SESSION_KEY}"
       IDENTITY_TOKEN_SIGNING_KEY: "${IDENTITY_TOKEN_SIGNING_KEY}"
       IDENTITY_MCP_BROKER_URL: "https://broker.example"
-      # Optional. Unset means agents may name any Exchange; set it to confine
-      # this deployment to the ones its operator chose.
-      IDENTITY_MCP_EXCHANGE_ALLOWLIST: "exchange.example"
       VAULT_ADDR: "https://vault.internal:8200"
       VAULT_TOKEN: "${VAULT_TOKEN}"
       IDENTITY_KV_MOUNT: "fora-agents"
@@ -348,10 +349,12 @@ services:
 Start it, then confirm it came up cleanly:
 
 ```bash
-docker compose logs identity
-# Expect exactly these two lines:
-#   {"level":"INFO","msg":"migrations applied","version":4,"dirty":false,"table":"schema_migrations_identity"}
-#   {"level":"INFO","msg":"identity listening","addr":":8083"}
+docker compose logs identity | grep '"msg":"migrations applied"'
+docker compose logs identity | grep '"msg":"identity listening"'
+docker compose logs identity | grep '"msg":"identity-ask listening"'
+docker compose logs identity | grep '"msg":"identity.exit"'
+# Each of the first three greps must print a line, and the last must print
+# nothing.
 #
 # Any identity.signup.ephemeral_* WARN line means §7 was not completed.
 ```
@@ -361,15 +364,15 @@ If it exited instead, the `identity.exit` line names the cause:
 | `err` begins with | Cause |
 |---|---|
 | `IDENTITY_LOG_LEVEL:` | The value is not `DEBUG`, `INFO`, `WARN` or `ERROR` (any case). |
+| `mcp config: IDENTITY_MCP_BROKER_URL must be an https origin` | The Broker address is unset, or is not an https origin: `https://host` or `https://host:port`, with a lowercase host and no path or credentials. |
+| `mcp config: IDENTITY_MCP_MAX_` | One of the two content byte caps is not a positive whole number. |
+| `mcp config: IDENTITY_MCP_SEARCH_FILTERS_SCHEMA_FILE:` | The search-filter schema file is set but cannot be read — usually a path that is not mounted, or a file uid 65532 cannot read. |
 | `IDENTITY_DSN is required` | The variable is unset. |
 | `db setup:` | The database is unreachable, or a migration failed. |
 | `sign-up config: developer sign-up requires` | One of the four OIDC values is missing. |
 | `sign-up config: oidc upstream: oidcup: discover` | The OIDC provider did not answer. Check the address and that it is reachable from this container. |
 | `sign-up config: IDENTITY_SESSION_KEY must decode to` | The key is not 32 bytes of standard base64 (§7). |
 | `keystore:` | The Vault client could not be built — usually a `VAULT_ADDR` that is not a valid address at all. |
-| `mcp config: IDENTITY_MCP_BROKER_URL is required` | The Broker address is unset. |
-| `mcp config: IDENTITY_MCP_MAX_` | One of the two content byte caps is not a positive whole number. |
-| `mcp config: IDENTITY_MCP_SEARCH_FILTERS_SCHEMA_FILE:` | The search-filter schema file is set but cannot be read — usually a path that is not mounted, or a file uid 65532 cannot read. |
 | `build server: app: mcp: search filters schema:` | The search-filter schema breaks the filter-schema rules. The rest of the message names the rule, and the Broker refuses the same file for the same reason ([`CONFIGURATION.md`](CONFIGURATION.md) §2). |
 | `build server: app: mcp: mcp: fora_discover input schema:` | The search-filter schema passes those rules but the MCP library still cannot use it as `fora_discover`'s input schema. The rules exist to rule this out, so no such file is known; the rest of the message names what the library refused. Fix the file for both services ([`CONFIGURATION.md`](CONFIGURATION.md) §2). |
 | `build server:` | The server could not be assembled from the settings — for example a per-item content cap larger than the per-call cap. The rest of the message names the exact cause. |

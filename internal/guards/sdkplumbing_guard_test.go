@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -75,7 +76,7 @@ var forbiddenPaths = []string{
 }
 
 // repoRoot walks up from the working directory to the go.mod root.
-func repoRoot(t *testing.T) string {
+func repoRoot(t testing.TB) string {
 	t.Helper()
 	dir, err := os.Getwd()
 	if err != nil {
@@ -102,16 +103,19 @@ func appSourceFiles(t *testing.T, root string) []string {
 	return appGoFiles(t, root, false)
 }
 
-// appSourceAndTestFiles yields the same set plus _test.go files. Only the ver
-// guard wants this: every "0.3" this project ever shipped was in a fixture, so a
-// check that skipped them could not have caught one.
+// appSourceAndTestFiles yields the same set plus _test.go files. A guard reads
+// it when the property it checks can be broken from a fixture: the ver guards,
+// because every "0.3" this project ever shipped was in a fixture, so a check
+// that skipped them could not have caught one. The callers are found by
+// searching for this name; the comment names the reason, not the list.
 func appSourceAndTestFiles(t *testing.T, root string) []string {
 	t.Helper()
 	return appGoFiles(t, root, true)
 }
 
-// appGoFiles walks src/ and internal/ through the single filter every guard
-// shares, so the definition of "a file this repo owns" has one home.
+// appGoFiles walks src/ and internal/ through the one filter the guards about
+// the app's own code share, so the definition of "a file this repo owns" has
+// one home. A guard whose rule covers every Go file reads moduleGoFiles instead.
 func appGoFiles(t *testing.T, root string, includeTests bool) []string {
 	t.Helper()
 	tops := []string{"src", "internal"}
@@ -120,6 +124,66 @@ func appGoFiles(t *testing.T, root string, includeTests bool) []string {
 		files = append(files, goSourceFilesUnder(t, root, top, includeTests)...)
 	}
 	return files
+}
+
+// moduleGoFiles yields every .go file below root, the directory holding
+// go.mod, as slash paths relative to root: production, test and generated files
+// alike, whatever their build tags, in any directory. A guard reads it when its
+// rule covers every Go file rather than the app's own code.
+//
+// It leaves out only the trees leftOutOfModule names. They are not this
+// module's code, and some sit inside a checkout: an agent harness keeps whole
+// worktrees of the repository in a hidden directory there, and CI keeps its Go
+// module cache, the pinned SDK's own sources included, in another. A directory
+// holding a go.mod of its own is read like any other; none exists outside those
+// trees.
+//
+// root is resolved through symbolic links first, because filepath.WalkDir does
+// not follow a symlinked root and would find nothing. root is read whatever its
+// name, since a checkout can sit in a directory whose name begins with a dot.
+// A walk that finds no Go file fails, so a guard reading it cannot pass by
+// checking nothing.
+func moduleGoFiles(t *testing.T, root string) []string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", root, err)
+	}
+	var files []string
+	err = filepath.WalkDir(resolved, func(path string, d os.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case path == resolved:
+			return nil
+		case d.IsDir() && leftOutOfModule(d.Name()):
+			return filepath.SkipDir
+		case d.IsDir(), leftOutOfModule(d.Name()), !strings.HasSuffix(d.Name(), ".go"):
+			return nil
+		}
+		rel, relErr := filepath.Rel(resolved, path)
+		if relErr != nil {
+			return relErr
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	if len(files) == 0 {
+		t.Fatalf("no Go file under %s: a guard reading it would check nothing", root)
+	}
+	return files
+}
+
+// leftOutOfModule reports whether a directory or file of this name is outside
+// the module's Go code. The go command ignores names beginning with "." or "_"
+// and directories named testdata, and go.mod's ignore directive drops
+// node_modules, where npm installs src/edge, its Go package included.
+func leftOutOfModule(name string) bool {
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") ||
+		name == "testdata" || name == "node_modules"
 }
 
 // assertNoMatchOutsideAllowlist fails for every app source file outside
@@ -152,8 +216,12 @@ func assertNoMatchOutsideAllowlist(t *testing.T, re *regexp.Regexp, allowlist ma
 // codec belongs to sdk/go/connectserver, never to app code.
 func TestNoHandRolledEmitUnpopulatedCodec(t *testing.T) {
 	t.Parallel()
-	assertNoMatchOutsideAllowlist(t, emitUnpopulatedLiteral, nil,
-		"constructs an EmitUnpopulated MarshalOptions literal — use sdk/go/connectserver.EmitUnpopulatedJSONCodec() / WithEmitUnpopulated() instead")
+	assertNoMatchOutsideAllowlist(
+		t,
+		emitUnpopulatedLiteral,
+		nil,
+		"constructs an EmitUnpopulated MarshalOptions literal — use sdk/go/connectserver.EmitUnpopulatedJSONCodec() / WithEmitUnpopulated() instead",
+	)
 }
 
 // TestNoHandRolledSigningRoundTripper fails when a non-allowlisted app source
@@ -161,8 +229,12 @@ func TestNoHandRolledEmitUnpopulatedCodec(t *testing.T) {
 // SDK (core.NewSigningTransport) or the single canonical app transport.
 func TestNoHandRolledSigningRoundTripper(t *testing.T) {
 	t.Parallel()
-	assertNoMatchOutsideAllowlist(t, signHelperCall, signHelperAllowlist,
-		"calls helpers.SignRequest/AppendSignature directly — compose the SDK signing transport (sdk/go/core.NewSigningTransport) instead")
+	assertNoMatchOutsideAllowlist(
+		t,
+		signHelperCall,
+		signHelperAllowlist,
+		"calls helpers.SignRequest/AppendSignature directly — compose the SDK signing transport (sdk/go/core.NewSigningTransport) instead",
+	)
 }
 
 // TestNoHandRolledEd25519Sign fails when a non-allowlisted app source file
@@ -170,8 +242,12 @@ func TestNoHandRolledSigningRoundTripper(t *testing.T) {
 // requests) lives behind the SDK faces.
 func TestNoHandRolledEd25519Sign(t *testing.T) {
 	t.Parallel()
-	assertNoMatchOutsideAllowlist(t, ed25519SignCall, ed25519SignAllowlist,
-		"calls ed25519.Sign directly — sign through the SDK faces (helpers.SignURLEd25519 / SignOffer / core.NewSigningTransport)")
+	assertNoMatchOutsideAllowlist(
+		t,
+		ed25519SignCall,
+		ed25519SignAllowlist,
+		"calls ed25519.Sign directly — sign through the SDK faces (helpers.SignURLEd25519 / SignOffer / core.NewSigningTransport)",
+	)
 }
 
 // TestNoHandRolledJCSCanonicalization fails when any app source file imports

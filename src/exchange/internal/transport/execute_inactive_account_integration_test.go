@@ -237,7 +237,7 @@ func TestExecuteTransaction_SorErrorFailsOpen(t *testing.T) {
 		t.Error("no sor_active_check_failed warning logged; fail-open must be loud")
 	}
 	// The charge landed normally: the ledger balance check still ran.
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}

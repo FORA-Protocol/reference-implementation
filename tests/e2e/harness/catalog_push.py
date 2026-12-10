@@ -31,6 +31,7 @@ from wire.models import (
     TermSemantics,
 )
 
+from .e2e_catalog import catalog_uri
 from .protocol_documents import parse_document
 
 
@@ -69,8 +70,8 @@ class CatalogEntry:
 
     @property
     def uri(self) -> str:
-        """The catalog URI the entry is stored under in this stack (http, the stack's scheme)."""
-        return f"http://{self.domain}{self.path}"
+        """The catalog URI the entry is stored under."""
+        return catalog_uri(self.domain, self.path)
 
 
 # Enum-name constants for LicenseTerm building, as the wire carries them.

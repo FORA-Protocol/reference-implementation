@@ -77,8 +77,14 @@ func countSelectorCalls(f *ast.File, importPath, sel string) int {
 	if !ok {
 		return 0
 	}
+	return countLocalSelectorCalls(f, local, sel)
+}
+
+// countLocalSelectorCalls counts the calls to sel through the import bound to
+// local, as localNameFor returns it, anywhere inside node.
+func countLocalSelectorCalls(node ast.Node, local, sel string) int {
 	count := 0
-	ast.Inspect(f, func(n ast.Node) bool {
+	ast.Inspect(node, func(n ast.Node) bool {
 		call, isCall := n.(*ast.CallExpr)
 		if !isCall {
 			return true
@@ -168,14 +174,16 @@ func forEachAppFile(t *testing.T, fn func(rel string, f *ast.File)) {
 // It is a SEPARATE walker rather than a flag on the one above, for the reason
 // appSourceAndTestFiles is a separate helper: most guards here bind production
 // code and would misfire on a fixture that legitimately hand-rolls what they
-// forbid, so widening one guard must not be able to widen the rest. Eleven
-// checks read forEachAppFile and want the narrow set.
+// forbid, so widening one guard must not be able to widen the rest. A check
+// that binds production code reads forEachAppFile and wants the narrow set.
 //
-// The guards that want this one are the wire-naming pair. Both describe a
-// property of what this repository PUTS ON THE WIRE, and a fixture posting a
-// body to a real route puts it on the wire exactly as production does — the
-// same reasoning the ver guards give for reading fixtures, where every wrong
-// version this project shipped was in a _test.go file.
+// A guard wants this one when a fixture can break the property it checks. The
+// wire-naming guards are the first case: they describe what this repository
+// PUTS ON THE WIRE, and a fixture posting a body to a real route puts it on the
+// wire exactly as production does — the same reasoning the ver guards give for
+// reading fixtures, where every wrong version this project shipped was in a
+// _test.go file. The callers are found by searching for this name; the comment
+// names the reason, not the list.
 func forEachAppAndTestFile(t *testing.T, fn func(rel string, f *ast.File)) {
 	t.Helper()
 	root := repoRoot(t)

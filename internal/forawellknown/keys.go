@@ -79,24 +79,6 @@ func KeyFromEncodedX(x, notBefore, notAfter string) *Key {
 	}
 }
 
-// ActiveKeys returns the WBA directory's keys whose validity window covers now,
-// preserving document order. The window is half-open: a key is active when
-// not_before <= now < not_after (lower bound inclusive, upper bound strict),
-// matching the proto contract and avoiding a double-active instant at rotation.
-// Keys with unparseable timestamps are skipped, not fatal.
-func ActiveKeys(f *WBAFile, now time.Time) []*Key {
-	if f == nil {
-		return nil
-	}
-	active := make([]*Key, 0, len(f.GetKeys()))
-	for _, k := range f.GetKeys() {
-		if keyActiveAt(k, now) {
-			active = append(active, k)
-		}
-	}
-	return active
-}
-
 // Window-active offer/agent key selection (the by-domain-anchor "current key"
 // selector) now lives in the SDK: resolvers.ActiveEd25519Key /
 // ActiveEd25519KeyWithExpiry. Callers use those directly; the in-repo copies were
@@ -141,17 +123,4 @@ func PublicKey(k *Key) (ed25519.PublicKey, error) {
 		return nil, fmt.Errorf("%w: nil key", ErrSchemaInvalid)
 	}
 	return DecodeEd25519X(k.GetX())
-}
-
-// keyActiveAt reports whether k's [not_before, not_after) window covers now.
-func keyActiveAt(k *Key, now time.Time) bool {
-	notBefore, err := time.Parse(time.RFC3339, k.GetNotBefore())
-	if err != nil {
-		return false
-	}
-	notAfter, err := time.Parse(time.RFC3339, k.GetNotAfter())
-	if err != nil {
-		return false
-	}
-	return !now.Before(notBefore) && now.Before(notAfter)
 }

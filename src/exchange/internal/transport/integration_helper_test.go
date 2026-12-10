@@ -34,23 +34,35 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // testHarness bundles the live server + handles used by each test.
 type testHarness struct {
-	t              *testing.T
-	ctx            context.Context
-	pool           *pgxpool.Pool
-	queries        *sqlc.Queries
-	offerSigner    *signing.Ed25519Signer
+	t           *testing.T
+	ctx         context.Context
+	pool        *pgxpool.Pool
+	queries     *sqlc.Queries
+	offerSigner *signing.Ed25519Signer
+	// offerKey is offerSigner's private half: the key every seat of the
+	// harness signs its offers and delivery URLs with.
+	offerKey       ed25519.PrivateKey
 	catalog        *service.CatalogService
 	exchange       *service.ExchangeService
 	exchangeClient foraconnect.ExchangeServiceClient
 	catalogClient  foraconnect.CatalogServiceClient
 	server         *httptest.Server
 	billing        *billing.InMemoryAdapter
-	keystore       *signing.InMemoryKeyStore
-	clk            *clock.DeterministicClock // nil when harness uses real clock
+	// serverBilling is the adapter the Exchange server calls: billing, unless
+	// harnessOptions.server named another. A restarted Exchange calls it too.
+	serverBilling billing.Adapter
+	// sor is the account System of Record harnessOptions.sor named, kept so a
+	// restarted Exchange reads the same accounts; nil when the server made its
+	// own.
+	sor      sor.Adapter
+	keystore *signing.InMemoryKeyStore
+	clk      *clock.DeterministicClock // nil when harness uses real clock
 	// adminURL caches the operator admin surface once a test has needed it, so
 	// an assertion helper can read an obligation through the same RPC an
 	// operator uses without every caller standing the surface up itself. Empty
@@ -96,6 +108,9 @@ type testHarness struct {
 	// from callerPriv. Kept so a test can build a second client over the same
 	// signed transport.
 	callerID string
+	// registry is the catalog path's caller key registry. A test that pushes
+	// as a caller other than callerID puts that caller's key here.
+	registry *exchangetest.Registry
 }
 
 // exchangeDBFixture carries the shared test infrastructure produced by
@@ -359,7 +374,7 @@ type harnessOptions struct {
 	// resource-owner rejection path.
 	manifests service.ManifestCache
 	// skipRegister, when true, leaves the default agent-test caller UNregistered
-	// (no billing_ref on its agents row). Bring-up neither calls the Register RPC
+	// (no registration on the harness seat). Bring-up neither calls the Register RPC
 	// nor sets h.billingRef, so a paid transaction denies before Authorize
 	// (DENIAL_REASON_ACCOUNT_NOT_REGISTERED). Used by the unregistered-agent negative
 	// path; the default (false) registers the caller so paid tests can charge.
@@ -381,6 +396,25 @@ type harnessOptions struct {
 	// lifetimes shortens a tenant's offer and delivery-URL lifetimes, as the e2e
 	// control service does; nil is production's none.
 	lifetimes service.Lifetimes
+	// seats builds a seat map the test drives itself, over the harness pool,
+	// after the harness seat is seeded; nil → a map reread before every request.
+	// The builder must load the map before it returns: bring-up registers the
+	// default caller through it.
+	tenants func(t *testing.T, pool *pgxpool.Pool) *tenantmap.Map
+	// trustProxyHeaders mirrors FORA_TRUST_PROXY_HEADERS on the public surface.
+	trustProxyHeaders bool
+	// tenantKeys are the seats' Ed25519 keys, read by the map seats builds;
+	// nil gives every seat the harness seat's key.
+	tenantKeys tenantkeys.Resolver
+}
+
+// harnessTenants is the seat map opts asks for, or nil for the default one.
+func harnessTenants(t *testing.T, opts harnessOptions, pool *pgxpool.Pool) *tenantmap.Map {
+	t.Helper()
+	if opts.tenants == nil {
+		return nil
+	}
+	return opts.tenants(t, pool)
 }
 
 // harnessTxRunner resolves the transaction runner the service gets: a wrapper
@@ -419,7 +453,9 @@ func newTestHarnessWith(t *testing.T, opts harnessOptions) *testHarness {
 		logger = opts.logger
 	}
 
-	offerSigner, err := signing.GenerateEd25519Signer()
+	// Offers and delivery URLs are signed with the seat's key, as in
+	// production.
+	offerSigner, err := signing.NewEd25519Signer(fx.seatPub, fx.seatPriv)
 	if err != nil {
 		t.Fatalf("offer signer: %v", err)
 	}
@@ -472,7 +508,7 @@ func newTestHarnessWith(t *testing.T, opts harnessOptions) *testHarness {
 	}
 	srv := startExchangeServer(t, exchangeServerDeps{
 		pool: pool, queries: queries, registry: registry, manifests: manifests,
-		bill: serverBilling, signer: offerSigner, keystore: keystore, logger: logger,
+		bill: serverBilling, offerKey: fx.seatPriv, keystore: keystore, logger: logger,
 		// The httpsig resolver keys by RFC 9421 keyid — an RFC 7638 thumbprint
 		// after the WBA split — not by the caller's directory identity.
 		httpsigKeys:      map[string]ed25519.PublicKey{rwtestutil.MustThumbprintPriv(callerPriv): callerPub},
@@ -483,12 +519,14 @@ func newTestHarnessWith(t *testing.T, opts harnessOptions) *testHarness {
 		// Register (bring-up below) needs the default tenant to resolve
 		// its activation policy, and a deterministic billing_ref so the seeded
 		// balance's account key is known ahead of time.
-		defaultTenantDomain: harnessExchangeDomain,
-		billingRefGen:       func() string { return defaultCallerBillingRef },
-		sor:                 opts.sor,
-		ledgerCurrencies:    opts.ledgerCurrencies,
-		journalPool:         opts.journalPool,
-		lifetimes:           opts.lifetimes,
+		billingRefGen:     harnessBillingRefGen(),
+		sor:               opts.sor,
+		ledgerCurrencies:  opts.ledgerCurrencies,
+		journalPool:       opts.journalPool,
+		lifetimes:         opts.lifetimes,
+		tenants:           harnessTenants(t, opts, pool),
+		trustProxyHeaders: opts.trustProxyHeaders,
+		tenantKeys:        opts.tenantKeys,
 	})
 	if err := srv.catalogSvc.Bootstrap(ctx); err != nil {
 		t.Fatalf("catalog bootstrap: %v", err)
@@ -499,7 +537,7 @@ func newTestHarnessWith(t *testing.T, opts harnessOptions) *testHarness {
 
 	// Register the caller through the public Register RPC: the same
 	// production path a real agent takes to mint its billing_ref, create its
-	// ledger account, and store the ref on its agents row. After this the paid
+	// ledger account, and store the ref as its registration on the seat. After this the paid
 	// charge path authorizes against h.billingRef. skipRegister leaves the caller
 	// unregistered (empty ref) for the negative path.
 	var billingRef string
@@ -513,12 +551,16 @@ func newTestHarnessWith(t *testing.T, opts harnessOptions) *testHarness {
 		pool:           pool,
 		queries:        queries,
 		offerSigner:    offerSigner,
+		offerKey:       fx.seatPriv,
 		catalog:        srv.catalogSvc,
 		exchange:       srv.exchange,
 		exchangeClient: exchangeClient,
 		catalogClient:  foraconnect.NewCatalogServiceClient(signingClient, srv.server.URL, connect.WithGRPC()),
+		registry:       registry,
 		server:         srv.server,
 		billing:        inner,
+		serverBilling:  serverBilling,
+		sor:            opts.sor,
 		keystore:       keystore,
 		clk:            opts.clk,
 		tenantID:       tenantID,
@@ -542,4 +584,10 @@ func (h *testHarness) addCaller(t *testing.T, agentID, requesterType string) for
 	t.Helper()
 	client, _ := h.addCallerWithKey(t, agentID, requesterType)
 	return client
+}
+
+// seatAccount is the default caller's account on the harness seat, as the
+// billing port names it.
+func (h *testHarness) seatAccount() billing.AgentAccount {
+	return billing.AgentAccount{Seat: h.ledgerSeat(), BillingRef: h.billingRef}
 }

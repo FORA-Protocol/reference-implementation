@@ -96,10 +96,12 @@ end. It arrives or is created as the `X-Request-ID` header and is passed outboun
 |---|---|---|
 | `identity.exit` | ERROR | Refused to start. The message names the cause — the table in [`DEPLOYMENT.md`](DEPLOYMENT.md) §9 decodes it. |
 | `identity.directory.error` | ERROR | An agent's document could not be built. The caller got `500`. |
+| `identity.ask.error` | ERROR | The certificate ask could not read an agent's registration. The proxy got `500`. |
 | `identity.rotation.*_failed` | ERROR | Automatic key rotation failed for one agent. The `subdomain` field names which. Other agents are unaffected. |
 | `identity.revoke.destroy_failed` | ERROR | A revoked key was recorded as revoked but could not be erased from Vault. The revocation still took effect. |
 | `identity.oauthserver.*` (fault) | ERROR | A sign-up step failed server-side. |
 | `identity.directory.unavailable` | WARN | Vault or the database is not answering. The caller got `503`. **The first sign of a Vault outage.** |
+| `identity.ask.unavailable` | WARN | The database did not answer the certificate ask. The proxy got `503`. |
 | `identity.signup.ephemeral_session_key` | WARN | `IDENTITY_SESSION_KEY` is unset. Sign-ups in progress break on every restart. |
 | `identity.signup.ephemeral_token_key` | WARN | `IDENTITY_TOKEN_SIGNING_KEY` is unset. **Every agent is signed out on every restart.** |
 | `identity.mcp.delivery_failed` | WARN | The agent's purchase went through, but this service could not fetch one of the bought items from the publisher's edge. **The Exchange has already charged for it.** The line names the `subdomain`, the `offer_id` and the reason; the agent was handed the same failure with the delivery link intact, so it can try again. |
@@ -109,7 +111,7 @@ end. It arrives or is created as the `X-Request-ID` header and is passed outboun
 | `identity.oauthserver.register.ok` / `.signin.ok` / `.consent.approved` | INFO | One sign-up step completed. Together these are the audit record of who signed up and which agent software registered itself. |
 | `identity.rotation.rotated` / `.pruned` | INFO | A key was replaced, or a retired one erased. Routine. |
 | `identity.revoke` | INFO | A key was revoked. Carries `subdomain`, `thumbprint` and `as_of` — **this is the audit record of the revocation**. |
-| `identity listening` | INFO | Start-up finished. |
+| `identity listening` / `identity-ask listening` | INFO | Start-up. Both must appear. |
 
 ### 2.3 Alerts
 
@@ -127,6 +129,8 @@ into whatever monitoring you already run.
 | `identity.revoke` | **Wake on-call** | Somebody used the emergency revocation tool. If it was not you, treat it as an incident. |
 | `identity.rotation.*_failed` repeating for one agent | Business hours | That agent's key is not being replaced. It keeps working until it expires. |
 | `identity.directory.error` | Business hours | A stored record could not be read. Names the `subdomain`. |
+| `identity.ask.unavailable` | **Wake on-call** | PostgreSQL is not answering the certificate ask, so the proxy orders no certificate for a new agent. |
+| `identity.ask.error` | Business hours | The certificate ask hit an unexpected error. Names the `subdomain`. |
 
 ---
 
@@ -143,6 +147,8 @@ into whatever monitoring you already run.
 | Will not start after an outage | The OIDC provider is contacted at boot and the service exits if it cannot reach it | Bring the provider back, then start this service. A running service does not need it; a starting one does. |
 | Sign-in fails at the provider, nothing in these logs | The redirect address on file does not match `IDENTITY_AUTH_ISSUER` + `/callback` exactly | [`deploy/zitadel/RUNBOOK.md`](../../deploy/zitadel/RUNBOOK.md) §3. The failure happens before the request ever reaches here, which is why the logs are silent. |
 | Agent software refuses to connect before sign-in, reporting that the protected resource does not match the server URL | The MCP endpoint advertises `IDENTITY_TOKEN_AUDIENCE` as its protected resource, which defaults to `IDENTITY_AUTH_ISSUER`, and the agent connected through a different hostname | Set `IDENTITY_TOKEN_AUDIENCE` to the origin agents connect to ([`CONFIGURATION.md`](CONFIGURATION.md) §2) and recreate the container — a restart does not apply a changed environment. Existing access tokens are invalid afterwards, so agents sign in again. |
+| Sign-in answers `503` "temporarily unavailable" after a long wait, and `identity.oauthserver.callback.provision` names `dirready` | The new agent's address did not serve its key directory within 45 seconds. Either its certificate is still being issued (the proxy's certificate authority is slow, or many fresh names are waiting to be ordered), or this service cannot reach its own zone over HTTPS | Ask the developer to sign in again: sign-up resumes where it stopped. If it keeps failing, read the agent's directory from inside this service's network (§3.2). A certificate error there means this service does not trust the zone's certificate; a timeout means the name does not reach the proxy from here. [`CONFIGURATION.md`](CONFIGURATION.md) §3. |
+| A name in the agent zone fails the TLS handshake, and the proxy logs a refused permission check for it | The proxy asks this service's `GET /tls/ask` before it orders a certificate, and the route admits only names that registered agents hold. A name nobody holds is refused on purpose, so handshakes for invented names order nothing | Expected for an invented name. For a name that should exist, check that its account row exists; the route answers `503` instead of `404` while PostgreSQL is unreachable. [`CONFIGURATION.md`](CONFIGURATION.md) §3. |
 | Sign-ups fail halfway through, only sometimes | `IDENTITY_SESSION_KEY` unset and the service restarted mid-flow | Set the key ([`DEPLOYMENT.md`](DEPLOYMENT.md) §7). |
 | **A revoked key still verifies** | Two delays add up: this service republishes the revocation within `IDENTITY_DIRECTORY_TTL` (default 5 minutes), and the Broker and the Exchange each notice on their own revocation refresh (about every 5 minutes; their library's default, not set here) | Wait roughly ten minutes end to end. This is expected, not a fault — §4.2. |
 | Agent calls fail with a signature error at the Broker | The agent's directory does not serve the key it signed with, or clocks disagree | Read the agent's directory (§3.2) and check the signing key is in it; check time sync on both hosts. The Broker keeps no key list of its own — it fetches this directory on demand, and re-fetches when it meets a key fingerprint it does not know, so a rotation normally corrects itself. |

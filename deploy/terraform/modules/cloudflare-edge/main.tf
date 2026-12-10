@@ -86,10 +86,12 @@ resource "cloudflare_record" "worker_hostname" {
   comment = "FORA edge worker placeholder — traffic is handled by the ${var.script_name} worker, not an origin."
 }
 
-# Optional skip rule so zone protections do not reject agent traffic before
-# the worker sees it (bots presenting signed URLs are exactly what zone bot
-# heuristics block). One custom-firewall entrypoint ruleset per zone: keep
-# create_waf_skip_rule false on zones that already manage one.
+# Optional skip rule so the zone products in waf_skip_products do not reject
+# agent traffic before the worker sees it. It skips those products only: it
+# names no phase, so Super Bot Fight Mode still runs, and the free plan's Bot
+# Fight Mode cannot be skipped by any rule. One custom-firewall entrypoint
+# ruleset per zone: keep create_waf_skip_rule false on zones that already
+# manage one.
 resource "cloudflare_ruleset" "waf_skip" {
   count = var.create_waf_skip_rule ? 1 : 0
 

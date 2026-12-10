@@ -26,14 +26,13 @@ the item's cost, so an attempt that had held or charged money would have shown.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import pytest
 from fora_sdk.client import CallError, CallErrorKind
 from fora_sdk.core import VerifiedOffer
 
-from .._compose import stopped_service
+from .._compose import require_docker_socket, stopped_service
 from ..exchanges import EXCHANGE_D_DOMAIN
 from ..fresh_agent import FreshAgent
 from ..money_path import LECTURE_NOTES, discover_offers
@@ -91,8 +90,7 @@ def test_a_discovery_retried_after_the_exchange_gave_no_answer_gets_the_same_ans
     fresh_agent: FreshAgent,
 ) -> None:
     """No answer while exchange-d is down; retried once it answers: the same offer, no money moved."""
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1":
-        pytest.skip("stopping a service needs the runner's Docker socket (FORA_E2E_IN_NETWORK=1)")
+    require_docker_socket()
     fresh_agent.fund(_SEAT)
     control = discover_offers(fresh_agent, LECTURE_NOTES, _SEAT)
     before = fresh_agent.balances(_SEAT)

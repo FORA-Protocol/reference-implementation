@@ -29,15 +29,18 @@ from pathlib import Path
 
 import pytest
 
-from .conftest import REPO_ROOT
-from .deployment_docs import DECLARED_VERSION, DOCS, GATE, build_tree, doc_body
-from .guard_harness import GIT_TIMEOUT, fixture_env, git, guard_marks, run_gate, run_git
+from .deployment_docs import (
+    DECLARED_VERSION,
+    DOCS,
+    GATE,
+    RELEASE_TOOL_MARKS,
+    build_tree,
+    doc_body,
+    run_release,
+)
+from .guard_harness import GIT_TIMEOUT, git, run_gate, run_git
 
-# The waiver marker must sit on the line itself or the one directly above it.
-# published-ref-allow: a test that drives a script has to name it; the skip below says why it is absent
-_RELEASE_TOOL = REPO_ROOT / "release-version.sh"
-
-# Must match the release tool's own default: _run_release below never passes
+# Must match the release tool's own default: no run_release call below passes
 # --branch, so a mismatch makes the tool refuse every case in this file.
 _BRANCH = "master"
 _NEW_VERSION = "1.0.0-rc.2"
@@ -52,11 +55,7 @@ _FOUR_DOC_DEFINITION = (
     "DEPLOYMENT_DOCS=(\n" + "".join(f"  {doc}\n" for doc in (*DOCS, _FOURTH_DOC)) + ")\n"
 )
 
-pytestmark = guard_marks(
-    skip_when=not _RELEASE_TOOL.is_file(),
-    # published-ref-allow: the skip reason has to name what is missing
-    reason="release-version.sh is not published, so it is absent from the runner image",
-)
+pytestmark = RELEASE_TOOL_MARKS
 
 
 def _make_fixture(tmp_path: Path) -> tuple[Path, Path]:
@@ -94,20 +93,6 @@ def _write_four_doc_definition(repo: Path) -> None:
     target = repo / _FOURTH_DOC
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(doc_body(_FOURTH_SERVICE))
-
-
-def _run_release(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """The release tool, driven from inside ``repo``."""
-    return subprocess.run(
-        ["bash", str(_RELEASE_TOOL), *args],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=False,
-        stdin=subprocess.DEVNULL,
-        timeout=GIT_TIMEOUT,
-        env=fixture_env(),
-    )
 
 
 def _run_gate(repo: Path) -> subprocess.CompletedProcess[str]:
@@ -163,7 +148,7 @@ def test_a_document_added_to_the_shared_list_is_rewritten_by_the_release_tool(
     _commit_and_publish(repo, "add a fourth deployment document")
     head_before = _head(repo)
 
-    proc = _run_release(repo, _NEW_VERSION, "--yes")
+    proc = run_release(repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode == 0, combined
@@ -190,7 +175,7 @@ def test_the_epilogue_names_every_image_the_shared_list_implies(tmp_path: Path) 
     _write_four_doc_definition(repo)
     _commit_and_publish(repo, "add a fourth deployment document")
 
-    proc = _run_release(repo, _NEW_VERSION, "--yes")
+    proc = run_release(repo, _NEW_VERSION, "--yes")
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     for service in ("exchange", "broker", "identity", _FOURTH_SERVICE):
@@ -278,7 +263,7 @@ def test_the_release_tool_refuses_a_definition_it_cannot_use(
     _break_definition(repo, name, body)
     head_before = _head(repo)
 
-    proc = _run_release(repo, _NEW_VERSION, "--yes")
+    proc = run_release(repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined

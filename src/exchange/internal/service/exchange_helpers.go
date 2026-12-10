@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"log/slog"
 
@@ -14,6 +15,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
 )
 
 // maxIdempotencyKeyLen bounds the idempotency_key, which is threaded to the billing
@@ -38,11 +40,15 @@ const maxIdempotencyKeyLen = 256
 const maxRequesterDomainLen = 253
 
 // verifyPresentedOffer verifies the PRESENTED, reflected Offer statelessly
-// against the Exchange's own public key over the exact presented bytes
+// against the selected seat's keys over the exact presented bytes
 // (expires_at INCLUDED), then enforces the signed expiry against the service
 // clock. There is NO reconstruct-from-catalog: the offer the agent presents is
 // the offer the Exchange signed at discovery, and any post-discovery tamper of a
 // covered field (price, terms, expiry, offer_id, …) breaks the signature.
+//
+// Every key in the seat's key folder is accepted, so an offer signed before a
+// rotation still verifies while the previous key's file remains. The key that
+// verified it is returned with the canonical bytes, for the evidence row.
 //
 // It returns the canonical bytes the signature was verified over, so the value
 // persisted as evidence is the one this check actually consumed. The SDK verifies
@@ -58,30 +64,41 @@ const maxRequesterDomainLen = 253
 //   - helpers.ErrOfferExpired → KindOfferExpired
 //     (Unauthenticated / DENIAL_REASON_OFFER_EXPIRED) — a stale-but-authentic
 //     offer is NOT mislabeled as a signature failure.
-func (s *ExchangeService) verifyPresentedOffer(offer *forav1.Offer) ([]byte, error) {
-	err := helpers.VerifyPresentedOffer(offer, s.offerSigner.PublicKey(), s.clk.Now())
+func (s *ExchangeService) verifyPresentedOffer(
+	keys *tenantkeys.Set, offer *forav1.Offer,
+) ([]byte, ed25519.PublicKey, error) {
+	if offer == nil {
+		return nil, nil, exchange.Newf(exchange.KindInvalidRequest, "verify presented offer: offer is nil")
+	}
+	pub, ok := keys.OfferKey(offer)
+	if !ok {
+		return nil, nil, exchange.Wrap(exchange.KindSignatureInvalid, helpers.ErrOfferSignatureInvalid,
+			"presented offer signature verification")
+	}
+	err := helpers.VerifyPresentedOffer(offer, pub, s.clk.Now())
 	switch {
 	case err == nil:
 		canonical, cErr := helpers.CanonicalOfferBytes(offer)
 		if cErr != nil {
-			return nil, exchange.Wrap(exchange.KindInternal, cErr, "compute canonical offer bytes")
+			return nil, nil, exchange.Wrap(exchange.KindInternal, cErr, "compute canonical offer bytes")
 		}
-		return canonical, nil
+		return canonical, pub, nil
 	case errors.Is(err, helpers.ErrOfferExpired):
-		return nil, exchange.Wrap(exchange.KindOfferExpired, err, "presented offer expired")
+		return nil, nil, exchange.Wrap(exchange.KindOfferExpired, err, "presented offer expired")
 	case errors.Is(err, helpers.ErrOfferSignatureInvalid):
-		return nil, exchange.Wrap(exchange.KindSignatureInvalid, err, "presented offer signature verification")
+		return nil, nil, exchange.Wrap(exchange.KindSignatureInvalid, err, "presented offer signature verification")
 	default:
-		// A nil offer or a malformed key length surfaces here; treat as a bad
-		// request rather than a signature/expiry denial.
-		return nil, exchange.Wrap(exchange.KindInvalidRequest, err, "verify presented offer")
+		// A malformed key length surfaces here; treat as a bad request rather
+		// than a signature/expiry denial.
+		return nil, nil, exchange.Wrap(exchange.KindInvalidRequest, err, "verify presented offer")
 	}
 }
 
 // billingResolution names the inputs resolveBilling consumes so the call
 // site stays under the per-function arg cap.
 type billingResolution struct {
-	tenantID string
+	// seat is the seat the charge is taken on, built by ledgerSeat.
+	seat billing.Seat
 	// billingRef is the paying account handle from the agent's fora.agents row
 	// (ADR-021 D5). It selects the ledger account the charge lands on; it is
 	// never the caller's wire label. Empty means the agent is not registered.
@@ -174,7 +191,7 @@ func (s *ExchangeService) authorizeBilling(
 		return billing.AuthorizeResult{}, exchange.Wrap(exchange.KindInternal, err, "parse unit cost")
 	}
 	res, err := s.billing.Authorize(ctx, billing.AuthorizeRequest{
-		TenantID:        in.tenantID,
+		Seat:            in.seat,
 		BillingRef:      in.billingRef,
 		UnitCost:        amount,
 		Quantity:        quantity,
@@ -247,12 +264,19 @@ func (s *ExchangeService) mintSignedURL(
 	if err != nil {
 		return helpers.SignedURL{}, err
 	}
+	keys, kerr := s.keys.For(tenant.ID)
+	if kerr != nil {
+		return helpers.SignedURL{}, exchange.Wrap(exchange.KindUnavailable, kerr,
+			"the seat's signing keys are not loaded")
+	}
+	// The Ed25519 ref is the one the key set was loaded with, so the URL is
+	// signed by the key that signs the seat's offers as of the last read.
 	urlSigner, err := signing.URLSignerFor(signing.URLSigningKeys{
 		Scheme:              signing.Scheme(site.SigningScheme),
-		Ed25519Ref:          tenant.Ed25519KeyRef,
+		Ed25519Ref:          keys.SigningRef(),
 		RSARef:              tenant.RSAKeyRef,
 		CloudFrontKeyPairID: site.CloudFrontKeyPairID,
-	}, s.keyStore)
+	}, tenantKeyStore{Set: keys, rsa: s.keyStore})
 	if err != nil {
 		// A deliberately unprovisioned RSA key is a configuration precondition,
 		// not a server fault: the operator chose to run without one and a

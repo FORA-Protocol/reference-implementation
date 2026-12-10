@@ -39,9 +39,21 @@ func TestProbe_Classification(t *testing.T) {
 		want   error
 		names  string
 	}{
-		{name: "render refused credentials", render: essearchtest.Reply{Status: 401, ErrorType: "security_exception"}, want: essearch.ErrCredentials},
-		{name: "render forbidden", render: essearchtest.Reply{Status: 403, ErrorType: "security_exception"}, want: essearch.ErrCredentials},
-		{name: "search forbidden", search: essearchtest.Reply{Status: 403, ErrorType: "security_exception"}, want: essearch.ErrCredentials},
+		{
+			name:   "render refused credentials",
+			render: essearchtest.Reply{Status: 401, ErrorType: "security_exception"},
+			want:   essearch.ErrCredentials,
+		},
+		{
+			name:   "render forbidden",
+			render: essearchtest.Reply{Status: 403, ErrorType: "security_exception"},
+			want:   essearch.ErrCredentials,
+		},
+		{
+			name:   "search forbidden",
+			search: essearchtest.Reply{Status: 403, ErrorType: "security_exception"},
+			want:   essearch.ErrCredentials,
+		},
 		{
 			name:   "no stored template",
 			render: essearchtest.Reply{Status: 404, ErrorType: "resource_not_found_exception"},
@@ -57,7 +69,11 @@ func TestProbe_Classification(t *testing.T) {
 			render: essearchtest.Reply{RawBody: `{"template_output":"size: 10"}`},
 			want:   essearch.ErrMisconfigured,
 		},
-		{name: "a missing index", search: essearchtest.Reply{Status: 404, ErrorType: "index_not_found_exception"}, want: essearch.ErrMisconfigured},
+		{
+			name:   "a missing index",
+			search: essearchtest.Reply{Status: 404, ErrorType: "index_not_found_exception"},
+			want:   essearch.ErrMisconfigured,
+		},
 		{
 			name:   "a hit without a URL at the path",
 			search: essearchtest.Reply{Hits: []map[string]any{{"_id": "doc-1", "_source": map[string]any{"title": "x"}}}},

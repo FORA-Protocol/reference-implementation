@@ -12,11 +12,16 @@ import (
 )
 
 const getCatalogEntry = `-- name: GetCatalogEntry :one
-SELECT resource_id, tenant_id, uri, uri_prefix, pricing, delivery_method, created_at, updated_at, terms, metadata, resource_owner_id, title, auto_imported, domain FROM fora.catalog WHERE resource_id = $1
+SELECT resource_id, tenant_id, uri, uri_prefix, pricing, delivery_method, created_at, updated_at, terms, metadata, resource_owner_id, title, auto_imported, domain FROM fora.catalog WHERE resource_id = $1 AND tenant_id = $2
 `
 
-func (q *Queries) GetCatalogEntry(ctx context.Context, resourceID string) (ForaCatalog, error) {
-	row := q.db.QueryRow(ctx, getCatalogEntry, resourceID)
+type GetCatalogEntryParams struct {
+	ResourceID string `json:"resource_id"`
+	TenantID   string `json:"tenant_id"`
+}
+
+func (q *Queries) GetCatalogEntry(ctx context.Context, arg GetCatalogEntryParams) (ForaCatalog, error) {
+	row := q.db.QueryRow(ctx, getCatalogEntry, arg.ResourceID, arg.TenantID)
 	var i ForaCatalog
 	err := row.Scan(
 		&i.ResourceID,
@@ -175,11 +180,13 @@ func (q *Queries) ListCatalogByTenant(ctx context.Context, tenantID string) ([]F
 const listCatalogOwnership = `-- name: ListCatalogOwnership :many
 SELECT resource_id, uri
   FROM fora.catalog
- WHERE uri = ANY($1::text[])
-    OR resource_id = ANY($2::text[])
+ WHERE tenant_id = $1
+   AND (uri = ANY($2::text[])
+        OR resource_id = ANY($3::text[]))
 `
 
 type ListCatalogOwnershipParams struct {
+	TenantID    string   `json:"tenant_id"`
 	Uris        []string `json:"uris"`
 	ResourceIds []string `json:"resource_ids"`
 }
@@ -189,12 +196,13 @@ type ListCatalogOwnershipRow struct {
 	Uri        string `json:"uri"`
 }
 
-// The rows the URI-ownership gate checks one push against: every row that holds
-// one of the pushed URIs or one of the pushed resource ids. Both columns are
-// indexed (UNIQUE(uri), PRIMARY KEY), so the read costs the size of the push,
-// not of the catalog. admin:cross_tenant — ownership is a global property.
+// The rows the URI-ownership gate checks one push against: every row of the
+// pushing tenant that holds one of the pushed URIs or one of the pushed
+// resource ids. Both columns are indexed (UNIQUE (tenant_id, uri), PRIMARY
+// KEY), so the read is as large as the push, not as large as the catalog.
+// Tenant-scoped.
 func (q *Queries) ListCatalogOwnership(ctx context.Context, arg ListCatalogOwnershipParams) ([]ListCatalogOwnershipRow, error) {
-	rows, err := q.db.Query(ctx, listCatalogOwnership, arg.Uris, arg.ResourceIds)
+	rows, err := q.db.Query(ctx, listCatalogOwnership, arg.TenantID, arg.Uris, arg.ResourceIds)
 	if err != nil {
 		return nil, err
 	}
@@ -270,8 +278,9 @@ INSERT INTO fora.catalog (
     delivery_method, metadata, resource_owner_id, title, auto_imported, domain
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (resource_id) DO UPDATE
-   SET tenant_id = EXCLUDED.tenant_id,
-       uri = EXCLUDED.uri,
+   -- tenant_id is not in this list: an upsert never moves a row to another
+   -- tenant. The guard below refuses one that tries.
+   SET uri = EXCLUDED.uri,
        -- The domain is part of the address, which the guard below keeps
        -- unchanged, so this rewrites the value the row already holds.
        domain = EXCLUDED.domain,
@@ -299,7 +308,12 @@ ON CONFLICT (resource_id) DO UPDATE
  -- race-safe backstop: when the conflicting row holds a different uri the
  -- update is suppressed and RETURNING yields no row, which the repository
  -- surfaces as an immutability error.
+ -- The tenant guard keeps a row on its tenant. A pushed resource_id is derived
+ -- from the selected tenant, so a public push never names another tenant's
+ -- row. Should a write ever do so, the update is suppressed and RETURNING
+ -- yields no row, instead of the row being handed to the writer's tenant.
  WHERE fora.catalog.uri = EXCLUDED.uri
+   AND fora.catalog.tenant_id = EXCLUDED.tenant_id
 RETURNING resource_id, tenant_id, uri, uri_prefix, pricing, delivery_method, created_at, updated_at, terms, metadata, resource_owner_id, title, auto_imported, domain
 `
 

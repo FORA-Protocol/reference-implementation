@@ -14,23 +14,21 @@
 package setup
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	wkserver "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/server"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/termspreset"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // Deployment is what the operator's side contributes to every generated file:
-// which Exchange, which contributor, and which release of the edge packages.
+// which contributor, and which release of the edge packages. Which Exchange the
+// files name is the request's tenant's (see exchangeOf).
 type Deployment struct {
-	// ExchangeDomain is the seat's hostname, what the manifest names in its
-	// exchanges[] entry. The Exchange matches its own domain against this
-	// value exactly, so it is the same string the Exchange publishes.
-	ExchangeDomain string
-	// ExchangeEndpoint is the origin an agent calls.
-	ExchangeEndpoint string
 	// ContributorHost is the operator's catalog contributor: the party that
 	// submits this publisher's catalogue. The manifest authorizes it, and the
 	// Exchange refuses to activate a listing whose manifest does not.
@@ -49,10 +47,20 @@ type Deployment struct {
 	// for its release. Empty ships none, and the publisher gets the written
 	// procedure instead of a download.
 	EdgePackageDir string
-	// ExchangeWBAURL is where the edge package fetches the Exchange's public
-	// verification keys. The package holds no secret; this address is how it
-	// learns what to check a delivered address against.
-	ExchangeWBAURL string
+}
+
+// exchangeOf is the tenant of the request ctx belongs to. Its Exchange is the
+// one every generated file names: ExchangeDomain in the manifest's exchanges[]
+// entry, ExchangeURL as the endpoint an agent calls, and KeyDirectoryURL as
+// where the edge package fetches the Exchange's public verification keys. The
+// Exchange matches its own domain against ExchangeDomain exactly, and the
+// tenant lookup returns that domain exactly as the Exchange publishes it.
+func exchangeOf(ctx context.Context) (tenant.Tenant, error) {
+	t, ok := tenant.FromContext(ctx)
+	if !ok {
+		return tenant.Tenant{}, errors.New("setup: the request carries no tenant to name the Exchange of")
+	}
+	return t, nil
 }
 
 // Site is one registered site, as the Exchange reports it.
@@ -73,20 +81,25 @@ type Site struct {
 // /.well-known/fora.json.
 //
 // Three values in it are what the Exchange checks before it activates the
-// listing: the seat's domain, the publisher id it attests for that seat, and
-// the operator's catalogue contributor. They come from the registration and
-// from the deployment, never from a form, so a publisher cannot serve a
-// document that names the wrong payee by typing one.
+// listing: the Exchange domain of the tenant in ctx, the publisher id it
+// attests for that tenant, and the operator's catalogue contributor. They come
+// from the tenant, the registration and the deployment, never from a form, so
+// a publisher cannot serve a document that names the wrong payee by typing
+// one.
 //
 // The document is built by the shared builder, which validates it against the
 // protocol's own rules and its JSON schema. A document that would not validate
 // is a failure here rather than a file a publisher publishes and then cannot
 // get verified.
-func Manifest(d Deployment, s Site) ([]byte, error) {
+func Manifest(ctx context.Context, d Deployment, s Site) ([]byte, error) {
+	t, err := exchangeOf(ctx)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := wkserver.BuildPublisher(wkserver.Publisher{
 		Domain:            s.Domain,
-		ExchangeDomain:    d.ExchangeDomain,
-		ExchangeEndpoint:  d.ExchangeEndpoint,
+		ExchangeDomain:    t.ExchangeDomain,
+		ExchangeEndpoint:  t.ExchangeURL,
 		ResourceOwnerID:   s.PublisherID,
 		ContributorHost:   d.ContributorHost,
 		SupportedProfiles: d.SupportedProfiles,

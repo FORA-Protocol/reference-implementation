@@ -24,7 +24,7 @@ import (
 
 // Test helpers for the R4 relay path: body offer-acceptance signing and
 // the agent+broker / broker-only transport signing variants. Split out of
-// integration_helper_test.go to keep that file under the 800-line test cap.
+// integration_helper_test.go to keep that file shorter.
 
 // signAcceptanceFor mints a body AgentAcceptance for offer/txID signed with priv
 // over the EXACT requester that will ride on the request. The
@@ -171,6 +171,12 @@ func (h *testHarness) brokerOnlyClientAs(brokerPriv ed25519.PrivateKey) foraconn
 	return foraconnect.NewExchangeServiceClient(client, h.server.URL, connect.WithGRPC())
 }
 
+// brokerOnlyClientAt is brokerOnlyClientAs addressed to the seat at host: one
+// Broker signature, the shape the production Broker relays.
+func brokerOnlyClientAt(h *testHarness, host string, brokerPriv ed25519.PrivateKey) foraconnect.ExchangeServiceClient {
+	return clientAs(h, host, harnessBrokerHost, brokerPriv)
+}
+
 // configuredBrokerKey mints the Broker's signing key and registers it with the
 // httpsig resolver, which keys by RFC 7638 thumbprint. Nothing else is arranged:
 // the relay decision reads the directory host, not a row.
@@ -184,6 +190,43 @@ func (h *testHarness) configuredBrokerKey(t *testing.T) (ed25519.PublicKey, ed25
 	return pub, priv
 }
 
+// assertEveryItemRelayRefused checks the answer of a seat that does not accept
+// purchases a Broker relays: a successful response with one item per offer, in
+// request order, each denied DENIAL_REASON_RELAY_NOT_ACCEPTED in the body and
+// carrying nothing a sale would carry. The protocol decides a relay opt-out per
+// item, answered in the body, and forbids sending it as a refusal of the whole
+// request, so a transport error here is the defect itself.
+func assertEveryItemRelayRefused(
+	t *testing.T, resp *connect.Response[forav1.TransactionResponse], err error, offers ...*forav1.Offer,
+) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("a relay the seat does not accept must be answered per item in the body, got the error: %v", err)
+	}
+	items := resp.Msg.GetItems()
+	if len(items) != len(offers) {
+		t.Fatalf("response carried %d items, want one per offer (%d)", len(items), len(offers))
+	}
+	for i, item := range items {
+		if got, want := item.GetOfferId(), offers[i].GetOfferId(); got != want {
+			t.Errorf("item %d answers offer %q, want %q: items come back in request order", i, got, want)
+		}
+		if got := item.GetDenialReason(); got != forav1.DenialReason_DENIAL_REASON_RELAY_NOT_ACCEPTED {
+			t.Errorf("item %d denial_reason = %v, want DENIAL_REASON_RELAY_NOT_ACCEPTED", i, got)
+		}
+		if item.GetRetrievalEndpoint() != "" || item.GetTransactionId() != "" ||
+			item.GetBillingId() != "" || item.GetCost() != nil {
+			t.Errorf("denied item %d carries what only a sale carries: %v", i, item)
+		}
+	}
+	if got := resp.Msg.GetAgentIdentityHash(); got != "" {
+		t.Errorf("agent_identity_hash = %q, want none: no delivery URL was bound", got)
+	}
+	if got := resp.Msg.GetTotalCost(); got != nil {
+		t.Errorf("total_cost = %v, want none: nothing was charged", got)
+	}
+}
+
 // relayRequester is the Requester a relayed ExecuteTransaction carries: a free
 // label for id, and the AGENT's OWN directory host for domain. Once the
 // transport header names the Broker, domain is the only field that can name the
@@ -192,6 +235,14 @@ func (h *testHarness) configuredBrokerKey(t *testing.T) (ed25519.PublicKey, ed25
 // requester.id would fail here rather than pass by coincidence.
 func (h *testHarness) relayRequester() *forav1.Requester {
 	return newRequester("urn:relay:probe", h.callerID)
+}
+
+// relayAgent is the default agent as it signs a purchase a Broker may relay: the
+// relayRequester and the agent's own key, over the harness's direct client. The
+// same signed request can therefore be sent to the Exchange directly or through a
+// Broker, which is what a test of a retry on another route needs.
+func (h *testHarness) relayAgent() executeCaller {
+	return executeCaller{client: h.exchangeClient, requester: h.relayRequester(), priv: h.callerPriv}
 }
 
 // registerBrokerAs is registerBroker with an explicit agents-row requester_type,

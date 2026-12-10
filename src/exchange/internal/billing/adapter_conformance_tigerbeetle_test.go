@@ -116,7 +116,7 @@ func newTBAdapterFor(
 func fundSeed(ctx context.Context, ns string, seed conformanceSeed) error {
 	led := confLedger()
 	for agent, amt := range seed.Balances {
-		if err := led.FundAgent(ctx, ns, agent, amt.Value); err != nil {
+		if err := led.FundAgent(ctx, ns, confSeat.LedgerNamespace, agent, amt.Value); err != nil {
 			return err
 		}
 	}

@@ -24,7 +24,6 @@ type Obligation struct {
 	CreatedAt         time.Time
 	RequiredFields    []string
 	EstimatedQuantity int64
-	QuantityTolerance float64
 	ValidationOutcome ValidationOutcome // empty when never attempted
 	ValidatedAt       time.Time
 	SourceReportID    string // UsageReport.id the caller presented (idempotency anchor)
@@ -32,9 +31,9 @@ type Obligation struct {
 }
 
 // ReportValidationContext carries every input the protocol-validation pass for
-// ReportUsage needs in a single value. Returned by LoadForReport /
-// LoadForReportTx so the service does not juggle three separate returns and
-// future fields (tenant policy, agent metadata) land in one place.
+// ReportUsage needs in a single value. Returned by LoadForReportTx so the
+// service does not juggle three separate returns and future fields (tenant
+// policy, agent metadata) land in one place.
 type ReportValidationContext struct {
 	Obligation       Obligation
 	TransactionID    string
@@ -53,25 +52,32 @@ type ObligationRepo interface {
 	// Companion of TransactionRepo.CreateForOffer; each repo owns the
 	// column-shape for its own table.
 	CreateForOffer(ctx context.Context, tx pgx.Tx, intent PersistTxIntent) (Obligation, error)
-	// ByTransaction returns the most-recent obligation for a transaction; used
-	// by audit-style reads outside ReportUsage's hot path.
-	ByTransaction(ctx context.Context, transactionID string) (Obligation, error)
-	// LoadForReport loads the obligation, transaction, and tenant fields the
-	// validator needs in one round-trip. Used by the idempotent-retry probe
-	// outside any transaction.
-	LoadForReport(ctx context.Context, transactionID string) (ReportValidationContext, error)
-	// LoadForReportTx is LoadForReport with SELECT … FOR UPDATE on the
-	// obligation row. Used inside ReportUsage's pgx.BeginFunc so load,
-	// validate, and write run atomically against a held row.
-	LoadForReportTx(ctx context.Context, tx pgx.Tx, transactionID string) (ReportValidationContext, error)
+	// ByTenantAndTransaction returns the most-recent obligation for a
+	// transaction of the tenant. The tenant filter is on the joined
+	// transaction_log row, because the obligation table has no tenant column.
+	// Another tenant's transaction is ErrObligationNotFound.
+	ByTenantAndTransaction(ctx context.Context, tenantID, transactionID string) (Obligation, error)
+	// ByTransactionCrossTenant returns the most-recent obligation for a
+	// transaction of any tenant. admin:cross_tenant: only the operator plane's
+	// evidence read calls it.
+	ByTransactionCrossTenant(ctx context.Context, transactionID string) (Obligation, error)
+	// LoadForReportTx loads the obligation, transaction, and tenant fields the
+	// validator needs in one round-trip, with SELECT … FOR UPDATE on the
+	// obligation row. Used inside ReportUsage's transaction so load, validate,
+	// and write run atomically against a held row. Only a transaction of the
+	// given tenant matches; another tenant's is ErrObligationNotFound.
+	LoadForReportTx(ctx context.Context, tx pgx.Tx, tenantID, transactionID string) (ReportValidationContext, error)
 	// FindAcceptedBySourceReportID returns the obligation whose
 	// (transaction_id, source_report_id) pair was already recorded AND
-	// ACCEPTED. A hit means the caller is replaying a report this Exchange
-	// already validated, so the service returns the original IssuedReportID
-	// without re-running validation. A key that was only ever REJECTED does
-	// not match: there is no accepted result to replay, and the retry must be
-	// validated afresh.
-	FindAcceptedBySourceReportID(ctx context.Context, transactionID, sourceReportID string) (Obligation, error)
+	// ACCEPTED, for a transaction of the given tenant. A hit means the caller
+	// is replaying a report this Exchange already validated, so the service
+	// returns the original IssuedReportID without re-running validation. A key
+	// that was only ever REJECTED does not match: there is no accepted result
+	// to replay, and the retry must be validated afresh. Another tenant's
+	// transaction does not match either.
+	FindAcceptedBySourceReportID(
+		ctx context.Context, tenantID, transactionID, sourceReportID string,
+	) (Obligation, error)
 	// MarkValidationValidated transitions the obligation PENDING→RECEIVED and
 	// writes consumed_quantity + the source/issued report-id idempotency
 	// anchors. The query carries an AND state = 'PENDING' predicate; zero
@@ -145,10 +151,6 @@ var (
 
 func (r *obligationRepo) Create(ctx context.Context, tx pgx.Tx, o Obligation) (Obligation, error) {
 	qtx := sqlc.New(tx)
-	tol, err := numericFromFloat(o.QuantityTolerance)
-	if err != nil {
-		return Obligation{}, fmt.Errorf("encode quantity_tolerance: %w", err)
-	}
 	row, err := qtx.CreateObligation(ctx, sqlc.CreateObligationParams{
 		ObligationID:      o.ID,
 		TransactionID:     o.TransactionID,
@@ -157,7 +159,6 @@ func (r *obligationRepo) Create(ctx context.Context, tx pgx.Tx, o Obligation) (O
 		Deadline:          pgtype.Timestamptz{Time: o.Deadline, Valid: true},
 		RequiredFields:    o.RequiredFields,
 		EstimatedQuantity: o.EstimatedQuantity,
-		QuantityTolerance: tol,
 	})
 	if err != nil {
 		return Obligation{}, fmt.Errorf("create obligation: %w", err)
@@ -177,39 +178,45 @@ func (r *obligationRepo) CreateForOffer(ctx context.Context, tx pgx.Tx, intent P
 		Deadline:          intent.Deadline,
 		RequiredFields:    intent.RequiredFields,
 		EstimatedQuantity: intent.EstimatedQuantity,
-		QuantityTolerance: intent.QuantityTolerance,
 	})
 }
 
-func (r *obligationRepo) ByTransaction(ctx context.Context, transactionID string) (Obligation, error) {
-	row, err := r.q.GetObligationByTransaction(ctx, transactionID)
+func (r *obligationRepo) ByTenantAndTransaction(
+	ctx context.Context, tenantID, transactionID string,
+) (Obligation, error) {
+	row, err := r.q.GetObligationByTenantAndTransaction(ctx, sqlc.GetObligationByTenantAndTransactionParams{
+		TransactionID: transactionID,
+		TenantID:      tenantID,
+	})
+	return obligationOrNotFound(row, err, "get obligation by tenant and transaction")
+}
+
+func (r *obligationRepo) ByTransactionCrossTenant(ctx context.Context, transactionID string) (Obligation, error) {
+	// admin:cross_tenant: the operator plane's evidence read has no tenant.
+	row, err := r.q.GetObligationByTransactionCrossTenant(ctx, transactionID)
+	return obligationOrNotFound(row, err, "get obligation by transaction")
+}
+
+// obligationOrNotFound maps the result of a single-row obligation read: no row
+// is ErrObligationNotFound, and any other error is wrapped with what.
+func obligationOrNotFound(row sqlc.ForaReportingObligation, err error, what string) (Obligation, error) {
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Obligation{}, ErrObligationNotFound
 		}
-		return Obligation{}, fmt.Errorf("get obligation by transaction: %w", err)
+		return Obligation{}, fmt.Errorf("%s: %w", what, err)
 	}
 	return obligationFromRow(row)
 }
 
-func (r *obligationRepo) LoadForReport(
-	ctx context.Context, transactionID string,
-) (ReportValidationContext, error) {
-	row, err := r.q.GetObligationWithTransaction(ctx, transactionID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ReportValidationContext{}, ErrObligationNotFound
-		}
-		return ReportValidationContext{}, fmt.Errorf("load obligation with transaction: %w", err)
-	}
-	return reportContextFromJoinRow(joinRowFromGetObligation(row))
-}
-
 func (r *obligationRepo) LoadForReportTx(
-	ctx context.Context, tx pgx.Tx, transactionID string,
+	ctx context.Context, tx pgx.Tx, tenantID, transactionID string,
 ) (ReportValidationContext, error) {
 	qtx := sqlc.New(tx)
-	row, err := qtx.GetObligationWithTransactionForUpdate(ctx, transactionID)
+	row, err := qtx.GetObligationWithTransactionForUpdate(ctx, sqlc.GetObligationWithTransactionForUpdateParams{
+		TransactionID: transactionID,
+		TenantID:      tenantID,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ReportValidationContext{}, ErrObligationNotFound
@@ -220,19 +227,14 @@ func (r *obligationRepo) LoadForReportTx(
 }
 
 func (r *obligationRepo) FindAcceptedBySourceReportID(
-	ctx context.Context, transactionID, sourceReportID string,
+	ctx context.Context, tenantID, transactionID, sourceReportID string,
 ) (Obligation, error) {
 	row, err := r.q.FindAcceptedObligationBySourceReportID(ctx, sqlc.FindAcceptedObligationBySourceReportIDParams{
 		TransactionID:  transactionID,
 		SourceReportID: pgtype.Text{String: sourceReportID, Valid: sourceReportID != ""},
+		TenantID:       tenantID,
 	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Obligation{}, ErrObligationNotFound
-		}
-		return Obligation{}, fmt.Errorf("find obligation by source_report_id: %w", err)
-	}
-	return obligationFromRow(row)
+	return obligationOrNotFound(row, err, "find obligation by source_report_id")
 }
 
 func (r *obligationRepo) MarkValidationValidated(
@@ -305,9 +307,9 @@ func (r *obligationRepo) CountByStateAndDueness(
 }
 
 // obligationFromRow is the single owner of ForaReportingObligation → Obligation
-// mapping. Both join-row paths (LoadForReport / LoadForReportTx) synthesise a
-// ForaReportingObligation via joinRowFromGetObligation* and route through here,
-// so the ~16-field mapping lives in exactly one place.
+// mapping. The join-row path (LoadForReportTx) synthesises a
+// ForaReportingObligation via joinRowFromGetObligationForUpdate and routes
+// through here, so the ~16-field mapping is written in exactly one place.
 func obligationFromRow(row sqlc.ForaReportingObligation) (Obligation, error) {
 	o := Obligation{
 		ID:                row.ObligationID,
@@ -334,28 +336,21 @@ func obligationFromRow(row sqlc.ForaReportingObligation) (Obligation, error) {
 	if row.ValidatedAt.Valid {
 		o.ValidatedAt = row.ValidatedAt.Time
 	}
-	// Propagate NUMERIC decode errors rather than swallowing them: a consumed-
-	// quantity or tolerance must never be silently zeroed by a decode failure.
+	// Propagate the NUMERIC decode error rather than swallowing it: a consumed
+	// quantity must never be silently zeroed by a decode failure.
 	dec, err := decimalFromNumeric(row.ConsumedQuantity)
 	if err != nil {
 		return Obligation{}, fmt.Errorf("decode consumed_quantity for obligation %q: %w", row.ObligationID, err)
 	}
 	o.ConsumedQuantity = dec
-	tol, err := floatFromNumeric(row.QuantityTolerance)
-	if err != nil {
-		return Obligation{}, fmt.Errorf("decode quantity_tolerance for obligation %q: %w", row.ObligationID, err)
-	}
-	o.QuantityTolerance = tol
 	o.SourceReportID = textOrEmpty(row.SourceReportID)
 	o.IssuedReportID = textOrEmpty(row.IssuedReportID)
 	return o, nil
 }
 
 // obligationJoinRow is the narrow shape obligationFromRow consumes when called
-// from the join paths: it carries every ForaReportingObligation field plus the
-// joined tenant/transaction fields. Defined here (not in sqlc) so the two
-// generated join-row types can both feed obligationFromRow without duplicating
-// the 16-field mapping.
+// from the join path: it carries every ForaReportingObligation field plus the
+// joined tenant/transaction fields.
 type obligationJoinRow struct {
 	core             sqlc.ForaReportingObligation
 	txCreatedAt      pgtype.Timestamptz
@@ -365,7 +360,7 @@ type obligationJoinRow struct {
 	allowBrokerRelay bool
 }
 
-func joinRowFromGetObligation(r sqlc.GetObligationWithTransactionRow) obligationJoinRow {
+func joinRowFromGetObligationForUpdate(r sqlc.GetObligationWithTransactionForUpdateRow) obligationJoinRow {
 	return obligationJoinRow{
 		core: sqlc.ForaReportingObligation{
 			ObligationID:      r.ObligationID,
@@ -378,7 +373,6 @@ func joinRowFromGetObligation(r sqlc.GetObligationWithTransactionRow) obligation
 			CreatedAt:         r.CreatedAt,
 			RequiredFields:    r.RequiredFields,
 			EstimatedQuantity: r.EstimatedQuantity,
-			QuantityTolerance: r.QuantityTolerance,
 			ValidationOutcome: r.ValidationOutcome,
 			ValidatedAt:       r.ValidatedAt,
 			SourceReportID:    r.SourceReportID,
@@ -390,16 +384,6 @@ func joinRowFromGetObligation(r sqlc.GetObligationWithTransactionRow) obligation
 		txAgentID:        r.TxAgentID,
 		allowBrokerRelay: r.TenantAllowBrokerRelay,
 	}
-}
-
-// joinRowFromGetObligationForUpdate routes through joinRowFromGetObligation
-// after a straight-up struct conversion: the two sqlc row types are
-// generated from queries that SELECT the same columns in the same order, so
-// Go's identical-struct conversion rule (field names + types match; tags
-// ignored) makes the cast safe and zero-cost. This keeps the 16-field
-// obligation mapping in exactly one place.
-func joinRowFromGetObligationForUpdate(r sqlc.GetObligationWithTransactionForUpdateRow) obligationJoinRow {
-	return joinRowFromGetObligation(sqlc.GetObligationWithTransactionRow(r))
 }
 
 func reportContextFromJoinRow(jr obligationJoinRow) (ReportValidationContext, error) {

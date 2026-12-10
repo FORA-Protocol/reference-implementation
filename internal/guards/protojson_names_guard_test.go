@@ -206,7 +206,10 @@ func TestMeta_ProducerDetectorFlagsAnUnpinnedLiteral(t *testing.T) {
 // the test above is satisfied by a check that reports every literal.
 func TestMeta_ProducerDetectorPassesAPinnedLiteral(t *testing.T) {
 	t.Parallel()
-	src := producerSource("protojson", `	_, _ = protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}.Marshal(nil)`)
+	src := producerSource(
+		"protojson",
+		`	_, _ = protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}.Marshal(nil)`,
+	)
 	if unpinned, _ := producerFindings(t, src); unpinned != 0 {
 		t.Errorf("found %d unpinned literals in a pinned file, want none", unpinned)
 	}

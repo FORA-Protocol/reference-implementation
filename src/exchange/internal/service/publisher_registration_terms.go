@@ -8,6 +8,7 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // DomainTerms is what SetDomainTerms takes: one of the caller's sites, and the
@@ -37,6 +38,10 @@ type DomainTerms struct {
 func (s *RegistrationService) SetDomainTerms(
 	ctx context.Context, caller ConsoleCaller, in DomainTerms,
 ) (Registration, error) {
+	// A console write is new business.
+	if err := tenantmap.AdmitNewBusiness(ctx); err != nil {
+		return Registration{}, err
+	}
 	seat, err := s.gate.RequireGrant(ctx, caller.Actor, in.PublisherID)
 	if err != nil {
 		return Registration{}, err

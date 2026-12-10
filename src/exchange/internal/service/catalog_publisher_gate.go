@@ -66,7 +66,7 @@ func (s *CatalogService) resolveSite(
 
 // registrationCheck names the inputs checkRegistration consumes.
 type registrationCheck struct {
-	// seatID is this deployment's single seat, resolved from EXCHANGE_DOMAIN.
+	// seatID is the seat the push selected by its Host.
 	seatID string
 	// site is the registered fora.publisher_domains row resolveSite already
 	// returned for this entry. Passing the row rather than the domain keeps the

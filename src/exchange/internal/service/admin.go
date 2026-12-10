@@ -72,10 +72,9 @@ type FeeRateValues struct {
 // ReportingPolicyValues is the reporting-policy payload shared by the write and its
 // RPC read-back (full replace; one type both directions, per ADR-022 §1).
 type ReportingPolicyValues struct {
-	TenantID          string   `json:"tenant_id"`
-	RequiredFields    []string `json:"required_fields,omitempty"`
-	QuantityTolerance *float64 `json:"quantity_tolerance,omitempty"`
-	WindowSeconds     *int32   `json:"window_seconds,omitempty"`
+	TenantID       string   `json:"tenant_id"`
+	RequiredFields []string `json:"required_fields,omitempty"`
+	WindowSeconds  *int32   `json:"window_seconds,omitempty"`
 }
 
 // SetTenantFeeRate replaces the tenant-level default commission and its note, and
@@ -111,7 +110,7 @@ func (s *AdminService) SetReportingPolicy(
 	if verr := ValidateRequiredFieldNames(in.RequiredFields); verr != nil {
 		return ReportingPolicyValues{}, verr
 	}
-	policyJSON, err := encodeReportingPolicy(in.RequiredFields, in.QuantityTolerance, in.WindowSeconds)
+	policyJSON, err := encodeReportingPolicy(in.RequiredFields, in.WindowSeconds)
 	if err != nil {
 		return ReportingPolicyValues{}, exchange.Wrap(exchange.KindInternal, err, "encode reporting policy")
 	}

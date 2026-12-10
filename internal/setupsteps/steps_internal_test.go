@@ -1,6 +1,7 @@
 package setupsteps
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 )
@@ -34,5 +35,27 @@ func TestTheChecksAreWrittenOnlyAsPackageChecks(t *testing.T) {
 					"the checks belong under package_checks", name, c.Label)
 			}
 		}
+	}
+}
+
+// TestTheDataFileHasNoKeyTheCodeDropsSilently reads the data file strictly.
+//
+// The file is read leniently at start-up, so a key the code has no field for
+// disappears without an error: a misspelt key reads as text that is not there,
+// and every reader shows the step without it. Reading the file here with
+// unknown keys refused turns that silence into a failure.
+func TestTheDataFileHasNoKeyTheCodeDropsSilently(t *testing.T) {
+	t.Parallel()
+	var file struct {
+		Comment []string `json:"_comment"`
+		data
+	}
+	strict := json.NewDecoder(bytes.NewReader(stepsJSON))
+	strict.DisallowUnknownFields()
+	if err := strict.Decode(&file); err != nil {
+		t.Fatalf("the data file has a key the code does not read: %v", err)
+	}
+	if len(file.Comment) == 0 || len(file.Steps) == 0 || len(file.Integrations) == 0 {
+		t.Fatal("the strict read found no comment, steps or variants, so it proved nothing")
 	}
 }

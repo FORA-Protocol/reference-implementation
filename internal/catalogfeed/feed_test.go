@@ -73,7 +73,8 @@ func assertRecord0Header(t *testing.T, r0 Record) {
 	if r0.License == nil {
 		t.Fatal("record 0 license is nil")
 	}
-	if r0.License.ID != "pub-ai-2026" || r0.License.URI != "https://publisher.example/licensing/ai" || r0.License.Name != "Publisher AI License" {
+	if r0.License.ID != "pub-ai-2026" || r0.License.URI != "https://publisher.example/licensing/ai" ||
+		r0.License.Name != "Publisher AI License" {
 		t.Errorf("record 0 license = %+v", r0.License)
 	}
 }
@@ -110,7 +111,8 @@ func assertRecord0Term1(t *testing.T, t1 Term) {
 	if want := []string{"commercial_entity"}; !equalStrings(t1.UserTypes, want) {
 		t.Errorf("term 0.1 user_types = %v", t1.UserTypes)
 	}
-	if len(t1.Quotas) != 1 || t1.Quotas[0].Metric != "accesses" || t1.Quotas[0].Limit != 1000 || t1.Quotas[0].Window != "daily" {
+	if len(t1.Quotas) != 1 || t1.Quotas[0].Metric != "accesses" || t1.Quotas[0].Limit != 1000 ||
+		t1.Quotas[0].Window != "daily" {
 		t.Errorf("term 0.1 quotas = %+v", t1.Quotas)
 	}
 }

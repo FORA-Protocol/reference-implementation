@@ -17,8 +17,11 @@ import (
 //     per currency, because the Exchange now bills on one ledger per currency.
 //   - 000050 dropped the map: the Exchange keeps the welcome credit in its own
 //     configuration, parsed once at boot, instead of copying it onto the seat.
+//   - 000053 brought the map back as a nullable seat setting: NULL means the
+//     Exchange's configuration applies, a value is the seat's own.
 //
-// So at head neither column exists; stepping down to 48 brings the map back;
+// So at head the map exists and is nullable; stepping down to 49 brings back
+// the NOT NULL map 000037 made;
 // stepping down to 36 swaps it for the NUMERIC one; stepping down to 25 removes
 // both. Each step names an explicit version rather than Steps(-1), so migrations
 // stacked on top later do not shift the math.
@@ -26,9 +29,12 @@ func TestTenantDefaultCreditMigration(t *testing.T) {
 	ctx := context.Background()
 	dsn := sharedb.AcquireTestDSN(t, ctx, sharedPG)
 
-	// Head: no welcome-credit column of either shape.
-	if schemaProbe.HasColumn(t, ctx, dsn, "tenants", "default_agent_credits") {
-		t.Fatal("after up: fora.tenants still has the default_agent_credits column 000050 drops")
+	// Head: the nullable map 000053 adds, and no single-amount column.
+	if !schemaProbe.HasColumn(t, ctx, dsn, "tenants", "default_agent_credits") {
+		t.Fatal("after up: fora.tenants is missing the default_agent_credits column 000053 adds")
+	}
+	if schemaProbe.HasColumnNotNull(t, ctx, dsn, "tenants", "default_agent_credits") {
+		t.Fatal("after up: default_agent_credits is NOT NULL; 000053 adds it nullable")
 	}
 	if schemaProbe.HasColumn(t, ctx, dsn, "tenants", "default_agent_credit") {
 		t.Fatal("after up: the single-amount default_agent_credit column survived 000037")
@@ -36,7 +42,8 @@ func TestTenantDefaultCreditMigration(t *testing.T) {
 
 	m := schemaProbe.Migrator(t, dsn)
 
-	// Migrate(49) reverses 000050: the map comes back in the shape 000037 made.
+	// Migrate(49) reverses 000053 and 000050: the map comes back in the shape
+	// 000037 made.
 	if err := m.Migrate(49); err != nil {
 		t.Fatalf("migrate to version 49 (reverse 000050): %v", err)
 	}

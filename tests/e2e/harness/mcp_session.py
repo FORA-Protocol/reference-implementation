@@ -33,6 +33,7 @@ import os
 import pytest
 
 from .identity_signup import BOB_USER, CAROL_USER, mint_bearer, provision_agent
+from .in_network import in_network
 from .readiness import wait_healthy
 from .stack_urls import StackURLs
 
@@ -62,7 +63,7 @@ def required_env(name: str) -> str:
 
 def require_in_network(compose_stack: StackURLs) -> None:
     """The MCP endpoint is in-network only: identity publishes no host port."""
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1" or not compose_stack.identity:
+    if not in_network() or not compose_stack.identity:
         pytest.skip("identity MCP endpoint is reachable only in-network (FORA_E2E_IN_NETWORK=1)")
 
 

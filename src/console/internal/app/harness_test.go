@@ -9,13 +9,18 @@ import (
 	"encoding/json"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,6 +34,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/setup"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/setup/setuptest"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/wizard"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 )
@@ -41,6 +47,16 @@ const (
 	testContributor    = "catalog-contributor.exchange.example"
 	// testIssuer is the login provider the console trusts.
 	testIssuer = "https://login.example"
+	// testClientID is the current tenant's configured login client.
+	testClientID = "console-current"
+	// The second tenant: its Exchange hostname, its console hostname and its
+	// login client.
+	secondExchangeDomain = "exchange.second.example"
+	secondConsoleHost    = "console.second.example"
+	secondClientID       = "console-second"
+	// testRefresh is the tenant map's refresh interval. Each hostname's
+	// refresh runs under half of it, so a held lookup fails after a second.
+	testRefresh = 2 * time.Second
 )
 
 // fakeUpstream is the login provider. Only the port is faked; everything the
@@ -56,6 +72,13 @@ type fakeUpstream struct {
 	endSessionBase string
 	// issuer is the provider's issuer, the only one a session may carry.
 	issuer string
+	// clientID is the login client this provider answers for. Every token it
+	// issues names it as its azp, the way a provider names the client it
+	// issued a token to; empty issues tokens with no azp.
+	clientID string
+	// exchanged counts the codes this provider was asked to exchange, so a
+	// test can show that a refused callback never reached the provider.
+	exchanged atomic.Int32
 }
 
 func (f *fakeUpstream) AuthCodeURL(state, _, _ string) string {
@@ -72,10 +95,13 @@ func (f *fakeUpstream) LogoutURL(returnTo string) string {
 }
 
 func (f *fakeUpstream) Exchange(_ context.Context, code, _, _ string) (oidcup.Claims, error) {
+	f.exchanged.Add(1)
 	if code == "" {
 		return oidcup.Claims{}, oidcup.ErrExchange
 	}
-	return f.claims, nil
+	claims := f.claims
+	claims.AuthorizedParty = f.clientID
+	return claims, nil
 }
 
 // consoleFixture is the console under test and the real Exchange it talks to.
@@ -102,6 +128,18 @@ type consoleFixture struct {
 	// config is what the console was built from, for a test that starts a
 	// second console beside it.
 	config app.Config
+	// tenants is the console's tenant map, and tenantLogs what it logged.
+	tenants    *tenant.Map
+	tenantLogs *testutil.LogCapture
+	// credentials is the console's credentials directory, empty when it has
+	// none.
+	credentials string
+	// gate is the transport in front of the Exchange that can hold one
+	// hostname's tenant lookup.
+	gate *lookupGate
+	// providers is the login provider of every file-sourced client, one per
+	// client id.
+	providers *fakeProviders
 }
 
 // option tunes the fixture for one test.
@@ -138,12 +176,90 @@ func startConsoleOver(
 	t *testing.T, claims oidcup.Claims, deployment func(*exchangetest.Options), opts ...option,
 ) *consoleFixture {
 	t.Helper()
-	pool := acquireTestDB(t)
+	return launch(t, claims, deployment, launchSettings{}, opts...)
+}
 
+// startTenantsConsole is startConsole with a credentials directory the test
+// writes files into (writeCredentials), for a test about more than the
+// current tenant.
+func startTenantsConsole(t *testing.T, claims oidcup.Claims) *consoleFixture {
+	t.Helper()
+	return launch(t, claims, func(*exchangetest.Options) {}, launchSettings{credentials: true})
+}
+
+// launchSettings is how a fixture's tenant map starts.
+type launchSettings struct {
+	// credentials gives the console a credentials directory.
+	credentials bool
+	// beforeLookup leaves the first refresh to the test, so the console starts
+	// as it does when the Exchange cannot be reached at boot.
+	beforeLookup bool
+}
+
+// launch brings the console up in front of a real Exchange over one database.
+// The Exchange's seat gets the test console's hostname as its console
+// hostname, so the current tenant resolves through the lookup as it does in
+// production.
+func launch(
+	t *testing.T, claims oidcup.Claims, deployment func(*exchangetest.Options),
+	settings launchSettings, opts ...option,
+) *consoleFixture {
+	t.Helper()
+	pool := acquireTestDB(t)
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("console ed25519 gen: %v", err)
 	}
+	ex, client, gate := startExchange(t, pool, priv, deployment)
+	// The provider every fixture signs people in through: the issuer of
+	// verifiedClaims.
+	upstream := &fakeUpstream{claims: claims, issuer: testIssuer, clientID: testClientID}
+	cfg := consoleConfig(t, pool, upstream, client, priv)
+	// The listener comes first: the console names its own address to the
+	// provider when a person signs out, so it is built knowing it, and so is an
+	// option that sets up a provider client redirecting back to it.
+	server := httptest.NewUnstartedServer(nil)
+	cfg.PublicOrigin = "http://" + server.Listener.Addr().String()
+	for _, opt := range opts {
+		opt(&cfg, ex)
+	}
+	f := &consoleFixture{
+		server: server, client: newBrowserTo(t, server.Listener.Addr().String()), exchange: ex,
+		xclient: client, upstream: upstream, claims: claims, gate: gate,
+		providers: &fakeProviders{t: t, claims: claims, byClient: map[string]*fakeUpstream{}},
+	}
+	f.buildTenants(t, &cfg, ex.URL, settings.credentials)
+	handler, err := app.Build(cfg)
+	if err != nil {
+		t.Fatalf("build console: %v", err)
+	}
+	server.Config.Handler = handler
+	server.Start()
+	t.Cleanup(server.Close)
+	f.config = cfg
+
+	// The provider stub redirects back to the console's callback with a code,
+	// which is what a real one does once a person has signed in, and back to
+	// the post-logout address it is given, which is what one does once it has
+	// ended the person's session there.
+	stub := startProviderStub(t, server.URL)
+	upstream.authorizeBase, upstream.endSessionBase = stub+"/authorize", stub+"/end_session"
+	if ex.SeatID != "" {
+		ex.SetConsoleHostname(t, ex.SeatID, f.currentHost())
+	}
+	if !settings.beforeLookup {
+		f.refresh(t)
+	}
+	return f
+}
+
+// startExchange starts the real Exchange and the client the console signs
+// with. The client's transport passes through gate, which can hold the tenant
+// lookup for one hostname.
+func startExchange(
+	t *testing.T, pool *pgxpool.Pool, priv ed25519.PrivateKey, deployment func(*exchangetest.Options),
+) (*exchangetest.Exchange, *exchangeclient.Client, *lookupGate) {
+	t.Helper()
 	// The console serves its own directory too, and a test below covers it. The
 	// Exchange needs the address before the console exists, though, so the
 	// same public key is published from a directory of its own here.
@@ -155,42 +271,14 @@ func startConsoleOver(
 	}
 	deployment(&exOpts)
 	ex := exchangetest.Start(t, pool, exOpts)
+	gate := &lookupGate{next: ex.Server.Client().Transport, held: map[string]chan struct{}{}}
 	client, err := exchangeclient.New(exchangeclient.Config{
-		BaseURL: ex.URL, Directory: directory, SigningKey: priv,
+		BaseURL: ex.URL, Base: gate, Directory: directory, SigningKey: priv,
 	})
 	if err != nil {
 		t.Fatalf("exchange client: %v", err)
 	}
-	// The provider every fixture signs people in through: the issuer of
-	// verifiedClaims.
-	upstream := &fakeUpstream{claims: claims, issuer: testIssuer}
-	cfg := consoleConfig(t, pool, upstream, client, priv)
-	// The listener comes first: the console names its own address to the
-	// provider when a person signs out, so it is built knowing it, and so is an
-	// option that sets up a provider client redirecting back to it.
-	server := httptest.NewUnstartedServer(nil)
-	cfg.PublicOrigin = "http://" + server.Listener.Addr().String()
-	for _, opt := range opts {
-		opt(&cfg, ex)
-	}
-	handler, err := app.Build(cfg)
-	if err != nil {
-		t.Fatalf("build console: %v", err)
-	}
-	server.Config.Handler = handler
-	server.Start()
-	t.Cleanup(server.Close)
-
-	// The provider stub redirects back to the console's callback with a code,
-	// which is what a real one does once a person has signed in, and back to
-	// the post-logout address it is given, which is what one does once it has
-	// ended the person's session there.
-	stub := startProviderStub(t, server.URL)
-	upstream.authorizeBase, upstream.endSessionBase = stub+"/authorize", stub+"/end_session"
-	return &consoleFixture{
-		server: server, client: newBrowser(t), exchange: ex, xclient: client,
-		upstream: upstream, claims: claims, config: cfg,
-	}
+	return ex, client, gate
 }
 
 // consoleConfig is the console's composition for one test.
@@ -211,8 +299,6 @@ func consoleConfig(
 		Exchange:   client,
 		SigningKey: priv,
 		Deployment: setup.Deployment{
-			ExchangeDomain:    testExchangeDomain,
-			ExchangeEndpoint:  "https://" + testExchangeDomain,
 			ContributorHost:   testContributor,
 			SupportedProfiles: []string{"fora-news-v1"},
 			SupportEmail:      "help@exchange.example",
@@ -272,8 +358,10 @@ func (f *consoleFixture) signIn(t *testing.T) {
 func (f *consoleFixture) otherPerson(t *testing.T, claims oidcup.Claims) *consoleFixture {
 	t.Helper()
 	other := &consoleFixture{
-		server: f.server, client: newBrowser(t), exchange: f.exchange, xclient: f.xclient,
-		upstream: f.upstream, claims: claims,
+		server: f.server, client: newBrowserTo(t, f.server.Listener.Addr().String()),
+		exchange: f.exchange, xclient: f.xclient, upstream: f.upstream, claims: claims,
+		tenants: f.tenants, tenantLogs: f.tenantLogs, credentials: f.credentials,
+		gate: f.gate, providers: f.providers,
 	}
 	other.signIn(t)
 	// The provider answers for whoever signs in next; leave it answering for
@@ -454,4 +542,182 @@ func claimsFor(subject, email, name string) oidcup.Claims {
 // verifiedClaims is the ordinary case: a provider that checked the address.
 func verifiedClaims() oidcup.Claims {
 	return claimsFor("sub-1", "editor@publisher.example", "Ada")
+}
+
+// buildTenants builds the console's tenant map into cfg: the current tenant
+// from the console's public origin and its configured client, a credentials
+// directory when withDir is set, the lookup through the fixture's own signed
+// client, and one fake provider per file-sourced client id. The lookup uses
+// the fixture's client even when an option replaced cfg.Exchange, so a test
+// about a broken Exchange client still has a tenant to serve.
+func (f *consoleFixture) buildTenants(t *testing.T, cfg *app.Config, exchangeURL string, withDir bool) {
+	t.Helper()
+	logs, logger := testutil.NewLogCapture()
+	if withDir {
+		f.credentials = t.TempDir()
+	}
+	m, err := tenant.New(tenant.Config{
+		PublicOrigin:   cfg.PublicOrigin,
+		Upstream:       cfg.Upstream,
+		ClientID:       testClientID,
+		ExchangeURL:    exchangeURL,
+		CredentialsDir: f.credentials,
+		Interval:       testRefresh,
+		Lookup:         f.xclient.LookupTenant,
+		NewUpstream:    f.providers.newUpstream,
+		Logger:         logger,
+	})
+	if err != nil {
+		t.Fatalf("tenant map: %v", err)
+	}
+	cfg.Tenants, f.tenants, f.tenantLogs = m, m, logs
+}
+
+// currentHost is the current tenant's console hostname: the test listener's.
+func (f *consoleFixture) currentHost() string {
+	host, _, err := net.SplitHostPort(f.server.Listener.Addr().String())
+	if err != nil {
+		panic(err)
+	}
+	return host
+}
+
+// refresh runs one refresh of the tenant map, the one Run does on every tick.
+func (f *consoleFixture) refresh(t *testing.T) {
+	t.Helper()
+	f.tenants.Refresh(t.Context())
+}
+
+// addSecondTenant adds the second tenant to the Exchange: its own Exchange
+// hostname and console hostname, active. It returns its tenant id.
+func (f *consoleFixture) addSecondTenant(t *testing.T) string {
+	t.Helper()
+	return f.exchange.AddSeat(t, exchangetest.Seat{Domain: secondExchangeDomain, ConsoleHostname: secondConsoleHost})
+}
+
+// credentialsFile is one credentials file as the operator writes it. An empty
+// field is left out of the file.
+type credentialsFile struct {
+	ConsoleOrigin string `json:"console_origin,omitempty"`
+	ClientID      string `json:"client_id,omitempty"`
+	ClientSecret  string `json:"client_secret,omitempty"`
+}
+
+// secondCredentials is the second tenant's file, naming clientID.
+func (f *consoleFixture) secondCredentials(clientID, secret string) credentialsFile {
+	return credentialsFile{ConsoleOrigin: f.originOn(secondConsoleHost), ClientID: clientID, ClientSecret: secret}
+}
+
+// writeCredentials writes one file into the credentials directory the way the
+// operator's tooling does: under another name first, then renamed over.
+func (f *consoleFixture) writeCredentials(t *testing.T, name string, c credentialsFile) {
+	t.Helper()
+	f.writeCredentialsRaw(t, name, mustJSON(t, c))
+}
+
+// writeCredentialsRaw is writeCredentials with the file's bytes as given.
+func (f *consoleFixture) writeCredentialsRaw(t *testing.T, name string, raw []byte) {
+	t.Helper()
+	if f.credentials == "" {
+		t.Fatal("this console has no credentials directory; start it with startTenantsConsole")
+	}
+	tmp := filepath.Join(f.credentials, name+".tmp")
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	if err := os.Rename(tmp, filepath.Join(f.credentials, name)); err != nil {
+		t.Fatalf("rename %s: %v", name, err)
+	}
+}
+
+// removeCredentials deletes one file from the credentials directory.
+func (f *consoleFixture) removeCredentials(t *testing.T, name string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(f.credentials, name)); err != nil {
+		t.Fatalf("remove %s: %v", name, err)
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	return raw
+}
+
+// originOn is the console's origin under the hostname host, on the test
+// listener's port. The fixture's browsers reach the listener under any
+// hostname, so f.client can browse it with redirects and cookies kept per
+// hostname.
+func (f *consoleFixture) originOn(host string) string {
+	_, port, err := net.SplitHostPort(f.server.Listener.Addr().String())
+	if err != nil {
+		panic(err)
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+// doOn sends one request to the console with host as its Host header, exactly
+// as given (any case, any port), and origin as its Origin header when origin
+// is not empty. It keeps the browser's cookies and follows no redirect.
+func (f *consoleFixture) doOn(t *testing.T, host, origin, method, path string, body io.Reader) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, f.originOn(hostOnly(host))+path, body)
+	if err != nil {
+		t.Fatalf("build %s %s: %v", method, path, err)
+	}
+	req.Host = host
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{
+		Jar: f.client.Jar, Transport: f.client.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s on %s: %v", method, path, host, err)
+	}
+	return resp
+}
+
+// statusOn is the status of a GET of path under host.
+func (f *consoleFixture) statusOn(t *testing.T, host, path string) int {
+	t.Helper()
+	resp := f.doOn(t, host, "", http.MethodGet, path, nil)
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+// hostOnly is host without its port.
+func hostOnly(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return host
+}
+
+// newBrowserTo is newBrowser whose connections all go to the console listener
+// at addr whatever hostname a request names, the way DNS sends every console
+// hostname to one process. An IP address dials as usual, so the provider
+// stubs are reached directly.
+func newBrowserTo(t *testing.T, addr string) *http.Client {
+	t.Helper()
+	b := newBrowser(t)
+	var d net.Dialer
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(address); err == nil && net.ParseIP(host) == nil {
+			address = addr
+		}
+		return d.DialContext(ctx, network, address)
+	}}
+	t.Cleanup(tr.CloseIdleConnections)
+	b.Transport = tr
+	return b
 }

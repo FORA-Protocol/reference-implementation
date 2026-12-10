@@ -29,7 +29,11 @@ func TestParseFilters(t *testing.T) {
 			}},
 		},
 		{"vocals", map[string]any{"music.vocals": false}, tagsearch.Filters{AnyOf: [][]string{{"vocals:false"}}}},
-		{"an isrc", map[string]any{"music.isrc": "USAAA2600001"}, tagsearch.Filters{AnyOf: [][]string{{"isrc:USAAA2600001"}}}},
+		{
+			"an isrc",
+			map[string]any{"music.isrc": "USAAA2600001"},
+			tagsearch.Filters{AnyOf: [][]string{{"isrc:USAAA2600001"}}},
+		},
 		{
 			"an array of isrcs",
 			map[string]any{"music.isrc": []any{"USAAA2600001", "GBBBB2600002"}},
@@ -68,7 +72,15 @@ func TestParseFiltersRefusesMalformedValues(t *testing.T) {
 		"music.genre":                  {"Jazz", " jazz", "", []any{}, []any{"jazz", 1}, 5.0, nil},
 		"music.energy":                 {"extreme", []any{"low", "LOW"}},
 		"music.vocals":                 {"no", 0.0, nil},
-		"music.isrc":                   {"usaaa2600001", "US-AAA-26-00001", "USAAA260001", "", []any{}, 5.0, []any{"USAAA2600001", "x"}},
+		"music.isrc": {
+			"usaaa2600001",
+			"US-AAA-26-00001",
+			"USAAA260001",
+			"",
+			[]any{},
+			5.0,
+			[]any{"USAAA2600001", "x"},
+		},
 	}
 	for key, values := range malformed {
 		for _, v := range values {
@@ -108,10 +120,10 @@ func TestMatchFiltered(t *testing.T) {
 			[]string{uri("/a"), uri("/b")},
 		},
 		{
-			"among passing tracks, the most facets win",
+			"among passing tracks, the most facets come first",
 			tagsearch.Extraction{Include: []string{"genre:electronica"}},
 			tagsearch.Filters{AnyOf: [][]string{{"mood:calm"}}},
-			[]string{uri("/b")},
+			[]string{uri("/b"), uri("/a")},
 		},
 		{
 			"a query with no known tag keeps every passing track",

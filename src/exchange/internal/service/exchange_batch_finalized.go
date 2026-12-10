@@ -15,8 +15,10 @@ import (
 	"time"
 
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
+	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 	protobuf "google.golang.org/protobuf/proto"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foracost"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 )
 
@@ -63,28 +65,28 @@ const (
 // Any other probe error (the ownership gate, an unreadable row) is final and
 // surfaces immediately.
 func (s *ExchangeService) serveLostClaim(
-	ctx context.Context, req *forav1.TransactionRequest, agentID string, binding agentBinding,
+	ctx context.Context, req *forav1.TransactionRequest, claim requestClaim, binding agentBinding,
 ) (*forav1.TransactionResponse, bool, error) {
-	if resp, ok, err := s.finalizedResponse(ctx, req, agentID, binding); err != nil || ok {
+	if resp, ok, err := s.finalizedResponse(ctx, req, claim, binding); err != nil || ok {
 		return resp, ok, err
 	}
-	resp, ok, err := s.replayBatchResponse(ctx, req, binding)
+	resp, ok, err := s.replayBatchResponse(ctx, req, claim, binding)
 	switch {
 	case err == nil && ok:
 		return resp, true, nil
 	case err != nil && !isIdempotentReplay(err):
 		return nil, false, err
 	}
-	return s.awaitFinalizedResponse(ctx, req, agentID, binding)
+	return s.awaitFinalizedResponse(ctx, req, claim, binding)
 }
 
 // finalizedResponse reads the finalized request-level response stored on this
-// agent's claim, ONCE. ok=false with a nil error means the claim carries none
+// agent's claim at the selected seat, ONCE. ok=false with a nil error means the claim carries none
 // yet — either the original has not finished, or it never will.
 func (s *ExchangeService) finalizedResponse(
-	ctx context.Context, req *forav1.TransactionRequest, agentID string, binding agentBinding,
+	ctx context.Context, req *forav1.TransactionRequest, claim requestClaim, binding agentBinding,
 ) (*forav1.TransactionResponse, bool, error) {
-	payload, err := s.transactions.RequestResponse(ctx, agentID, req.GetIdempotencyKey())
+	payload, err := s.transactions.RequestResponse(ctx, claim.tenantID, claim.agentID, req.GetIdempotencyKey())
 	if err != nil {
 		return nil, false, exchange.Wrap(exchange.KindInternal, err, "read finalized request response")
 	}
@@ -100,10 +102,10 @@ func (s *ExchangeService) finalizedResponse(
 // bound expires. ok=false with a nil error means the bound expired with no
 // finalized response.
 func (s *ExchangeService) awaitFinalizedResponse(
-	ctx context.Context, req *forav1.TransactionRequest, agentID string, binding agentBinding,
+	ctx context.Context, req *forav1.TransactionRequest, claim requestClaim, binding agentBinding,
 ) (*forav1.TransactionResponse, bool, error) {
 	for poll := 0; ; poll++ {
-		resp, ok, err := s.finalizedResponse(ctx, req, agentID, binding)
+		resp, ok, err := s.finalizedResponse(ctx, req, claim, binding)
 		if err != nil || ok {
 			return resp, ok, err
 		}
@@ -155,17 +157,17 @@ func (s *ExchangeService) serveFinalizedResponse(
 // finalize failure surfaces as a logged Internal with the charge committed, a
 // bounded loss accepted as the price of the invariant.
 func (s *ExchangeService) finalizeBatchResponse(
-	ctx context.Context, req *forav1.TransactionRequest, agentID string, resp *forav1.TransactionResponse,
+	ctx context.Context, req *forav1.TransactionRequest, claim requestClaim, resp *forav1.TransactionResponse,
 ) (*forav1.TransactionResponse, error) {
 	payload, err := protobuf.Marshal(resp)
 	if err != nil {
 		return nil, exchange.Wrap(exchange.KindInternal, err, "marshal finalized request response")
 	}
-	won, err := s.transactions.FinalizeRequest(ctx, agentID, req.GetIdempotencyKey(), payload)
+	won, err := s.transactions.FinalizeRequest(ctx, claim.tenantID, claim.agentID, req.GetIdempotencyKey(), payload)
 	if err != nil || won {
 		return selectFinalizedBatchResponse(resp, won, nil, err, nil)
 	}
-	stored, readErr := s.transactions.RequestResponse(ctx, agentID, req.GetIdempotencyKey())
+	stored, readErr := s.transactions.RequestResponse(ctx, claim.tenantID, claim.agentID, req.GetIdempotencyKey())
 	return selectFinalizedBatchResponse(resp, false, stored, nil, readErr)
 }
 
@@ -194,4 +196,27 @@ func selectFinalizedBatchResponse(
 		return nil, exchange.Wrap(exchange.KindInternal, err, "decode winning finalized response")
 	}
 	return &winner, nil
+}
+
+// buildBatchTxResponse assembles the wire TransactionResponse for a batch:
+// items[] in original order, the SHARED agent_identity_hash set ONCE (requester
+// is request-scoped, so all items bind to one thumbprint), and the aggregate
+// total_cost computed per-currency over the authoritative per-item costs
+// (foracost.BatchTotal — the SAME primitive the broker fan-out uses). A
+// single-currency batch carries the exact sum; a mixed-currency batch carries no
+// scalar (rely on items[].cost); a batch where every item was denied carries no
+// thumbprint and no total — all correct zero-value shapes.
+func buildBatchTxResponse(
+	items []*forav1.TransactionResultItem, agentThumbprint string,
+) (*forav1.TransactionResponse, error) {
+	total, err := foracost.BatchTotal(items)
+	if err != nil {
+		return nil, exchange.Wrap(exchange.KindInternal, err, "aggregate batch total_cost")
+	}
+	return &forav1.TransactionResponse{
+		Ver:               helpers.ProtocolVersion,
+		Items:             items,
+		AgentIdentityHash: agentThumbprint,
+		TotalCost:         total,
+	}, nil
 }

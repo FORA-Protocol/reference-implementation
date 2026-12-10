@@ -3,19 +3,19 @@
 # stack. It is NOT a deployment step: a real deployment generates the key once
 # and keeps it in its secret store (see the console's deployment document).
 #
-# Idempotent: an existing key is left alone, so restarting the stack does not
-# invalidate signatures the Exchange has already learned.
+# The key is a service key (scripts/lib/private-key.sh, mounted at /scripts/lib
+# in the container): root owns it and the console's group, 65532, the nonroot
+# user of its distroless image, reads it, so the console cannot write the key
+# it reads.
+#
+# Idempotent: an existing service key is left alone, so restarting the stack
+# does not invalidate signatures the Exchange has already learned; anything
+# else at its path stops the script (ensure_service_key).
 set -eu
+. "$(dirname "$0")/../../scripts/lib/private-key.sh"
 
 KEY_DIR="${KEY_DIR:-/keys}"
 KEY_FILE="$KEY_DIR/console-signing-key.pem"
 
 mkdir -p "$KEY_DIR"
-if [ -s "$KEY_FILE" ]; then
-    echo "console signing key already present at $KEY_FILE"
-    exit 0
-fi
-
-openssl genpkey -algorithm ed25519 -out "$KEY_FILE"
-chmod 0444 "$KEY_FILE"
-echo "wrote $KEY_FILE"
+ensure_service_key "$KEY_FILE" openssl genpkey -algorithm ed25519

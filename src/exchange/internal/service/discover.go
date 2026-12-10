@@ -42,7 +42,6 @@ func (s *ExchangeService) groupFor(
 	verdict LookupVerdict,
 	requester *forav1.Requester,
 	gate *discoveryGate,
-	profiles []string,
 ) (*forav1.OfferGroup, []*forav1.Offer, error) {
 	switch verdict {
 	case LookupMiss:
@@ -50,7 +49,7 @@ func (s *ExchangeService) groupFor(
 		group.AbsenceReason = forav1.OfferAbsenceReason_OFFER_ABSENCE_REASON_NOT_IN_CATALOG.Enum()
 		return group, nil, nil
 	case LookupHitPublic:
-		offers, err := s.offersFor(entry, requester, gate, profiles)
+		offers, err := s.offersFor(entry, requester, gate)
 		if err != nil {
 			return nil, nil, exchange.Wrap(exchange.KindInternal, err, "build offer")
 		}
@@ -95,7 +94,7 @@ func (s *ExchangeService) groupFor(
 // group with no offers rather than a stub-priced one. The two cases are
 // deliberately not told apart: the caller answers both with no reason.
 func (s *ExchangeService) offersFor(
-	entry repo.CatalogEntry, requester *forav1.Requester, gate *discoveryGate, profiles []string,
+	entry repo.CatalogEntry, requester *forav1.Requester, gate *discoveryGate,
 ) ([]*forav1.Offer, error) {
 	snap := s.catalog.Snapshot()
 	stored := snap.DecodedTerms(entry.ResourceID)
@@ -103,7 +102,7 @@ func (s *ExchangeService) offersFor(
 	offers := make([]*forav1.Offer, 0, len(eligible))
 	for _, sel := range eligible {
 		term := sel.term
-		offer, err := s.buildOffer(snap, entry, term, storedIndex(stored, term), profiles)
+		offer, err := s.buildOffer(snap, entry, term, storedIndex(stored, term), gate)
 		if err != nil {
 			return nil, err
 		}
@@ -131,13 +130,19 @@ func (s *ExchangeService) buildOffer(
 	entry repo.CatalogEntry,
 	term *forav1.LicenseTerm,
 	termIdx int,
-	profiles []string,
+	gate *discoveryGate,
 ) (*forav1.Offer, error) {
+	// The resource's extension metadata, read once from the rebuild-time
+	// snapshot decode cache (no per-call decode). It feeds the price below, for
+	// an estimate the publisher states once for the resource, and the metadata
+	// projection further down.
+	md := snap.DecodedMetadata(entry.ResourceID)
 	// Derive pricing from the term this offer sells. This is the public read
 	// surface for terms: DiscoverResources -> Offer.terms is how canonicalized
 	// restriction tokens become observable to agents (ADR-008 full-surface
-	// round-trip).
-	pricing, err := foraoffer.PricingFromTerm(term)
+	// round-trip). The resource's estimate is passed by value, so the signed
+	// offer never shares the cached entry's memory.
+	pricing, err := foraoffer.PricingFromTerm(term, md.GetEstimatedQuantity())
 	if err != nil {
 		return nil, fmt.Errorf("derive pricing: %w", err)
 	}
@@ -159,7 +164,7 @@ func (s *ExchangeService) buildOffer(
 	// catalog storage follows, and nil stays nil so a resource pushed without a
 	// title yields an offer without one.
 	offer := foraoffer.Build(foraoffer.Resource{
-		Exchange:     s.cfg.Exchange,
+		Exchange:     gate.exchange,
 		CanonicalURL: entry.URI,
 		Title:        entry.Title,
 		Pricing:      pricing,
@@ -175,11 +180,9 @@ func (s *ExchangeService) buildOffer(
 	offer.OfferId = uuid.NewString()
 	offer.ExpiresAt = timestamppb.New(expires)
 	// Project the resource extension metadata onto the offer BEFORE signing so it
-	// is covered by the signature. Read from the same rebuild-time snapshot decode
-	// cache (no per-call decode). buildOffer runs only at discovery: the execute
+	// is covered by the signature. buildOffer runs only at discovery: the execute
 	// path verifies the PRESENTED offer bytes, never a reconstruction, so nothing
 	// requires two buildOffer calls to reproduce identical signed bytes.
-	md := snap.DecodedMetadata(entry.ResourceID)
 	if md != nil {
 		applyMetadata(offer, md)
 	}
@@ -188,8 +191,8 @@ func (s *ExchangeService) buildOffer(
 	// Looked up by this term's ORIGINAL stored index, so the blob is
 	// deterministic from stored state.
 	cached := snap.RenderedProfile(entry.ResourceID, termIdx, profileCoMPV1)
-	applyCompProfile(offer, cached, profiles)
-	sig, err := s.offerSigner.SignOffer(offer)
+	applyCompProfile(offer, cached, gate.profiles)
+	sig, err := gate.signer.SignOffer(offer)
 	if err != nil {
 		return nil, fmt.Errorf("sign offer: %w", err)
 	}

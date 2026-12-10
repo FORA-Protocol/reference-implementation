@@ -21,6 +21,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/catalogid"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // maxCatalogBodyBytes bounds the raw PushResources body CatalogSignatureMiddleware
@@ -322,6 +323,12 @@ func (h *CatalogHandler) selfSignupOnVerifyFailure(
 ) error {
 	if callerID == "" {
 		return exchange.Wrap(exchange.KindUnauthenticated, verifyErr, "catalog: unknown caller, no caller_id for self-signup")
+	}
+	// Both branches below write the caller's identity: a first registration or
+	// a re-pinned key. A push is new business, so a seat that may not take it
+	// refuses here, before either write.
+	if err := tenantmap.AdmitNewBusiness(ctx); err != nil {
+		return err
 	}
 	if errors.Is(verifyErr, agentreg.ErrUnknown) {
 		return h.firstContactSelfSignup(ctx, callerID, verify)

@@ -3,7 +3,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 
 import { type Ed25519Verify, type PopResult, verifyAgentBinding } from '@fora-protocol/sdk/pop';
 import { type VerifyResult, verifyEd25519SignedUrl } from '@fora-protocol/sdk/verify';
-import { AcceptSignatureHeader } from '@fora-protocol/sdk/wire';
+import { AcceptSignatureHeader, ContentRulesHeader, ExchangeHeader } from '@fora-protocol/sdk/wire';
 
 import { classifyClient } from './bot-classification.js';
 import { webCryptoEd25519 } from './ed25519.js';
@@ -359,9 +359,9 @@ function denyBot(c: Context<{ Variables: AppVariables }>, deps: AppDeps): Respon
   const reason = 'ai_bot';
   logDeny(c, 'edge.deny.bot', reason);
   const headers: Record<string, string> = {
-    'X-Content-Rules': new URL(WELL_KNOWN_PATH, withProtocol(c.req.url)).toString(),
+    [ContentRulesHeader]: new URL(WELL_KNOWN_PATH, withProtocol(c.req.url)).toString(),
   };
-  if (deps.exchangeUrl) headers['X-FORA-Exchange'] = deps.exchangeUrl;
+  if (deps.exchangeUrl) headers[ExchangeHeader] = deps.exchangeUrl;
   // Same {error, reason} body as every other denial, with the reason token
   // matching the log record — one machine-readable vocabulary on both sides.
   return c.json(

@@ -156,9 +156,12 @@ var errInjectedRollback = errors.New("injected failure after the push wrote its 
 // many of uris the transaction then holds, and fails it, so it rolls back after
 // it wrote.
 type rollbackAfterWrite struct {
-	inner   sharedb.TxRunner
-	uris    []string
-	written atomic.Int64
+	inner sharedb.TxRunner
+	// tenantID is the seat the push is stored under; the read below is scoped
+	// to it, as every catalog read of one seat is.
+	tenantID string
+	uris     []string
+	written  atomic.Int64
 }
 
 func (r *rollbackAfterWrite) wrap(inner sharedb.TxRunner) sharedb.TxRunner {
@@ -173,7 +176,7 @@ func (r *rollbackAfterWrite) WithTx(ctx context.Context, fn func(pgx.Tx) error) 
 		}
 		// No public RPC reads a transaction before it commits, so the rows the
 		// push wrote are read through the catalog repository, inside it.
-		owners, err := repo.NewCatalogRepo(sqlc.New(tx)).OwnersOf(ctx, r.uris, nil)
+		owners, err := repo.NewCatalogRepo(sqlc.New(tx)).OwnersOf(ctx, r.tenantID, r.uris, nil)
 		if err != nil {
 			return err
 		}
@@ -189,14 +192,15 @@ func TestPushResources_RolledBackPushPublishesNothing(t *testing.T) {
 	runner := &rollbackAfterWrite{}
 	h := newPushHarnessWith(t, pushHarnessOptions{catalogTxRunnerWrap: runner.wrap})
 	client := setupTermContributor(t, h, publishTestCaller)
+	runner.tenantID = h.tenantID
 	paths := []string{"/rolled-back/a", "/rolled-back/b"}
 	for _, path := range paths {
 		runner.uris = append(runner.uris, "https://"+h.publisherDom+path)
 	}
 
 	err := <-goPush(h.ctx, h, client, pricedPage(h, paths[0], money(t, 0.01)), pricedPage(h, paths[1], money(t, 0.02)))
-	if err == nil {
-		t.Fatal("push succeeded, want the injected failure")
+	if got := connect.CodeOf(err); err == nil || got != connect.CodeInternal {
+		t.Fatalf("push answered %v (code %v), want the injected failure as %v", err, got, connect.CodeInternal)
 	}
 	if got := runner.written.Load(); got != int64(len(paths)) {
 		t.Fatalf("the transaction held %d of the pushed rows when it failed, want %d", got, len(paths))

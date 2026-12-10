@@ -2,8 +2,13 @@
 // against the real http.ServeMux round-trip so content-type headers, routing
 // patterns, and JSON marshaling are exercised the way production traffic would
 // hit them. After the WBA split the surface is two documents: a keyless overlay
-// manifest at /.well-known/fora.json and the offer-signing key published in the
-// WBA directory at /.well-known/http-message-signatures-directory.
+// manifest at /.well-known/fora.json and the selected seat's keys published in
+// the WBA directory at /.well-known/http-message-signatures-directory.
+//
+// The seat is selected here by a stand-in for the Host middleware, which puts
+// one seat in every request's context. The selection by Host, and two seats'
+// directories side by side, are tested through the production public surface
+// in the transport package.
 package wellknown_test
 
 import (
@@ -11,7 +16,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,10 +24,12 @@ import (
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 	"github.com/FORA-Protocol/protocol/sdk/go/resolvers"
 
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/server"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/wellknown"
 )
 
@@ -48,6 +54,7 @@ func closeResponse(t *testing.T, resp *http.Response) {
 	}
 }
 
+// keyNotBefore is when the test seat's keys are read.
 var keyNotBefore = time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
 
 // exchangeTestDomain is the placeholder host every test in this package
@@ -55,35 +62,56 @@ var keyNotBefore = time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
 // real party.
 const exchangeTestDomain = "exchange.example"
 
+// wellknownTenant is the one seat these tests serve.
+var wellknownTenant = repo.Tenant{ID: "t_wellknown", Domain: exchangeTestDomain, Ed25519KeyRef: "current"}
+
+// testConfig is the manifest's Config and the seat key it publishes.
+type testConfig struct {
+	wellknown.Config
+	offerKey ed25519.PrivateKey
+}
+
 // exchangeConfig is the production-shaped Config every test in this package
-// starts from, on a deterministic clock. A test that pins one field adjusts the
-// returned value rather than restating the whole thing, so the shared shape
-// moves in one place.
-func exchangeConfig(offerKey ed25519.PrivateKey) wellknown.Config {
+// starts from. A test that pins one field adjusts the returned value rather
+// than restating the whole thing, so the shared shape moves in one place.
+func exchangeConfig(offerKey ed25519.PrivateKey) testConfig {
 	hops := int32(4)
-	signer, err := helpers.NewEd25519Signer(testutil.MustThumbprintPriv(offerKey), offerKey)
-	if err != nil {
-		panic(err)
-	}
-	return wellknown.Config{
-		Domain:              exchangeTestDomain,
-		Endpoint:            "https://" + exchangeTestDomain,
-		CatalogEndpoint:     "https://" + exchangeTestDomain,
-		BaseCurrency:        "USD",
-		SupportedProfiles:   []string{"fora-news-v1"},
-		MaxIntermediaryHops: &hops,
-		OfferKey:            offerKey.Public().(ed25519.PublicKey),
-		OfferSigner:         signer,
-		Clock:               clock.NewDeterministic(keyNotBefore),
-		KeyLifetime:         274 * 24 * time.Hour,
+	return testConfig{
+		Config: wellknown.Config{
+			Domain:              exchangeTestDomain,
+			Endpoint:            "https://" + exchangeTestDomain,
+			CatalogEndpoint:     "https://" + exchangeTestDomain,
+			BaseCurrency:        "USD",
+			SupportedProfiles:   []string{"fora-news-v1"},
+			MaxIntermediaryHops: &hops,
+		},
+		offerKey: offerKey,
 	}
 }
 
+// fixedTenantKeys is a key store holding cfg's key as the test seat's one key, read
+// at keyNotBefore. reload reads it again at the time now returns.
+func fixedTenantKeys(t *testing.T, offerKey ed25519.PrivateKey, now *time.Time) *tenantkeys.Store {
+	t.Helper()
+	store := tenantkeys.NewStore(
+		tenantkeys.FixedSource(tenantkeys.Key{Ref: wellknownTenant.Ed25519KeyRef, Private: offerKey}),
+		func() time.Time { return *now })
+	if err := store.Load(t.Context(), wellknownTenant); err != nil {
+		t.Fatalf("load seat keys: %v", err)
+	}
+	return store
+}
+
 // serveConfig mounts cfg's discovery surface on a real http.ServeMux behind an
-// httptest server, so every assertion runs over an actual HTTP round trip. The
-// handler pair is returned alongside for the one test that drives its
-// refresher directly.
-func serveConfig(t *testing.T, cfg wellknown.Config) (*httptest.Server, server.Handlers) {
+// httptest server, every request selecting the test seat, so every assertion
+// runs over an actual HTTP round trip.
+func serveConfig(t *testing.T, cfg testConfig) *httptest.Server {
+	t.Helper()
+	readAt := keyNotBefore
+	return serveKeys(t, cfg.Config, fixedTenantKeys(t, cfg.offerKey, &readAt))
+}
+
+func serveKeys(t *testing.T, cfg wellknown.Config, keys tenantkeys.Resolver) *httptest.Server {
 	t.Helper()
 	h, err := wellknown.New(cfg)
 	if err != nil {
@@ -91,9 +119,13 @@ func serveConfig(t *testing.T, cfg wellknown.Config) (*httptest.Server, server.H
 	}
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
-	srv := httptest.NewServer(mux)
+	wellknown.NewDirectory(keys, wellknown.OfferKeyLifetime,
+		func() time.Time { return keyNotBefore }).RegisterRoutes(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(tenantmap.WithTenant(r.Context(), wellknownTenant)))
+	}))
 	t.Cleanup(srv.Close)
-	return srv, h
+	return srv
 }
 
 // newKeyPair returns a fresh Ed25519 offer-signing pair.
@@ -109,7 +141,7 @@ func newKeyPair(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 func newTestServer(t *testing.T) (*httptest.Server, ed25519.PrivateKey) {
 	t.Helper()
 	_, edPriv := newKeyPair(t)
-	srv, _ := serveConfig(t, exchangeConfig(edPriv))
+	srv := serveConfig(t, exchangeConfig(edPriv))
 	return srv, edPriv
 }
 
@@ -168,7 +200,7 @@ func TestForaManifest_ShapeAndRole(t *testing.T) {
 // unsigned directory would leave every offer this Exchange signs unverifiable.
 func TestForaWBA_DirectoryResponseIsSignedByTheOfferKey(t *testing.T) {
 	_, priv := newKeyPair(t)
-	srv, _ := serveConfig(t, exchangeConfig(priv))
+	srv := serveConfig(t, exchangeConfig(priv))
 	resp := httpGet(t, srv.URL+forawellknown.WBAPath)
 	defer closeResponse(t, resp)
 	body, _ := io.ReadAll(resp.Body)
@@ -193,6 +225,19 @@ func TestForaWBA_KeyVerifiesOfferSignature(t *testing.T) {
 	msg := []byte("fora-offer-signature-round-trip")
 	if !ed25519.Verify(pub, msg, ed25519.Sign(edPriv, msg)) {
 		t.Fatal("published key failed to verify a signature from its private counterpart")
+	}
+}
+
+// A seat whose keys did not load serves no directory, and nothing in its
+// place.
+func TestForaWBA_TenantWithoutLoadedKeysAnswersUnavailable(t *testing.T) {
+	_, priv := newKeyPair(t)
+	unloaded := tenantkeys.NewStore(tenantkeys.FixedSource(tenantkeys.Key{Ref: "current", Private: priv}), time.Now)
+	srv := serveKeys(t, exchangeConfig(priv).Config, unloaded)
+	resp := httpGet(t, srv.URL+forawellknown.WBAPath)
+	defer closeResponse(t, resp)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("directory of a seat without keys = %d, want 503", resp.StatusCode)
 	}
 }
 
@@ -237,46 +282,30 @@ func servedOfferWindow(t *testing.T, baseURL string) (time.Time, time.Time) {
 	return nb, na
 }
 
-// TestForaWBA_RefresherKeepsWindowFresh is the Exchange's guard against the
-// frozen-directory defect: the served WBA document embeds a validity window
-// read from the clock at build time, so a process that never rebuilds
-// eventually serves only a lapsed window while staying healthy. The test
-// builds the directory on a deterministic clock, advances the clock, runs the
-// production refresher, and asserts THROUGH THE SERVED ROUTE that the
-// published window re-anchors to the advanced clock (start backdated by the
-// one-hour clock-skew allowance). If run() stops starting the refresher this
-// test still passes — it pins the handler property; the wiring lives in
-// cmd/server.
-func TestForaWBA_RefresherKeepsWindowFresh(t *testing.T) {
-	buildTime := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
-	clk := clock.NewDeterministic(buildTime)
+// TestForaWBA_WindowFollowsTheLastKeyRead is the Exchange's guard against the
+// frozen-directory defect: a directory whose window was fixed once would
+// eventually publish only a lapsed window while the process stays healthy.
+// The window is anchored to when the seat's keys were last read, and the seat
+// map reads them again every 30 seconds, so a reread moves it forward. The test
+// rereads the keys at a later time and asserts THROUGH THE SERVED ROUTE that
+// the window starts one hour (the clock-skew allowance) before that read.
+func TestForaWBA_WindowFollowsTheLastKeyRead(t *testing.T) {
 	_, edPriv := newKeyPair(t)
-	const lifetime = 10 * 365 * 24 * time.Hour
-	cfg := exchangeConfig(edPriv)
-	cfg.Clock, cfg.KeyLifetime = clk, lifetime
-	srv, h := serveConfig(t, cfg)
+	readAt := keyNotBefore
+	keys := fixedTenantKeys(t, edPriv, &readAt)
+	srv := serveKeys(t, exchangeConfig(edPriv).Config, keys)
 
-	if nb, _ := servedOfferWindow(t, srv.URL); !nb.Equal(buildTime.Add(-time.Hour)) {
-		t.Fatalf("initial not_before = %s, want %s (build time minus the clock-skew allowance)", nb, buildTime.Add(-time.Hour))
+	if nb, _ := servedOfferWindow(t, srv.URL); !nb.Equal(keyNotBefore.Add(-time.Hour)) {
+		t.Fatalf("initial not_before = %s, want %s (read time minus the clock-skew allowance)",
+			nb, keyNotBefore.Add(-time.Hour))
 	}
-
-	advanced := buildTime.Add(5 * 365 * 24 * time.Hour)
-	clk.SetNow(advanced)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go h.RunRefresher(ctx, time.Millisecond, slog.New(slog.DiscardHandler))
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if nb, na := servedOfferWindow(t, srv.URL); nb.Equal(advanced.Add(-time.Hour)) {
-			if want := advanced.Add(lifetime); !na.Equal(want) {
-				t.Fatalf("refreshed not_after = %s, want %s", na, want)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("served window never re-anchored to the advanced clock: the refresher is not rebuilding the document")
-		}
-		time.Sleep(5 * time.Millisecond)
+	readAt = keyNotBefore.Add(5 * 365 * 24 * time.Hour)
+	if err := keys.Load(t.Context(), wellknownTenant); err != nil {
+		t.Fatalf("reread keys: %v", err)
+	}
+	nb, na := servedOfferWindow(t, srv.URL)
+	if !nb.Equal(readAt.Add(-time.Hour)) || !na.Equal(readAt.Add(wellknown.OfferKeyLifetime)) {
+		t.Fatalf("window after a reread = [%s, %s], want [%s, %s]", nb, na,
+			readAt.Add(-time.Hour), readAt.Add(wellknown.OfferKeyLifetime))
 	}
 }

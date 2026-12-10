@@ -13,14 +13,17 @@
 // CloudFront-base64url is standard base64 with + -> -, / -> ~, = -> _.
 //
 // Env:
-//   EXCHANGE_URL       e.g. http://exchange:8081          (fetch public key)
 //   ORIGIN_URL         e.g. http://publisher:8003         (proxy on success)
 //   PORT               listen port (default 8788)
+//   SCHEME_FRONT_TRUSTED_PEER
+//                      the address of the proxy that forwards here: the one
+//                      peer whose X-Forwarded-Proto is believed
 
 import { createHash, createPublicKey, createVerify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
+import { clientScheme, trustedPeerAddress } from './scheme-front.mjs';
 // Shared with the Hono edge worker (src/edge/src/well-known.mjs, copied
 // into the image at build time) so this shim cannot drift from the canonical
 // discovery addresses and key-directory shapes.
@@ -35,6 +38,7 @@ import {
 
 const PORT = Number.parseInt(process.env.PORT ?? '8788', 10);
 const ORIGIN_URL = required('ORIGIN_URL');
+const TRUSTED_PEER = trustedPeerOrExit(required('SCHEME_FRONT_TRUSTED_PEER'));
 // This publisher's signing key(s), served in the WBA directory's keys[] (no kid)
 // so the Exchange learns them via the well-known fetch (no DB pre-seed). Optional.
 const WBA_KEYS = process.env.WBA_KEYS_JSON ? JSON.parse(process.env.WBA_KEYS_JSON) : undefined;
@@ -54,6 +58,17 @@ const WBA_SIGNED = process.env.WBA_SIGNED_DIRECTORY_JSON
 const CF_PUBLIC_PEM = pemFromEnvOrFile('FORA_CF_PUBLIC_PEM');
 
 let publicKey;
+
+// The trusted peer, refused at start as every other start-up check here refuses:
+// a message on stderr and exit 2, not a stack trace.
+function trustedPeerOrExit(raw) {
+  try {
+    return trustedPeerAddress(raw);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
+}
 
 function required(name) {
   const v = process.env[name];
@@ -130,10 +145,11 @@ function verifyCannedPolicy(url) {
   return ok ? { valid: true, resource } : { valid: false, reason: 'signature_mismatch' };
 }
 
-async function proxyToOrigin(req, res) {
-  const incomingUrl = new URL(req.url, `http://${req.headers.host}`);
+// The origin read for one request: `url` is the viewer URL handle derived and
+// checked, so the path forwarded is the one the policy check saw.
+async function proxyToOrigin(req, res, url) {
   const origin = new URL(ORIGIN_URL);
-  origin.pathname = incomingUrl.pathname;
+  origin.pathname = url.pathname;
   origin.search = '';
   const upstream = await fetch(origin.toString(), { method: req.method });
   res.writeHead(upstream.status, Object.fromEntries(upstream.headers));
@@ -153,8 +169,26 @@ function reply(res, status, body, headers = {}) {
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 
+// The URL the viewer requested. CloudFront terminates TLS itself, so the
+// Resource of its canned policy names the https URL the viewer used. This shim is
+// reached behind the stack's TLS-terminating proxy instead, which reports the
+// viewer's scheme in X-Forwarded-Proto; the edges' scheme front decides whether
+// to believe it (src/edge/scripts/scheme-front.mjs, copied beside this file):
+// only from SCHEME_FRONT_TRUSTED_PEER, the proxy that forwards here. The URL is
+// that scheme, the Host and the path: an absolute-form target (GET https://...)
+// names a scheme and a host of the caller's choosing, so it is refused (null).
+function viewerUrl(req) {
+  const target = req.url ?? '/';
+  if (!target.startsWith('/')) return null;
+  return new URL(`${clientScheme(req, TRUSTED_PEER)}://${req.headers.host}${target}`);
+}
+
 async function handle(req, res) {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  const url = viewerUrl(req);
+  if (url === null) {
+    reply(res, 400, { error: 'request target must be a path' });
+    return;
+  }
   if (url.pathname === '/healthz') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('ok');
@@ -163,7 +197,7 @@ async function handle(req, res) {
   if (PUBLISHER_DOCUMENT_PATHS.includes(url.pathname) && ['GET', 'HEAD'].includes(req.method)) {
     // The publisher's own documents live on its origin: forwarded whatever the
     // client, and the origin's status, headers and body come back unchanged.
-    await forwardToOrigin(req, res);
+    await forwardToOrigin(req, res, url);
     return;
   }
   if (url.pathname === WBA_PATH) {
@@ -192,12 +226,12 @@ async function handle(req, res) {
     reply(res, 403, { error: 'Invalid signature', reason: result.reason });
     return;
   }
-  await forwardToOrigin(req, res);
+  await forwardToOrigin(req, res, url);
 }
 
-async function forwardToOrigin(req, res) {
+async function forwardToOrigin(req, res, url) {
   try {
-    await proxyToOrigin(req, res);
+    await proxyToOrigin(req, res, url);
   } catch (err) {
     reply(res, 502, { error: 'origin fetch failed', detail: String(err) });
   }

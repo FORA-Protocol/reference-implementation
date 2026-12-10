@@ -10,7 +10,9 @@ import (
 )
 
 // Extraction is the structured form of a natural-language query. Nil bounds
-// are unbounded; bounds are inclusive.
+// are unbounded; bounds are inclusive. Artist and Title are the names the
+// query gives, nil when it gives none; a track matches when its artist or
+// title contains the name, case-insensitively.
 type Extraction struct {
 	Include     []string `json:"include"`
 	Exclude     []string `json:"exclude"`
@@ -18,6 +20,8 @@ type Extraction struct {
 	MaxBPM      *int     `json:"max_bpm"`
 	MinDuration *float64 `json:"min_duration_seconds"`
 	MaxDuration *float64 `json:"max_duration_seconds"`
+	Artist      *string  `json:"artist"`
+	Title       *string  `json:"title"`
 }
 
 // ErrMalformed marks model output that does not satisfy the extraction schema.
@@ -30,6 +34,8 @@ type rawExtraction struct {
 	MaxBPM      *float64   `json:"max_bpm"`
 	MinDuration *float64   `json:"min_duration_seconds"`
 	MaxDuration *float64   `json:"max_duration_seconds"`
+	Artist      *string    `json:"artist"`
+	Title       *string    `json:"title"`
 }
 
 // ParseExtraction parses and validates one JSON object of model output. A
@@ -54,7 +60,20 @@ func ParseExtraction(text string) (Extraction, error) {
 	if err != nil {
 		return Extraction{}, err
 	}
-	return withBounds(Extraction{Include: include, Exclude: exclude}, raw)
+	e := Extraction{Include: include, Exclude: exclude, Artist: name(raw.Artist), Title: name(raw.Title)}
+	return withBounds(e, raw)
+}
+
+// name returns the trimmed name, or nil when there is none.
+func name(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	t := strings.TrimSpace(*s)
+	if t == "" {
+		return nil
+	}
+	return &t
 }
 
 // tagList requires an array whose every element is a string. Pointer elements

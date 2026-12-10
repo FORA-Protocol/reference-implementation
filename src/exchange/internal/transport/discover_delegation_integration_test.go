@@ -69,7 +69,10 @@ func (d *delegationHarness) discoverWith(
 		t.Fatalf("offer_groups = %d, want 1", len(groups))
 	}
 	if groups[0].AbsenceReason != nil {
-		t.Fatalf("absence_reason = %v, want unset: a term the delegation does not reach is never explained", groups[0].GetAbsenceReason())
+		t.Fatalf(
+			"absence_reason = %v, want unset: a term the delegation does not reach is never explained",
+			groups[0].GetAbsenceReason(),
+		)
 	}
 	return groups[0]
 }
@@ -107,16 +110,31 @@ func TestDiscover_GatedTermNeedsVerifiedDelegation(t *testing.T) {
 
 	assertStrs(t, "verified chain", d.labelsDirect(t, gatedPath, valid), []string{"gated"})
 	assertStrs(t, "verified chain, scope also stated", d.labelsDirect(t, gatedPath, valid, d.scope), []string{"gated"})
-	assertStrs(t, "verified chain, unrelated scope stated", d.labelsDirect(t, gatedPath, valid, "dist:US"), []string{"gated"})
+	assertStrs(
+		t,
+		"verified chain, unrelated scope stated",
+		d.labelsDirect(t, gatedPath, valid, "dist:US"),
+		[]string{"gated"},
+	)
 	assertStrs(t, "stated scope, no chain", d.labelsDirect(t, gatedPath, nil, d.scope), nil)
-	assertStrs(t, "stated scope, no chain: the public term is still offered", d.labelsDirect(t, mixedPath, nil, d.scope), []string{"public"})
+	assertStrs(
+		t,
+		"stated scope, no chain: the public term is still offered",
+		d.labelsDirect(t, mixedPath, nil, d.scope),
+		[]string{"public"},
+	)
 	assertStrs(t, "verified chain on the mixed resource", d.labelsDirect(t, mixedPath, valid), []string{"gated", "public"})
 	// The chain covers the subscription scope only; a term that also requires
 	// region:EU is not covered, whatever Requester.scopes says.
 	assertStrs(t, "chain does not cover the term's second scope", d.labelsDirect(t, regionedPath, valid, "region:EU"), nil)
 	wide := d.chain()
 	wide.Scope = d.scope + " region:*"
-	assertStrs(t, "chain covering both scopes", d.labelsDirect(t, regionedPath, testutil.MintDelegation(t, wide)), []string{"regioned"})
+	assertStrs(
+		t,
+		"chain covering both scopes",
+		d.labelsDirect(t, regionedPath, testutil.MintDelegation(t, wide)),
+		[]string{"regioned"},
+	)
 }
 
 // TestDiscover_DelegationFailuresHideTheTerm drives one chain per failure class
@@ -139,10 +157,16 @@ func TestDiscover_DelegationFailuresHideTheTerm(t *testing.T) {
 	untrusted.Keys = []ed25519.PrivateKey{otherPriv}
 	widening := d.chain()
 	widening.Keys = []ed25519.PrivateKey{d.rootPriv, otherPriv}
-	widening.Tokens = []testutil.DelegationToken{{}, {Claims: map[string]any{"scope": "subscription:" + d.h.publisherDom + ":*"}}}
+	widening.Tokens = []testutil.DelegationToken{
+		{},
+		{Claims: map[string]any{"scope": "subscription:" + d.h.publisherDom + ":*"}},
+	}
 	expiredParent := d.chain()
 	expiredParent.Keys = []ed25519.PrivateKey{d.rootPriv, otherPriv}
-	expiredParent.Tokens = []testutil.DelegationToken{{Claims: map[string]any{"exp": float64(time.Now().Add(-2 * time.Hour).Unix())}}, {}}
+	expiredParent.Tokens = []testutil.DelegationToken{
+		{Claims: map[string]any{"exp": float64(time.Now().Add(-2 * time.Hour).Unix())}},
+		{},
+	}
 	capped := d.chain()
 	capped.Tokens = []testutil.DelegationToken{{Claims: map[string]any{"fora_max_accesses": 10}}}
 	unknown := d.chain()
@@ -192,13 +216,23 @@ func TestDiscover_PlaintextMirrorsChangeNothing(t *testing.T) {
 		PrincipalDomain: "attacker.example",
 	}
 	group := d.discoverWith(t, d.direct, d.uri(gatedPath), mirrors, "*")
-	assertStrs(t, "wide mirrors, covered term", labels(offerTerms(t, d.uri(gatedPath), group.GetOffers())), []string{"gated"})
+	assertStrs(
+		t,
+		"wide mirrors, covered term",
+		labels(offerTerms(t, d.uri(gatedPath), group.GetOffers())),
+		[]string{"gated"},
+	)
 	group = d.discoverWith(t, d.direct, d.uri(regionedPath), mirrors, "*")
 	assertStrs(t, "wide mirrors, uncovered term", labels(offerTerms(t, d.uri(regionedPath), group.GetOffers())), nil)
 
 	inLeeway := d.chain()
 	inLeeway.Exp = time.Now().Add(-30 * time.Second)
-	assertStrs(t, "exp 30s past, inside leeway", d.labelsDirect(t, gatedPath, testutil.MintDelegation(t, inLeeway)), []string{"gated"})
+	assertStrs(
+		t,
+		"exp 30s past, inside leeway",
+		d.labelsDirect(t, gatedPath, testutil.MintDelegation(t, inLeeway)),
+		[]string{"gated"},
+	)
 }
 
 // TestDiscover_TrustIsPerRecord pins that a root key grants exactly the record it
@@ -211,21 +245,47 @@ func TestDiscover_TrustIsPerRecord(t *testing.T) {
 	goldPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	goldScope := "subscription:" + h.publisherDom + ":gold"
 	pushTerms(t, h, d.catalog, d.callerID, "/sub/gold", scopedTerm("gold", goldScope))
-	gold, err := d.trust.Create(h.ctx, repo.SubscriptionRecord{TenantID: h.tenantID, Scope: goldScope, IssuerIdentity: issuerID, IssuerKeys: []ed25519.PublicKey{goldPub}})
+	gold, err := d.trust.Create(
+		h.ctx,
+		repo.SubscriptionRecord{
+			TenantID:       h.tenantID,
+			Scope:          goldScope,
+			IssuerIdentity: issuerID,
+			IssuerKeys:     []ed25519.PublicKey{goldPub},
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Another seat trusts this record's root key for the very same scope string.
 	otherSeat := repotest.SeedSeat(t, h.ctx, h.pool, repotest.Seat{Domain: "other-exchange.example"})
 	rootPub, _ := d.rootPriv.Public().(ed25519.PublicKey)
-	if _, err := d.trust.Create(h.ctx, repo.SubscriptionRecord{TenantID: otherSeat, Scope: goldScope, IssuerIdentity: issuerID, IssuerKeys: []ed25519.PublicKey{rootPub}}); err != nil {
+	if _, err := d.trust.Create(
+		h.ctx,
+		repo.SubscriptionRecord{
+			TenantID:       otherSeat,
+			Scope:          goldScope,
+			IssuerIdentity: issuerID,
+			IssuerKeys:     []ed25519.PublicKey{rootPub},
+		},
+	); err != nil {
 		t.Fatal(err)
 	}
 	forGold := d.chain()
 	forGold.Scope = goldScope
-	assertStrs(t, "root of record A, term of record B", d.labelsDirect(t, "/sub/gold", testutil.MintDelegation(t, forGold)), nil)
+	assertStrs(
+		t,
+		"root of record A, term of record B",
+		d.labelsDirect(t, "/sub/gold", testutil.MintDelegation(t, forGold)),
+		nil,
+	)
 	d.assertRefusalJournaled(t, "bad_signature", gold.ID)
-	assertStrs(t, "control: root of record A, term of record A", d.labelsDirect(t, gatedPath, testutil.MintDelegation(t, d.chain())), []string{"gated"})
+	assertStrs(
+		t,
+		"control: root of record A, term of record A",
+		d.labelsDirect(t, gatedPath, testutil.MintDelegation(t, d.chain())),
+		[]string{"gated"},
+	)
 
 	// Explicit withdrawal: the key leaves the list, the next query is refused.
 	if _, err := d.trust.Put(h.ctx, repo.SubscriptionRecord{
@@ -268,9 +328,12 @@ func TestPushResources_RefusesMalformedSubscriptionScopes(t *testing.T) {
 		{"bare prefix", "/sub/bare", []string{"subscription:"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "caller.example", []*forav1.ResourceEntry{{
-				Domain: h.publisherDom, Path: tc.path, Terms: []*forav1.LicenseTerm{scopedTerm("gated", tc.scopes...)},
-			}})))
+			_, err := client.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, "caller.example", []*forav1.ResourceEntry{{
+					Domain: h.publisherDom, Path: tc.path, Terms: []*forav1.LicenseTerm{scopedTerm("gated", tc.scopes...)},
+				}})),
+			)
 			if err == nil {
 				t.Fatal("want rejection")
 			}

@@ -11,6 +11,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // ManifestChecker fetches one site's published manifest. It is the narrow port
@@ -103,6 +104,10 @@ func (r CheckResult) Passed() bool { return len(r.Reasons) == 0 }
 func (s *RegistrationService) CheckDomain(
 	ctx context.Context, caller ConsoleCaller, publisherID, domain string,
 ) (CheckResult, error) {
+	// A console write is new business.
+	if err := tenantmap.AdmitNewBusiness(ctx); err != nil {
+		return CheckResult{}, err
+	}
 	seat, err := s.gate.RequireGrant(ctx, caller.Actor, publisherID)
 	if err != nil {
 		return CheckResult{}, err
@@ -253,8 +258,12 @@ func (s *RegistrationService) manifestReasons(
 		}
 		return nil, exchange.Wrap(exchange.KindInternal, err, "fetch publisher manifest")
 	}
+	seat, serr := selectedTenant(ctx)
+	if serr != nil {
+		return nil, serr
+	}
 	var reasons []CheckReason
-	ownerID, listed := forawellknown.ResourceOwnerID(manifest, s.cfg.ExchangeDomain)
+	ownerID, listed := forawellknown.ResourceOwnerID(manifest, seat.Domain)
 	switch {
 	case !listed:
 		reasons = append(reasons, CheckReasonExchangeNotListed)

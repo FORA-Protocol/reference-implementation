@@ -1,10 +1,11 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 )
 
 // fixtureSeat is the seat every fixture below declares; each case varies one
@@ -58,11 +59,13 @@ func TestUnusableBootFixtureStopsTheBoot(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "fixture.yml")
-			writeIfSet(t, path, tc.fixture)
-			writeIfSet(t, filepath.Join(dir, "terms.json"), tc.terms)
-			t.Setenv("EXCHANGE_BOOT_FIXTURE_FILE", path)
+			files := map[string][]byte{}
+			for name, content := range map[string]string{"fixture.yml": tc.fixture, "terms.json": tc.terms} {
+				if content != "" {
+					files[name] = []byte(content)
+				}
+			}
+			t.Setenv("EXCHANGE_BOOT_FIXTURE_FILE", filepath.Join(testfile.Dir(t, files), "fixture.yml"))
 			t.Setenv("EXCHANGE_DSN", "")
 
 			err := run(t.Context(), discardLogger())
@@ -73,15 +76,5 @@ func TestUnusableBootFixtureStopsTheBoot(t *testing.T) {
 				t.Fatalf("run() failed with %q, want a failure naming EXCHANGE_BOOT_FIXTURE_FILE and %q", err, tc.names)
 			}
 		})
-	}
-}
-
-func writeIfSet(t *testing.T, path, content string) {
-	t.Helper()
-	if content == "" {
-		return
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
 	}
 }

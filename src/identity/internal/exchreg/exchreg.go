@@ -75,10 +75,6 @@ type Config struct {
 	// reading of the SSRF environment governs all of them.
 	Fetch forawellknown.HTTPDoer
 
-	// Scheme is the URL scheme the manifest is fetched over ("https" in
-	// production, "http" for a local stack). Empty means https.
-	Scheme string
-
 	// Timeout bounds one manifest fetch. Zero uses forawellknown's own.
 	Timeout time.Duration
 
@@ -103,7 +99,6 @@ type Config struct {
 // Reader fetches registration requirements. It is safe for concurrent use.
 type Reader struct {
 	fetch    forawellknown.HTTPDoer
-	scheme   string
 	timeout  time.Duration
 	allow    func(domain string) bool
 	compiled *lru.Cache[string, compiled]
@@ -131,7 +126,6 @@ func New(cfg Config) (*Reader, error) {
 	}
 	return &Reader{
 		fetch:    cfg.Fetch,
-		scheme:   cfg.Scheme,
 		timeout:  cfg.Timeout,
 		allow:    cfg.Allow,
 		compiled: cache,
@@ -184,7 +178,6 @@ func (r *Reader) ResolveRegistrationRequirements(
 	}
 	doc, err := forawellknown.FetchDocument(ctx, exchange, forawellknown.FetchOptions{
 		Client:  r.fetch,
-		Scheme:  r.scheme,
 		Timeout: r.timeout,
 		// An Exchange's manifest is what is being read, so a document that says
 		// it belongs to a Broker or a publisher is refused here rather than read

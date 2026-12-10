@@ -21,8 +21,6 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/session"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/agentsign"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/exchacct"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/exchpolicy"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/exchreg"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/forasdk"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/keystore"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/mcp"
@@ -33,7 +31,6 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/token"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/transport"
 
-	"github.com/FORA-Protocol/protocol/sdk/go/connect"
 	"github.com/FORA-Protocol/protocol/sdk/go/resolvers"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -42,14 +39,13 @@ import (
 // required; the rest take defaults. Developer sign-up is mandatory, so Auth must be
 // set — Build rejects a nil Auth rather than serving a well-known-only server.
 type Config struct {
-	Pool            *pgxpool.Pool
-	Keys            *keystore.VaultStore
-	Logger          *slog.Logger
-	BaseDomain      string
-	DirectoryTTL    time.Duration
-	WellKnownScheme string // scheme for the per-subdomain revocation_url; defaults to https
-	Health          func(context.Context) error
-	Clock           clock.Clock // defaults to the system clock
+	Pool         *pgxpool.Pool
+	Keys         *keystore.VaultStore
+	Logger       *slog.Logger
+	BaseDomain   string
+	DirectoryTTL time.Duration
+	Health       func(context.Context) error
+	Clock        clock.Clock // defaults to the system clock
 
 	Auth *AuthConfig
 	MCP  *MCPConfig
@@ -78,11 +74,6 @@ type MCPConfig struct {
 	// what the SSRF guard stops.
 	ExchangeAllowlist string
 
-	// WellKnownScheme is the scheme for /.well-known/fora.json fetches. A usage
-	// report goes to the Exchange that issued the offer — identified in the offer
-	// by domain only — so the client fetches that domain's manifest to discover
-	// its endpoint. "https" unless overridden for local development.
-	WellKnownScheme string
 	// CallTimeout bounds one outbound FORA call; SignatureTTL caps the lifetime
 	// of the RFC 9421 signature on it. Both default inside the FORA client.
 	CallTimeout  time.Duration
@@ -161,14 +152,13 @@ func Build(cfg Config) (http.Handler, *publisher.Service, error) {
 		clk = clock.System{}
 	}
 	svc, err := publisher.New(publisher.Config{
-		Keys:            cfg.Keys,
-		Signers:         cfg.Keys,
-		Cards:           repo.NewCardRepo(cfg.Pool),
-		Revocations:     repo.NewRevocationRepo(cfg.Pool),
-		Registrations:   repo.NewDeveloperRepo(cfg.Pool),
-		WellKnownScheme: cfg.WellKnownScheme,
-		TTL:             cfg.DirectoryTTL,
-		Clock:           clk,
+		Keys:          cfg.Keys,
+		Signers:       cfg.Keys,
+		Cards:         repo.NewCardRepo(cfg.Pool),
+		Revocations:   repo.NewRevocationRepo(cfg.Pool),
+		Registrations: repo.NewDeveloperRepo(cfg.Pool),
+		TTL:           cfg.DirectoryTTL,
+		Clock:         clk,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("app: publisher: %w", err)
@@ -181,11 +171,19 @@ func Build(cfg Config) (http.Handler, *publisher.Service, error) {
 
 	// Developer sign-up and the FORA adapter are both mandatory routers, so both
 	// are built up front and either failing fails the whole build.
-	oauthSrv, err := buildAuthServer(cfg, svc, clk)
+	posture, err := buildOutboundPosture(cfg, clk)
 	if err != nil {
 		return nil, nil, err
 	}
-	mcpSrv, err := buildMCPServer(cfg, clk)
+	addresses, err := buildAddressCheck(posture, clk)
+	if err != nil {
+		return nil, nil, err
+	}
+	oauthSrv, err := buildAuthServer(cfg, svc, clk, addresses)
+	if err != nil {
+		return nil, nil, err
+	}
+	mcpSrv, err := buildMCPServer(cfg, clk, posture)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -194,113 +192,6 @@ func Build(cfg Config) (http.Handler, *publisher.Service, error) {
 		transport.WithRoutes(mcpSrv),
 	}
 	return transport.NewServer(cfg.Logger, handler, cfg.Health, opts...), svc, nil
-}
-
-// outboundPosture is what every leg this service dials shares: the one guarded
-// client, the one endpoint resolver, the deployment's Exchange policy, and the
-// registration-requirements reader built from the guarded client and that policy.
-//
-// The reader takes NO resolver, and the omission is the design rather than an
-// oversight: it reads a manifest freshly on every call, where the resolver is
-// built out of the per-host cache the terms-digest rule forbids. The field
-// comment below says the same thing, and this sentence used to disagree with it
-// by claiming the reader was built from all three.
-//
-// Grouped rather than passed as four arguments because they are one decision.
-// Each is deliberately built ONCE and handed to several consumers, and the
-// reason is the same each time — a second construction is a second answer, and
-// on the account leg a second answer to "where does this Exchange live" sends a
-// signed registration somewhere the operator never chose.
-type outboundPosture struct {
-	guarded   *http.Client
-	endpoints connect.EndpointResolver
-	allow     *exchpolicy.Allowlist
-	// requirements reads what one Exchange asks of a registration. It sits here
-	// for the reason endpoints does: it is built from the guarded client and the
-	// Exchange policy above, so this struct stays the one place the whole
-	// outbound posture is visible at once. One consumer holds it today, the SDK
-	// client's registration verb, and it is still assembled here rather than
-	// there -- a reader built at the point of use is a second reading of the SSRF
-	// environment and a second place the policy could be left off.
-	requirements *exchreg.Reader
-}
-
-// buildOutboundPosture assembles what this service's outbound legs share, and
-// fails the boot on a policy it cannot parse.
-func buildOutboundPosture(cfg Config, clk clock.Clock) (outboundPosture, error) {
-	// ONE guarded client for the three outbound hops that FETCH from a host an
-	// offer or an agent named: the offer-key directory lookup, the endpoint
-	// resolver's manifest read, and the registration-requirements read. Built here
-	// rather than defaulted inside each package because this is the only place
-	// that can show the service's outbound posture at all — three constructions
-	// would be three connection pools to the same hosts and three reads of the
-	// SSRF environment, with no file naming the set.
-	//
-	// It is not every hop that reaches such a host. The usage report, the account
-	// RPCs and the delivery fetch go to addresses those lookups return, and they
-	// dial under the SDK's guard too — composed by cloning a base transport, so
-	// they carry their own pools. The POLICY is what is shared: the SDK reads
-	// SKIP_SSRF and ALLOW_INSECURE from the environment, once per construction, in
-	// this process, so the guard cannot mean one thing on one leg and another on
-	// the next.
-	guarded := resolvers.NewGuardedClientFromEnv()
-
-	// The deployment's Exchange policy. Parsed here so a malformed entry stops the
-	// boot, and read back on one log line so an operator checks what was PARSED
-	// rather than what they believe they set.
-	allow, err := exchpolicy.New(cfg.MCP.ExchangeAllowlist)
-	if err != nil {
-		return outboundPosture{}, fmt.Errorf("app: %w", err)
-	}
-	cfg.Logger.Info("identity.mcp.exchange_policy",
-		"allowlist", allow.Domains(), "permits_any", allow.Empty())
-
-	// The ONE endpoint resolver every Exchange-facing leg shares. A usage report
-	// and an account call resolve through the same manifest cache and the same
-	// same-host rule, so the two cannot come to disagree about where an Exchange
-	// lives.
-	//
-	// The policy overlay wraps that resolver rather than being handed to it, and
-	// the SDK's own Allow hook is deliberately left unset. Both refuse before any
-	// fetch, so no leg that routes through a resolver can be sent to a domain the
-	// deployment excluded, whatever its own call site checks. What the wrapper adds
-	// is the vocabulary: the SDK reports a rejected host as "this manifest
-	// advertises no endpoint", which the account service cannot tell from a peer
-	// that answered, so the same operator decision was reported as one kind on the
-	// register leg and another on status. Setting both would leave the SDK's copy
-	// unreachable behind this one, which is the second-answer hazard this struct's
-	// own doc names.
-	endpoints := exchpolicy.NewPermittedEndpoints(allow,
-		resolvers.NewWellKnownEndpointResolver(resolvers.WellKnownOptions{
-			HTTP: guarded,
-			// Now comes from the injected clock so the manifest cache's freshness
-			// window reads the same time source as the signature window, rather than
-			// reading the wall clock behind the port's back.
-			Now:    clk.Now,
-			Scheme: cfg.MCP.WellKnownScheme,
-		}))
-	// The registration-requirements reader. It is a SEPARATE face from the
-	// resolver above and cannot be folded into it: the contract requires a
-	// registering client to echo a terms digest read from a freshly fetched
-	// manifest, and the resolver is built out of the per-host cache that rule
-	// forbids. It dials the same guarded client for the same reason — the host
-	// comes from an authenticated agent's tool argument — and consults the same
-	// policy before it dials at all.
-	requirements, err := exchreg.New(exchreg.Config{
-		Fetch:   guarded,
-		Scheme:  cfg.MCP.WellKnownScheme,
-		Timeout: cfg.MCP.CallTimeout,
-		Allow:   allow.Permits,
-	})
-	if err != nil {
-		return outboundPosture{}, fmt.Errorf("app: exchange registration requirements: %w", err)
-	}
-	return outboundPosture{
-		guarded:      guarded,
-		endpoints:    endpoints,
-		allow:        allow,
-		requirements: requirements,
-	}, nil
 }
 
 // The outbound leg satisfies the account service's port, stated here because
@@ -345,7 +236,7 @@ func buildAccountService(
 // https origins. The adapter then takes the resolver's DirectoryOrigin function
 // itself, so the identity a tool call sends and the Signature-Agent it signs
 // cannot disagree.
-func buildMCPServer(cfg Config, clk clock.Clock) (*mcp.Server, error) {
+func buildMCPServer(cfg Config, clk clock.Clock, posture outboundPosture) (*mcp.Server, error) {
 	// Loaded first, so a document the services refuse stops the boot before
 	// anything here is built.
 	filters, err := searchfilters.Load([]byte(cfg.MCP.SearchFiltersSchema))
@@ -367,11 +258,6 @@ func buildMCPServer(cfg Config, clk clock.Clock) (*mcp.Server, error) {
 	if maxItemBytes <= 0 {
 		maxItemBytes = resolvers.DefaultMaxContentBytes
 	}
-	posture, err := buildOutboundPosture(cfg, clk)
-	if err != nil {
-		return nil, err
-	}
-
 	// Every outbound leg, the purchase included, takes this one key source. That
 	// is the whole security argument for fetching content here: the Exchange binds
 	// each delivery URL to the key that signed the acceptance, and the purchase
@@ -441,7 +327,9 @@ func buildMCPServer(cfg Config, clk clock.Clock) (*mcp.Server, error) {
 // buildAuthServer composes the developer sign-up server from cfg.Auth, reusing the
 // publisher as the sign-up cache invalidator so a freshly-minted key or card shows up
 // at once.
-func buildAuthServer(cfg Config, svc *publisher.Service, clk clock.Clock) (*oauthserver.Server, error) {
+func buildAuthServer(
+	cfg Config, svc *publisher.Service, clk clock.Clock, addresses signup.AddressAwaiter,
+) (*oauthserver.Server, error) {
 	a := cfg.Auth
 	codec, err := session.NewCodec(a.SessionKey, clk)
 	if err != nil {
@@ -457,6 +345,7 @@ func buildAuthServer(cfg Config, svc *publisher.Service, clk clock.Clock) (*oaut
 		Developers:  repo.NewDeveloperRepo(cfg.Pool),
 		Slugs:       slugs,
 		Invalidator: svc,
+		Addresses:   addresses,
 		Clock:       clk,
 		BaseDomain:  cfg.BaseDomain,
 		KeyLifetime: a.KeyLifetime,

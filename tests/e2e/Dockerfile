@@ -7,9 +7,9 @@
 
 # ───── Stage 1: build the REAL production ingest binary ──────────────────
 # The e2e seed ingests the demo feeds by shelling out to the production
-# `cmd/fora-ingest` binary (ParseJSONL → mapRecord, canonicalizing terms
-# through the SDK helper → signed PushResources RPC; the Exchange runs the
-# SDK's ingest-tier term checks) — NOT a Python re-implementation of mapper.go.
+# `cmd/fora-ingest` binary (harness/seed.py describes the path, and
+# harness/ingest_runner.py what the binary sends) — NOT a Python
+# re-implementation of mapper.go.
 # The runner image has no Go toolchain, so we build the static binary here and
 # COPY it into the runner. Mirrors src/exchange/Dockerfile's builder stage.
 FROM golang:1.26-alpine AS ingest-builder
@@ -59,7 +59,8 @@ WORKDIR /runner
 # [tool.uv.sources], and uv clones it. At a release they come from PyPI again and
 # this layer is unused. The harness suites that shell out to git themselves — the
 # structural-guard ones that build scratch repositories — still skip in this
-# image, because the scripts they drive are not COPYed into it.
+# image, because the scripts they drive are not COPYed into it (of scripts/ it
+# carries only the key library, below).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
@@ -127,6 +128,15 @@ COPY tests/e2e/obligations /runner/obligations
 # against. REPO_ROOT-relative (REPO_ROOT=/runner) so the lookup
 # resolves in-container as well as on the host checkout.
 COPY testdata /runner/testdata
+# The key library, through which the harness reads every key it signs with
+# (harness/script_lib.py), at the REPO_ROOT-relative path the host has too.
+COPY scripts/lib/ed25519_keys.py /runner/scripts/lib/ed25519_keys.py
 
 ENV PATH="/runner/.venv/bin:${PATH}"
-ENTRYPOINT ["pytest", "-q", "harness"]
+# -v prints one line per test, with its name and the suite's progress in percent,
+# so a stretch of the log in which no test finishes can be matched to the test
+# that runs in it. --durations ends each run with the slowest test phases:
+# pytest times setup, call and teardown apart, so the list also shows whether a
+# slow test waits in a fixture or in the test body. One test has at most three
+# phases, so 75 phases always name at least the 25 slowest tests.
+ENTRYPOINT ["pytest", "-v", "--durations=75", "harness"]

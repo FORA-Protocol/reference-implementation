@@ -1,6 +1,8 @@
-// Helpers that resolve the Exchange's signing keys. Both schemes (Ed25519 for
-// offer + demo URL signing, RSA for the AWS_CLOUDFRONT_RSA tenant scheme) resolve
-// from an inline PEM env var or, when that is empty, a matching *_PEM_FILE path:
+// Helpers that resolve the Exchange's signing keys. Each seat's Ed25519 keys come
+// from its key folder when EXCHANGE_TENANT_DIR is set (see setupDemoKeys). The
+// environment's keys (Ed25519, and RSA for the AWS_CLOUDFRONT_RSA tenant scheme)
+// resolve from an inline PEM env var or, when that is empty, a matching
+// *_PEM_FILE path:
 //
 //   - Production wires the env var from Secrets Manager (the AWS ECS task).
 //   - e2e injects a file the keygen one-shot writes at stack-up (compose).
@@ -11,8 +13,8 @@
 // so the binary fails closed rather than booting on a key no consumer can verify
 // against.
 //
-// The two keys differ in WHEN a missing one is fatal. Every tenant signs offers
-// with the Ed25519 key, so its absence stops the boot. The RSA key is needed only
+// The two keys differ in WHEN a missing one is fatal. The environment's Ed25519
+// key is required, so its absence stops the boot. The RSA key is needed only
 // by tenants on the AWS_CLOUDFRONT_RSA scheme, so its absence is deferred: the
 // Exchange starts, and only a request that would mint a CloudFront URL is
 // refused, with the settings to fix named in the refusal.
@@ -26,20 +28,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
+	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/pemkeys"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
 )
 
-// resolveEd25519Key loads the keypair used for offer signing and demo URL signing
-// from FORA_ED25519_PRIVATE_PEM, or — when that is empty — the file at
+// resolveEd25519Key loads the environment's Ed25519 keypair (the one key of a
+// deployment without seat key folders) from FORA_ED25519_PRIVATE_PEM, or — when that is empty — the file at
 // FORA_ED25519_PRIVATE_PEM_FILE. There is no in-process generation: an unset key
 // is a hard error so the binary fails closed instead of minting a key that
 // invalidates every previously-signed artifact on the next restart.
 func resolveEd25519Key(logger *slog.Logger) (ed25519.PublicKey, ed25519.PrivateKey, error) {
-	raw, err := pemFromEnvOrFile("FORA_ED25519_PRIVATE_PEM", "FORA_ED25519_PRIVATE_PEM_FILE")
+	raw, err := runhttp.EnvOrFile("FORA_ED25519_PRIVATE_PEM")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -89,7 +92,7 @@ var errNoRSAKey = fmt.Errorf(
 // here, because an operator who configured one plainly means to use it and a
 // mis-provisioned stack should fail fast rather than at first CloudFront mint.
 func resolveRSAKeyIfConfigured(logger *slog.Logger) (*rsa.PrivateKey, error) {
-	raw, err := pemFromEnvOrFile("FORA_RSA_PRIVATE_PEM", "FORA_RSA_PRIVATE_PEM_FILE")
+	raw, err := runhttp.EnvOrFile("FORA_RSA_PRIVATE_PEM")
 	if err != nil {
 		return nil, err
 	}
@@ -102,27 +105,6 @@ func resolveRSAKeyIfConfigured(logger *slog.Logger) (*rsa.PrivateKey, error) {
 	}
 	logger.Info("rsa signing key loaded")
 	return priv, nil
-}
-
-// pemFromEnvOrFile resolves a PEM from the inline env var, then the *_FILE path.
-// Returns "" only when neither is set (the caller treats "" as a hard error). An
-// explicitly-configured-but-unreadable file is an error so a mis-provisioned
-// deployment fails fast rather than silently degrading. File injection is the
-// production-legitimate path the e2e keygen one-shot and `make dev-keys` reuse —
-// ECS/k8s mount secrets as files exactly this way.
-func pemFromEnvOrFile(inlineVar, fileVar string) (string, error) {
-	if raw := runhttp.EnvOr(inlineVar, ""); raw != "" {
-		return raw, nil
-	}
-	path := runhttp.EnvOr(fileVar, "")
-	if path == "" {
-		return "", nil
-	}
-	data, err := os.ReadFile(path) //nolint:gosec // operator-controlled deployment path
-	if err != nil {
-		return "", fmt.Errorf("read %s %s: %w", fileVar, path, err)
-	}
-	return string(data), nil
 }
 
 // parseEd25519PrivatePEM decodes the PKCS#8 PEM openssl writes for an Ed25519
@@ -156,22 +138,29 @@ func parseRSAPrivatePEM(raw string) (*rsa.PrivateKey, error) {
 	}
 }
 
-// demoKeys bundles the Ed25519 + RSA key material setupDemoKeys returns; a
-// struct keeps the run() call site readable and within line-length limits.
+// demoKeys bundles the key material setupDemoKeys returns; a struct keeps the
+// run() call site readable and within line-length limits.
 type demoKeys struct {
-	offerSigner *signing.Ed25519Signer
-	keystore    *signing.InMemoryKeyStore
+	// keystore holds the environment's Ed25519 key under
+	// FORA_DEMO_ED25519_KEY_REF, which the boot fixture checks a seat's ref
+	// against, and the RSA key material of the AWS_CLOUDFRONT_RSA scheme.
+	keystore *signing.InMemoryKeyStore
+	// tenants are every seat's Ed25519 keys, which sign its offers and delivery
+	// URLs. The seat map loads them.
+	tenants *tenantkeys.Store
 }
 
-// setupDemoKeys resolves the Ed25519 key every tenant signs offers with, and
-// installs the RSA key material the AWS_CLOUDFRONT_RSA scheme needs. Extracted
-// from run() to keep run() under the funlen cap.
+// setupDemoKeys resolves the environment's Ed25519 key, installs the RSA key
+// material the AWS_CLOUDFRONT_RSA scheme needs, and chooses where each seat's
+// keys are read from.
+//
+// With EXCHANGE_TENANT_DIR set, a seat's keys are the files in
+// <EXCHANGE_TENANT_DIR>/<tenant_id>/keys, one per key and named by its key ref.
+// The Exchange only reads that folder. Without it, the deployment has one key:
+// the environment's, under FORA_DEMO_ED25519_KEY_REF, and only a seat whose row
+// names that ref can sign. That is the local, demo and e2e setup.
 func setupDemoKeys(logger *slog.Logger) (*demoKeys, error) {
 	demoPub, demoPriv, err := resolveEd25519Key(logger)
-	if err != nil {
-		return nil, err
-	}
-	offerSigner, err := signing.NewEd25519Signer(demoPub, demoPriv)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +170,12 @@ func setupDemoKeys(logger *slog.Logger) (*demoKeys, error) {
 	if err := installRSAKey(logger, keystore); err != nil {
 		return nil, err
 	}
-	return &demoKeys{offerSigner: offerSigner, keystore: keystore}, nil
+	source := tenantkeys.FixedSource(tenantkeys.Key{Ref: demoKeyRef, Private: demoPriv})
+	if dir := runhttp.EnvTrimmed("EXCHANGE_TENANT_DIR"); dir != "" {
+		logger.Info("seat keys are read from the seat key folders", "tenant_dir", dir)
+		source = tenantkeys.FolderSource(dir)
+	}
+	return &demoKeys{keystore: keystore, tenants: tenantkeys.NewStore(source, time.Now)}, nil
 }
 
 // installRSAKey puts the AWS_CLOUDFRONT_RSA scheme's key material in the

@@ -20,7 +20,7 @@ const unbilledCurrency = "JPY"
 // currency.
 func assertAvailable(t *testing.T, a billing.Adapter, want string) {
 	t.Helper()
-	got, err := a.AvailableBalance(context.Background(), "ag", confCurrency)
+	got, err := a.AvailableBalance(context.Background(), confSeat, "ag", confCurrency)
 	if err != nil {
 		t.Fatalf("AvailableBalance: %v", err)
 	}
@@ -46,13 +46,13 @@ func confAvailableExcludesHold(t *testing.T, f adapterFactory) {
 	released := authHold(t, a, 10, "k-avail-1") // hold 0.50
 	assertAvailable(t, a, "9.50")
 	assertBalance(t, a, "10.00")
-	if err := a.Release(ctx, released, "k-avail-1"); err != nil {
+	if err := a.Release(ctx, confSeat, released, "k-avail-1"); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	assertAvailable(t, a, "10.00")
 
 	recorded := authHold(t, a, 10, "k-avail-2")
-	if err := a.Record(ctx, recorded, 10, "k-avail-2"); err != nil {
+	if err := a.Record(ctx, confSeat, recorded, 10, "k-avail-2"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	assertAvailable(t, a, "9.50")
@@ -63,7 +63,7 @@ func confAvailableExcludesHold(t *testing.T, f adapterFactory) {
 // billing_ref has no account in it.
 func confAvailableNoLedgerAccount(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
-	_, err := a.AvailableBalance(context.Background(), "never-registered", confCurrency)
+	_, err := a.AvailableBalance(context.Background(), confSeat, "never-registered", confCurrency)
 	if !errors.Is(err, billing.ErrNoLedgerAccount) {
 		t.Fatalf("AvailableBalance(unknown ref) err = %v, want ErrNoLedgerAccount", err)
 	}
@@ -73,7 +73,7 @@ func confAvailableNoLedgerAccount(t *testing.T, f adapterFactory) {
 // configuration error, not a missing account, even for an existing account.
 func confAvailableUnbilledCurrency(t *testing.T, f adapterFactory) {
 	a := seedTen(t, f)
-	_, err := a.AvailableBalance(context.Background(), "ag", unbilledCurrency)
+	_, err := a.AvailableBalance(context.Background(), confSeat, "ag", unbilledCurrency)
 	if err == nil {
 		t.Fatalf("AvailableBalance(%s) = nil error, want a configuration error", unbilledCurrency)
 	}
@@ -91,7 +91,7 @@ func TestInMemoryAvailableBalance_OtherCurrencyAccount(t *testing.T) {
 	a := billing.NewInMemoryAdapter(billing.InMemoryOptions{
 		Balances: map[string]billing.Amount{"eur-ag": mustAmount(t, "5.00", "EUR")},
 	})
-	_, err := a.AvailableBalance(context.Background(), "eur-ag", billing.DemoCurrency)
+	_, err := a.AvailableBalance(context.Background(), confSeat, "eur-ag", billing.DemoCurrency)
 	if !errors.Is(err, billing.ErrNoLedgerAccount) {
 		t.Fatalf("AvailableBalance err = %v, want ErrNoLedgerAccount", err)
 	}
@@ -101,7 +101,7 @@ func TestInMemoryAvailableBalance_OtherCurrencyAccount(t *testing.T) {
 // so it never reports its GetBalance stand-in as money.
 func TestFreeAdapter_AvailableBalanceNotReported(t *testing.T) {
 	t.Parallel()
-	_, err := billing.FreeAdapter{}.AvailableBalance(context.Background(), "billing-ref-1", billing.DemoCurrency)
+	_, err := billing.FreeAdapter{}.AvailableBalance(context.Background(), confSeat, "billing-ref-1", billing.DemoCurrency)
 	if !errors.Is(err, billing.ErrBalanceNotReported) {
 		t.Fatalf("AvailableBalance err = %v, want ErrBalanceNotReported", err)
 	}

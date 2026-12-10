@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
+	rwtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/account"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/directory"
@@ -37,15 +37,14 @@ const baseZone = "foramcp.org"
 // store.Create (KeyStore), cards.Upsert (card repo), devs.Reserve (developer repo) —
 // not raw Vault/SQL, per Testing Doctrine 9.
 //
-// The public sign-up flow is the arrangement path for a NORMAL agent, and the
-// acceptance assertions live there: authflow_e2e_test.go drives sign-up over HTTP
-// through app.Build and reads every published document back over HTTP. This fixture
+// The public sign-up flow is the arrangement path for a NORMAL agent. This fixture
 // exists for the states sign-up cannot produce on purpose — an account reserved
 // before its key was minted, or a key with no account behind it. Reaching those
 // through the public flow would mean crashing sign-up mid-way, so they are arranged
 // at the repository tier instead.
 type fixture struct {
 	srv         *httptest.Server
+	askSrv      *httptest.Server
 	svc         *publisher.Service
 	store       keystore.KeyStore
 	cards       *repo.PgxCardRepo
@@ -109,22 +108,37 @@ func wireFixture(t *testing.T, pool *pgxpool.Pool) *fixture {
 
 	// Drive the real production chain (request-id middleware, /healthz, host
 	// dispatch), not a hand-rolled mux, so the middleware and headers are exercised.
-	srv := httptest.NewServer(transport.NewServer(testutil.DiscardLogger(), handler, func(context.Context) error { return nil }))
+	srv := httptest.NewServer(
+		transport.NewServer(testutil.DiscardLogger(), handler, func(context.Context) error { return nil }),
+	)
 	t.Cleanup(srv.Close)
+	askSrv := httptest.NewServer(transport.NewAskServer(testutil.DiscardLogger(), baseZone, svc))
+	t.Cleanup(askSrv.Close)
 
-	return &fixture{srv: srv, svc: svc, store: store, cards: cards, revocations: revocations, devs: devs}
+	return &fixture{
+		srv: srv, askSrv: askSrv, svc: svc, store: store, cards: cards, revocations: revocations, devs: devs,
+	}
 }
 
-// getForHost issues GET path with the given Host header (which drives dispatch)
-// and returns the status, content-type, and body.
+// getForHost issues GET path to the public server with the given Host header
+// (which drives dispatch) and returns the status, content-type, and body.
 func (f *fixture) getForHost(t *testing.T, host, path string) (int, string, []byte) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.srv.URL+path, nil)
+	return get(t, f.srv, host, path)
+}
+
+// get issues GET path to srv, with the Host header host when it is not empty,
+// and returns the status, content-type, and body.
+func get(t *testing.T, srv *httptest.Server, host, path string) (int, string, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
-	req.Host = host
-	resp, err := f.srv.Client().Do(req)
+	if host != "" {
+		req.Host = host
+	}
+	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
@@ -153,53 +167,27 @@ func mustCreate(t *testing.T, store keystore.KeyStore, subdomain string) keystor
 // TestDirectoryAdvertisesDiscoverableRevocationURL drives the discovery leg a WBA
 // consumer actually walks: fetch the directory, read its revocation_url, and fetch
 // THAT back to the same server. Two agents on the wildcard zone are driven because
-// the consumer host-anchors the advertised URL (helpers.HostAnchored) and skips a
-// cross-host one — a single shared/static revocation_url could anchor to at most one
-// of them, silently leaving the other's revocation list unpolled (fail-open). The
-// existing revocation e2e fetches RevocationPath directly by Host; this one asserts
-// the directory itself steers a consumer there.
+// a consumer on the pinned SDK polls a revocation_url only on the directory's host
+// or a subdomain of it, on the same scheme and port. The two agents' hosts are
+// siblings, so one shared value could serve at most one of them, silently leaving
+// the other's list unpolled (fail-open). The advertised URL must be exactly
+// forawellknown.RevocationURL of the agent's host, which is on that host by
+// construction. The existing revocation e2e fetches RevocationPath directly by
+// Host; this one asserts the directory itself steers a consumer there.
 func TestDirectoryAdvertisesDiscoverableRevocationURL(t *testing.T) {
 	f := newFixture(t)
 	for _, label := range []string{"agent-123", "agent-456"} {
 		sub := label + "." + baseZone
 		mustCreate(t, f.store, sub)
-
-		status, _, body := f.getForHost(t, sub, forawellknown.WBAPath)
-		if status != http.StatusOK {
-			t.Fatalf("%s: directory status = %d, want 200", sub, status)
-		}
-		var doc struct {
-			RevocationURL string `json:"revocation_url"`
-		}
-		if err := json.Unmarshal(body, &doc); err != nil {
-			t.Fatalf("%s: parse directory: %v", sub, err)
-		}
-		if doc.RevocationURL == "" {
-			t.Fatalf("%s: directory advertises no revocation_url — the revocation list is undiscoverable", sub)
-		}
-		anchored, err := helpers.HostAnchored(sub, doc.RevocationURL)
-		if err != nil {
-			t.Fatalf("%s: HostAnchored(%q): %v", sub, doc.RevocationURL, err)
-		}
-		if !anchored {
-			t.Fatalf("%s: revocation_url %q is not host-anchored to the directory; a consumer would skip the poll", sub, doc.RevocationURL)
-		}
-		// Walk the advertised URL's path back to the same server: it must resolve to
-		// this agent's revocation list, closing the directory→revocation_url→list loop.
-		u, err := url.Parse(doc.RevocationURL)
-		if err != nil {
-			t.Fatalf("%s: parse revocation_url %q: %v", sub, doc.RevocationURL, err)
-		}
-		revStatus, ctype, revBody := f.getForHost(t, sub, u.Path)
-		if revStatus != http.StatusOK {
-			t.Fatalf("%s: advertised revocation_url path %q status = %d, want 200", sub, u.Path, revStatus)
-		}
-		if ctype != directory.RevocationMediaType {
-			t.Fatalf("%s: revocation content-type = %q, want %q", sub, ctype, directory.RevocationMediaType)
-		}
-		if len(revBody) == 0 {
-			t.Fatalf("%s: advertised revocation_url returned an empty body", sub)
-		}
+		t.Run(sub, func(t *testing.T) {
+			want, err := forawellknown.RevocationURL(sub)
+			if err != nil {
+				t.Fatalf("RevocationURL(%q): %v", sub, err)
+			}
+			rwtestutil.AdvertisedRevocationList(t, func(path string) (int, string, []byte) {
+				return f.getForHost(t, sub, path)
+			}, want, directory.RevocationMediaType)
+		})
 	}
 }
 
@@ -269,7 +257,14 @@ func TestWBAResponseIsSignedByTheAgentsCustodiedKeys(t *testing.T) {
 			t.Errorf("key %s did not sign the directory response", k.Ref.Thumbprint)
 		}
 	}
-	if other, err := helpers.VerifyDirectoryResponse("agent-other."+baseZone, resp.Header, body, keys, time.Now()); err == nil && len(other) != 0 {
+	if other, err := helpers.VerifyDirectoryResponse(
+		"agent-other."+baseZone,
+		resp.Header,
+		body,
+		keys,
+		time.Now(),
+	); err == nil &&
+		len(other) != 0 {
 		t.Errorf("the response verified under another agent's authority: %v", other)
 	}
 }
@@ -457,10 +452,18 @@ func TestPerAgentIsolation(t *testing.T) {
 	subA, subB := "agent-a."+baseZone, "agent-b."+baseZone
 	keyA := mustCreate(t, f.store, subA)
 	keyB := mustCreate(t, f.store, subB)
-	if _, err := f.cards.Upsert(t.Context(), subA, directory.Card{ClientName: "A", ClientURI: "https://" + subA}); err != nil {
+	if _, err := f.cards.Upsert(
+		t.Context(),
+		subA,
+		directory.Card{ClientName: "A", ClientURI: "https://" + subA},
+	); err != nil {
 		t.Fatalf("upsert A: %v", err)
 	}
-	if _, err := f.cards.Upsert(t.Context(), subB, directory.Card{ClientName: "B", ClientURI: "https://" + subB}); err != nil {
+	if _, err := f.cards.Upsert(
+		t.Context(),
+		subB,
+		directory.Card{ClientName: "B", ClientURI: "https://" + subB},
+	); err != nil {
 		t.Fatalf("upsert B: %v", err)
 	}
 	f.reserveAccount(t, subA)

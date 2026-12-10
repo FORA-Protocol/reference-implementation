@@ -7,20 +7,23 @@ import (
 )
 
 // RejectionReasonInvalidEntry is emitted when a ResourceEntry fails proto→repo
-// conversion (entryFromProto) — e.g. a missing domain/path or a terms[] payload
-// that will not marshal. Like the other per-entry verdicts it drops the single
-// entry from the batch (never a batch abort) and is surfaced today only in the
-// structured rejection log because the canonical PushResourcesResponse carries
-// counts, not per-entry detail.
+// conversion (entryFromProto): a missing domain or path; a catalog URI, joined
+// from the two, that does not parse, carries userinfo, or names a host other
+// than the domain; or terms or metadata that will not marshal. Like every
+// per-entry verdict it refuses the whole submission, since a push is all or
+// nothing, and it is reported twice: beside the entry's URI in the
+// InvalidArgument message, and in the structured rejection log.
 const RejectionReasonInvalidEntry = "invalid_entry"
 
 // RejectionReasonURIOwnedByOther is emitted when an entry's materialized URI is
-// already owned by a DIFFERENT catalog row (a different resource_id), or when two
-// entries in the same batch claim the same URI under different resource_ids. A
-// URI belongs to exactly one row (UNIQUE(uri)): a re-push of the same
-// resource updates in place, but a colliding-URI/different-resource_id push would
-// shadow the incumbent owner's terms + signing identity in the discovery trie, so
-// it is rejected per-entry rather than allowed to overwrite.
+// already owned by a DIFFERENT catalog row of the same tenant (a different
+// resource_id), or when two entries in the same batch claim the same URI under
+// different resource_ids. Within one tenant a URI belongs to exactly one row
+// (UNIQUE (tenant_id, uri)): a re-push of the same resource updates in place,
+// but a colliding-URI/different-resource_id push would shadow the incumbent
+// row's terms in that tenant's discovery index, so it is rejected per-entry
+// rather than allowed to overwrite. Another tenant may hold the same URI in its
+// own row; that is not a conflict.
 const RejectionReasonURIOwnedByOther = "uri_owned_by_other_resource"
 
 // RejectionReasonURIMoved is emitted when an entry re-pushes an EXISTING
@@ -33,28 +36,32 @@ const RejectionReasonURIOwnedByOther = "uri_owned_by_other_resource"
 const RejectionReasonURIMoved = "uri_immutable_for_resource"
 
 // rejectURIConflicts enforces the URI-ownership invariant before the
-// batch upsert: a URI belongs to exactly one resource_id. It partitions the
-// already-classified accepted entries into those that may proceed and those that
-// collide on URI with a row owned by a DIFFERENT resource_id — either an existing
-// catalog row or an earlier entry in the same batch.
+// batch upsert: within the selected tenant a URI belongs to exactly one
+// resource_id. It partitions the already-classified accepted entries into those
+// that may proceed and those that collide on URI with a row owned by a
+// DIFFERENT resource_id — either an existing catalog row of the tenant or an
+// earlier entry in the same batch.
 //
 // A re-push of the same resource (same resource_id, hence same URI) is NOT a
 // conflict: the URI already maps to that resource_id, so the entry proceeds and
 // the repo's ON CONFLICT (resource_id) upsert updates it in place. This keeps the
-// failure a per-entry rejection rather than the batch-aborting UNIQUE(uri)
-// violation it backstops, and keeps the surviving entries' upsert atomic.
+// failure a per-entry rejection rather than the batch-aborting
+// UNIQUE (tenant_id, uri) violation it backstops, and keeps the surviving
+// entries' upsert atomic.
 //
 // The ownership view is read from the database, not from the in-memory
-// snapshot, and only for the URIs and resource_ids this batch names
-// (repo.OwnersOf; admin:cross_tenant — ownership is a global property; a URI's
-// domain pins it to one tenant, so the cross-tenant read cannot leak isolation).
-// The UNIQUE(uri) constraint added in migration 000012 is the concurrency
-// backstop for the narrow window between this read and the commit.
+// snapshot. It holds only rows of the selected tenant, and of those only the
+// rows that hold a URI or a resource_id this batch names (repo.OwnersOf).
+// Every accepted entry carries that tenant and a resource_id derived from it,
+// so no other tenant's row can conflict with it. The UNIQUE (tenant_id, uri)
+// constraint is the concurrency backstop for the narrow window between this
+// read and the commit.
 func (s *CatalogService) rejectURIConflicts(
 	ctx context.Context,
+	tenantID string,
 	accepted []repo.CatalogEntry,
 ) ([]repo.CatalogEntry, []CatalogPushRejection, error) {
-	owners, uriByResource, err := s.uriOwners(ctx, accepted)
+	owners, uriByResource, err := s.uriOwners(ctx, tenantID, accepted)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -85,16 +92,16 @@ func (s *CatalogService) rejectURIConflicts(
 	return survivors, rejections, nil
 }
 
-// uriOwners builds two views of committed catalog state, limited to what the
-// batch can collide with: uri -> resource_id (ownership) for every URI the batch
-// pushes, and resource_id -> uri (the immutability check's baseline) for every
-// resource it pushes. A row outside both sets cannot collide with the batch, so
-// leaving it out changes no verdict, and the read costs the size of the batch,
-// not of the catalog. admin:cross_tenant — the read spans all tenants; ownership
-// is a global property (a URI's domain pins it to exactly one tenant), so the
-// un-tenant-filtered read cannot surface a cross-tenant shadowing.
+// uriOwners builds two views of one tenant's committed catalog rows, limited to
+// the rows the batch can collide with: uri -> resource_id (ownership) for every
+// URI the batch pushes, and resource_id -> uri (the immutability check's
+// baseline) for every resource it pushes. A row outside both sets cannot collide
+// with the batch, so leaving it out changes no verdict, and the read is as large
+// as the batch, not as large as the catalog. A resource_id is derived from its
+// tenant, so the immutability baseline needs no other tenant's rows either.
 func (s *CatalogService) uriOwners(
 	ctx context.Context,
+	tenantID string,
 	accepted []repo.CatalogEntry,
 ) (map[string]string, map[string]string, error) {
 	uris := make([]string, 0, len(accepted))
@@ -103,7 +110,7 @@ func (s *CatalogService) uriOwners(
 		uris = append(uris, entry.URI)
 		resourceIDs = append(resourceIDs, entry.ResourceID)
 	}
-	rows, err := s.repo.OwnersOf(ctx, uris, resourceIDs) // admin:cross_tenant — intentional global read
+	rows, err := s.repo.OwnersOf(ctx, tenantID, uris, resourceIDs)
 	if err != nil {
 		return nil, nil, err
 	}

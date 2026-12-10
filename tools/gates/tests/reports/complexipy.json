@@ -1,0 +1,37 @@
+[
+  {
+    "complexity": 21,
+    "file_name": "rec.py",
+    "function_name": "cognitive",
+    "line_complexities": [
+      {
+        "complexity": 1,
+        "line": 35
+      },
+      {
+        "complexity": 2,
+        "line": 36
+      },
+      {
+        "complexity": 3,
+        "line": 37
+      },
+      {
+        "complexity": 4,
+        "line": 38
+      },
+      {
+        "complexity": 5,
+        "line": 39
+      },
+      {
+        "complexity": 6,
+        "line": 40
+      }
+    ],
+    "line_end": 42,
+    "line_start": 34,
+    "path": "rec.py",
+    "refactor_plans": []
+  }
+]

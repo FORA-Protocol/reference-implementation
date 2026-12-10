@@ -17,7 +17,6 @@ import (
 	rwtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 )
 
 // TestExecuteTransaction_AuditLogCarriesRequestID is the request-id regression
@@ -113,17 +112,11 @@ func newAuditHarness(t *testing.T, logger *slog.Logger) *auditHarness {
 			defaultCallerBillingRef: mustBillingAmount(t, "10.00", "USD"),
 		},
 	})
-	offerSigner, err := signing.GenerateEd25519Signer()
-	if err != nil {
-		t.Fatalf("offer signer: %v", err)
-	}
-
 	srv := startExchangeServer(t, exchangeServerDeps{
 		pool: fx.pool, queries: fx.queries, registry: registry, manifests: manifests,
-		bill: bill, signer: offerSigner, keystore: fx.keystore, logger: logger,
-		httpsigKeys:         map[string]ed25519.PublicKey{rwtestutil.MustThumbprintPriv(callerPriv): callerPub},
-		defaultTenantDomain: harnessExchangeDomain,
-		billingRefGen:       func() string { return defaultCallerBillingRef },
+		bill: bill, offerKey: fx.seatPriv, keystore: fx.keystore, logger: logger,
+		httpsigKeys:   map[string]ed25519.PublicKey{rwtestutil.MustThumbprintPriv(callerPriv): callerPub},
+		billingRefGen: harnessBillingRefGen(),
 	})
 	if err := srv.catalogSvc.Bootstrap(fx.ctx); err != nil {
 		t.Fatalf("catalog bootstrap: %v", err)
@@ -150,14 +143,25 @@ func newAuditHarness(t *testing.T, logger *slog.Logger) *auditHarness {
 // harness's clients (the shared helpers take *testHarness).
 func (h *auditHarness) seedAndDiscover(t *testing.T) *forav1.Offer {
 	t.Helper()
-	if _, err := h.catalog.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
-		Domain: h.siteDomain,
-		Path:   "/articles/hello",
-		Terms:  []*forav1.LicenseTerm{seedPricedTerm()},
-	}}))); err != nil {
+	if _, err := h.catalog.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{{
+			Domain: h.siteDomain,
+			Path:   "/articles/hello",
+			Terms:  []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	); err != nil {
 		t.Fatalf("seed push: %v", err)
 	}
-	resp, err := h.client.DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester("agent-test", "agent.example"), []string{"https://" + h.siteDomain + "/articles/hello"})))
+	resp, err := h.client.DiscoverResources(
+		h.ctx,
+		connect.NewRequest(
+			newResourceQuery(
+				newRequester("agent-test", "agent.example"),
+				[]string{"https://" + h.siteDomain + "/articles/hello"},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}

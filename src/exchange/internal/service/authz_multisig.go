@@ -5,7 +5,16 @@
 // the boundary by the SDK's connectserver verify gate, each against the
 // directory its own Signature-Agent member names, which exposes the ordered
 // []helpers.VerifiedRequest under helpers.AllSignaturesFromContext. This file
-// gates a broker relay on the target tenant's allow_broker_relay flag.
+// applies the selected seat's allow_broker_relay flag to a broker relay.
+//
+// A seat that does not accept relayed purchases denies each item of a relayed
+// request with DENIAL_REASON_RELAY_NOT_ACCEPTED, in the body. The pinned protocol
+// (github.com/FORA-Protocol/protocol, fora.proto, DENIAL_REASON_RELAY_NOT_ACCEPTED)
+// decides that reason per item and never as a refusal of the whole request.
+// Every item of a request resolves only within the seat the request selected
+// (resolveOfferForTx), so the seat's flag is each item's verdict, and
+// withSeatRelayVerdict reads it once per request: admission and the item
+// pipeline read that one verdict and cannot disagree about the same request.
 //
 // A relay is recognised in two shapes, and resolveAgent decides both before
 // anything here runs (see resolvedAgent.relay). A SINGLE signature whose
@@ -47,9 +56,15 @@ import (
 // signature chain: whether it carries a relaying broker hop and the broker's
 // keyID (for audit). hasBroker is true when the chain carries a relay hop beyond
 // the originating signature.
+//
+// refused records that a Broker relayed the request and the seat it selected
+// does not accept relayed purchases. Only withSeatRelayVerdict sets it, once per
+// ExecuteTransaction; classification never does, because discovery classifies
+// requests the same way and has no relay policy to apply.
 type transportChain struct {
 	hasBroker bool
 	brokerKey string
+	refused   bool
 }
 
 // classifyTransportChain classifies a FORWARDED verified transport chain by
@@ -74,9 +89,31 @@ func classifyTransportChain(verified []helpers.VerifiedRequest) transportChain {
 	return tc
 }
 
+// withSeatRelayVerdict decides, once per ExecuteTransaction, whether the seat
+// the request selected accepts this relay: it sets agent.relay.refused when a
+// Broker relayed the request and the seat's tenants.allow_broker_relay is false.
+// The flag is read from the seat's row, not from the seat map, so a change to it
+// applies from the next request on. A request no Broker relayed reads nothing.
+func (s *ExchangeService) withSeatRelayVerdict(ctx context.Context, agent resolvedAgent) (resolvedAgent, error) {
+	if !agent.relay.hasBroker {
+		return agent, nil
+	}
+	seat, serr := selectedTenant(ctx)
+	if serr != nil {
+		return resolvedAgent{}, serr
+	}
+	tenant, err := s.tenants.ByID(ctx, seat.ID)
+	if err != nil {
+		return resolvedAgent{}, exchange.Wrap(exchange.KindInternal, err, "load seat relay policy")
+	}
+	agent.relay.refused = !tenant.AllowBrokerRelay
+	return agent, nil
+}
+
 // authorizeExecute is the R4 authorization heart for ExecuteTransaction. It
-//  1. gates a relayed request on tenant.allow_broker_relay (KindRelayNotAccepted
-//     otherwise), reading the relay verdict resolveAgent already reached;
+//  1. denies the item when the seat refuses the relay (KindRelayNotAccepted,
+//     answered in the body), reading the verdict withSeatRelayVerdict decided
+//     once for the request;
 //  2. verifies the BODY offer-acceptance signature against the agent's REGISTERED
 //     key and derives the delivery-URL binding from THAT key (never the broker's).
 //
@@ -88,7 +125,7 @@ func (s *ExchangeService) authorizeExecute(
 	ctx context.Context, req *forav1.TransactionRequest, agent resolvedAgent, tenant repo.Tenant,
 ) (Caller, agentBinding, error) {
 	auditCaller := Caller{KeyID: agent.id, Kind: CallerAgent, AgentID: agent.id}
-	if relayErr := s.authorizeTransportRelay(ctx, agent.relay, tenant); relayErr != nil {
+	if relayErr := s.authorizeTransportRelay(agent.relay); relayErr != nil {
 		relayCaller := Caller{KeyID: agent.relay.brokerKey, Kind: CallerBroker}
 		s.logOutcome(ctx, "execute_transaction", "REJECTED_AUTHZ", relayCaller, &tenant, agent.id, "", relayErr)
 		return Caller{}, agentBinding{}, relayErr
@@ -108,17 +145,16 @@ func (s *ExchangeService) authorizeExecute(
 	return auditCaller, binding, nil
 }
 
-// authorizeTransportRelay enforces the broker-relay opt-in for an execute
-// request whose transport chain carries a relay hop. A chain with no relay hop is
-// a no-op (agent-direct). When a hop relayed the request the target tenant MUST
-// have allow_broker_relay = true, else the request is refused with
-// KindRelayNotAccepted — PERMISSION_DENIED carrying the protocol's
-// DENIAL_REASON_RELAY_NOT_ACCEPTED, so the agent learns its remedy (buy the
-// offer directly here) rather than reading a bare permission failure. That
-// tenant flag is the SOLE gate — the relaying party's agents.requester_type is
-// deliberately not consulted (see the Option-C paragraph below).
+// authorizeTransportRelay applies the seat's relay verdict to one item. A chain
+// with no relay hop, or a relay the seat accepts, passes. When a hop relayed the
+// request and the seat refuses relayed purchases, the item is refused with
+// KindRelayNotAccepted, which the batch loop answers in the body as the
+// protocol's DENIAL_REASON_RELAY_NOT_ACCEPTED, so the agent learns its remedy
+// (buy the offer directly here). The seat's flag is the SOLE gate — the relaying
+// party's agents.requester_type is deliberately not consulted (see the Option-C
+// paragraph below).
 //
-// After the WBA split the relay is authorized purely by the tenant's
+// After the WBA split the relay is authorized purely by the seat's
 // allow_broker_relay opt-in (single-broker Option C): a single Signature-Agent
 // header cannot carry a distinct directory per hop, so a relay hop is not
 // re-identified against the agents table here — its key was already
@@ -126,15 +162,10 @@ func (s *ExchangeService) authorizeExecute(
 // identity binds to the AGENT's body-acceptance key, never the relay's. Multi-hop
 // relay and per-relay identity binding are out of scope (separate, threat-modeled
 // ticket).
-func (s *ExchangeService) authorizeTransportRelay(
-	_ context.Context, chain transportChain, tenant repo.Tenant,
-) *exchange.Error {
-	if !chain.hasBroker {
+func (s *ExchangeService) authorizeTransportRelay(chain transportChain) *exchange.Error {
+	if !chain.refused {
 		return nil
 	}
-	if !tenant.AllowBrokerRelay {
-		return exchange.Newf(exchange.KindRelayNotAccepted,
-			"broker %q rejected: tenant does not allow broker relay", chain.brokerKey)
-	}
-	return nil
+	return exchange.Newf(exchange.KindRelayNotAccepted,
+		"broker %q rejected: tenant does not allow broker relay", chain.brokerKey)
 }

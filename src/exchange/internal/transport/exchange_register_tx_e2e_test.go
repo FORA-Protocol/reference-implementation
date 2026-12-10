@@ -145,20 +145,21 @@ func TestExchangeRegister_TransactionRollsBackBothWrites(t *testing.T) {
 	// nor the audit log has a public read surface on the Exchange's Connect
 	// plane, and exposing each is filed as its own task. The billing_ref does
 	// have one (GetAccountStatus), asserted first.
-	if _, err := a.client.GetAccountStatus(h.ctx, connect.NewRequest(newAccountStatusRequest())); connect.CodeOf(err) != connect.CodeNotFound {
+	if _, err := a.client.GetAccountStatus(
+		h.ctx,
+		connect.NewRequest(newAccountStatusRequest()),
+	); connect.CodeOf(
+		err,
+	) != connect.CodeNotFound {
 		t.Errorf("GetAccountStatus after a rolled-back Register = %v, want NotFound",
 			connect.CodeOf(err))
 	}
-	agent, err := repo.NewAgentRepo(h.queries).ByID(h.ctx, a.id)
+	agent, err := repo.NewAgentRepo(h.queries).ByIDOnTenant(h.ctx, h.tenantID, a.id)
 	if err != nil {
-		t.Fatalf("AgentRepo.ByID(%q): %v", a.id, err)
+		t.Fatalf("AgentRepo.ByIDOnTenant(%q): %v", a.id, err)
 	}
-	if agent.BillingRef != "" {
-		t.Errorf("billing_ref = %q after a rolled-back Register, want empty", agent.BillingRef)
-	}
-	if agent.AcceptedTermsDigest != nil {
-		t.Errorf("accepted_terms_digest = %q after a rolled-back Register, want none",
-			*agent.AcceptedTermsDigest)
+	if agent.BillingRef() != "" {
+		t.Errorf("billing_ref = %q after a rolled-back Register, want empty", agent.BillingRef())
 	}
 	if rows := registrationAuditRows(t, h); len(rows) != 0 {
 		t.Errorf("%d %s audit row(s) after a rolled-back Register, want 0",
@@ -276,21 +277,22 @@ func TestExchangeRegister_AuditFailureRollsBackTheAccountWrite(t *testing.T) {
 
 	// The public read surface first, then the tier-2 repository read for the
 	// digest, which has no public surface of its own (Testing Doctrine §9).
-	if _, err := a.client.GetAccountStatus(h.ctx, connect.NewRequest(newAccountStatusRequest())); connect.CodeOf(err) != connect.CodeNotFound {
+	if _, err := a.client.GetAccountStatus(
+		h.ctx,
+		connect.NewRequest(newAccountStatusRequest()),
+	); connect.CodeOf(
+		err,
+	) != connect.CodeNotFound {
 		t.Errorf("GetAccountStatus after a failed audit append = %v, want NotFound",
 			connect.CodeOf(err))
 	}
-	agent, err := repo.NewAgentRepo(h.queries).ByID(h.ctx, a.id)
+	agent, err := repo.NewAgentRepo(h.queries).ByIDOnTenant(h.ctx, h.tenantID, a.id)
 	if err != nil {
-		t.Fatalf("AgentRepo.ByID(%q): %v", a.id, err)
+		t.Fatalf("AgentRepo.ByIDOnTenant(%q): %v", a.id, err)
 	}
-	if agent.BillingRef != "" {
+	if agent.BillingRef() != "" {
 		t.Errorf("billing_ref = %q after the audit append failed, want empty — the account "+
 			"write committed without its audit row, so the two are not in one transaction",
-			agent.BillingRef)
-	}
-	if agent.AcceptedTermsDigest != nil {
-		t.Errorf("accepted_terms_digest = %q after the audit append failed, want none",
-			*agent.AcceptedTermsDigest)
+			agent.BillingRef())
 	}
 }

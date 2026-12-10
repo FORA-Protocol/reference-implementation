@@ -88,7 +88,10 @@ func TestComp_ResourceMetadataProjection(t *testing.T) {
 	}
 
 	client := h.signedCat(callerID, priv)
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{entry})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{entry})),
+	)
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}
@@ -216,7 +219,10 @@ func assertCompEmptyMediaGuard(t *testing.T, h *pushHarness, callerID string, pr
 	}
 
 	client := h.signedCat(callerID, priv)
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{entry})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{entry})),
+	)
 	if err != nil {
 		t.Fatalf("push (empty-media): %v", err)
 	}
@@ -236,7 +242,10 @@ func assertCompEmptyMediaGuard(t *testing.T, h *pushHarness, callerID string, pr
 		t.Fatalf("comp.scope missing or not a Struct: %v", comp.GetFields()["scope"])
 	}
 	if _, ok := scope.GetFields()["text"]; ok {
-		t.Errorf("comp.scope.text present for non-projectable metadata (empty-media guard breached): %v", scope.GetFields()["text"])
+		t.Errorf(
+			"comp.scope.text present for non-projectable metadata (empty-media guard breached): %v",
+			scope.GetFields()["text"],
+		)
 	}
 
 	// PARITY: the comp ext (no text[]) verifies unchanged at execute.

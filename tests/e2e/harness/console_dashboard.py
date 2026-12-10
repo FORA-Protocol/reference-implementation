@@ -37,11 +37,12 @@ from urllib.parse import quote, unquote, urlencode
 
 import httpx
 
+# OVERVIEW_PATH is the dashboard's first page, and it is also where a sign-in lands.
+from .console_login import OVERVIEW_PATH as OVERVIEW_PATH
 from .console_login import ConsoleBrowser
 
 # The console's dashboard routes (src/console/internal/dashboard/paths.go).
 DOMAINS_PATH = "/domains"
-OVERVIEW_PATH = "/overview"
 TRANSACTIONS_PATH = "/transactions"
 CATALOG_PATH = "/catalog"
 INCOME_PATH = "/income"

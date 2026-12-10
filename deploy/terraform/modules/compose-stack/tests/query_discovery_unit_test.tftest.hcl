@@ -30,7 +30,7 @@ run "query_discovery_is_off_by_default" {
   command = apply
 
   assert {
-    condition     = !strcontains(output.compose_yaml, "BROKER_QUERY_") && !strcontains(output.compose_yaml, "AWS_")
+    condition     = !strcontains(output.compose_yaml, "BROKER_QUERY_") && !strcontains(output.compose_yaml, "BROKER_IN_MEMORY_") && !strcontains(output.compose_yaml, "AWS_")
     error_message = "With no query_discovery input the Broker must get no catalog search or AWS settings — the existing behaviour is unchanged."
   }
 
@@ -47,6 +47,7 @@ run "query_discovery_renders_when_configured" {
     query_discovery = {
       catalog_feed          = "{\"domain\":\"music.example\",\"path\":\"/a.mp3\",\"terms\":[]}\n"
       model                 = "amazon.nova-lite-v1:0"
+      result_limit          = 20
       aws_region            = "us-east-1"
       aws_access_key_id     = "AKIATESTKEYID"
       aws_secret_access_key = "test-secret-access-key"
@@ -55,9 +56,10 @@ run "query_discovery_renders_when_configured" {
 
   assert {
     condition = alltrue([for line in [
-      "BROKER_QUERY_PROVIDER: \"llm\"",
-      "BROKER_QUERY_CATALOG_FILE: \"/catalog/feed.jsonl\"",
-      "BROKER_QUERY_MODEL: \"amazon.nova-lite-v1:0\"",
+      "BROKER_QUERY_PROVIDER: \"in_memory\"",
+      "BROKER_IN_MEMORY_CATALOG_FILE: \"/catalog/feed.jsonl\"",
+      "BROKER_IN_MEMORY_MODEL: \"amazon.nova-lite-v1:0\"",
+      "BROKER_IN_MEMORY_RESULT_LIMIT: \"20\"",
       "AWS_REGION: \"us-east-1\"",
       "AWS_SHARED_CREDENTIALS_FILE: \"/keys/aws-credentials\"",
       "AWS_EC2_METADATA_DISABLED: \"true\"",
@@ -66,11 +68,16 @@ run "query_discovery_renders_when_configured" {
     error_message = "The Broker must get the catalog search settings, the credentials file path and the read-only feed mount."
   }
 
+  assert {
+    condition     = !strcontains(output.compose_yaml, "BROKER_IN_MEMORY_CATALOG_URL")
+    error_message = "Without catalog_feed_url the Broker must get no feed URL."
+  }
+
   # The same settings read back from the parsed documents, so a template edit
   # that breaks the YAML structure fails here even where the text still matches.
   assert {
     condition = (
-      yamldecode(output.compose_yaml).services.broker.environment.BROKER_QUERY_PROVIDER == "llm" &&
+      yamldecode(output.compose_yaml).services.broker.environment.BROKER_QUERY_PROVIDER == "in_memory" &&
       contains(yamldecode(output.compose_yaml).services.broker.volumes, "/opt/fora/catalog/feed.jsonl:/catalog/feed.jsonl:ro") &&
       contains([for f in yamldecode(output.user_data).write_files : f.path], "/opt/fora/keys/broker/aws-credentials")
     )
@@ -101,6 +108,7 @@ run "query_discovery_rejects_an_empty_setting" {
     query_discovery = {
       catalog_feed          = "{}"
       model                 = " "
+      result_limit          = 20
       aws_region            = "us-east-1"
       aws_access_key_id     = "AKIATESTKEYID"
       aws_secret_access_key = "test-secret-access-key"
@@ -110,9 +118,63 @@ run "query_discovery_rejects_an_empty_setting" {
   expect_failures = [var.query_discovery]
 }
 
-# The comment-free user data a stack uses when the commented one would exceed
-# EC2's 16 KB limit (demo-aws with catalog search on). Rendered with catalog
-# search on, so the feed and the key file are covered too.
+run "query_discovery_renders_the_feed_url" {
+  command = apply
+
+  variables {
+    query_discovery = {
+      catalog_feed          = "{}\n"
+      catalog_feed_url      = "https://music.example/feed/feed.jsonl"
+      model                 = "amazon.nova-lite-v1:0"
+      result_limit          = 20
+      aws_region            = "us-east-1"
+      aws_access_key_id     = "AKIATESTKEYID"
+      aws_secret_access_key = "test-secret-access-key"
+    }
+  }
+
+  assert {
+    condition     = yamldecode(output.compose_yaml).services.broker.environment.BROKER_IN_MEMORY_CATALOG_URL == "https://music.example/feed/feed.jsonl"
+    error_message = "The Broker must get the feed URL."
+  }
+}
+
+run "query_discovery_rejects_a_limit_out_of_range" {
+  command = plan
+
+  variables {
+    query_discovery = {
+      catalog_feed          = "{}"
+      model                 = "amazon.nova-lite-v1:0"
+      result_limit          = 257
+      aws_region            = "us-east-1"
+      aws_access_key_id     = "AKIATESTKEYID"
+      aws_secret_access_key = "test-secret-access-key"
+    }
+  }
+
+  expect_failures = [var.query_discovery]
+}
+
+run "query_discovery_rejects_a_plain_http_feed_url" {
+  command = plan
+
+  variables {
+    query_discovery = {
+      catalog_feed          = "{}"
+      catalog_feed_url      = "http://music.example/feed/feed.jsonl"
+      model                 = "amazon.nova-lite-v1:0"
+      result_limit          = 20
+      aws_region            = "us-east-1"
+      aws_access_key_id     = "AKIATESTKEYID"
+      aws_secret_access_key = "test-secret-access-key"
+    }
+  }
+
+  expect_failures = [var.query_discovery]
+}
+
+# Rendered with catalog search on, so the feed and the key file are covered too.
 run "user_data_without_comments_keeps_every_setting" {
   command = apply
 
@@ -120,6 +182,7 @@ run "user_data_without_comments_keeps_every_setting" {
     query_discovery = {
       catalog_feed          = "{\"domain\":\"music.example\",\"path\":\"/a.mp3\",\"terms\":[]}\n"
       model                 = "amazon.nova-lite-v1:0"
+      result_limit          = 20
       aws_region            = "us-east-1"
       aws_access_key_id     = "AKIATESTKEYID"
       aws_secret_access_key = "test-secret-access-key"

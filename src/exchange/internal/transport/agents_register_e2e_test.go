@@ -19,11 +19,15 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/agentreg"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo/repotest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/transport"
 )
 
@@ -32,6 +36,7 @@ import (
 // and an httptest server that serves the transport handler.
 type registerFixture struct {
 	ctx       context.Context
+	pool      *pgxpool.Pool
 	queries   *sqlc.Queries
 	registry  agentreg.Registry
 	origin    *agentOrigin
@@ -143,11 +148,13 @@ func setupRegisterFixture(t *testing.T, opts transport.AgentsRegisterOptions) *r
 	handler := transport.NewAgentsRegisterHandler(registry, opts)
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
-	server := httptest.NewServer(transport.RequestIDMiddleware(logger, mux))
-	t.Cleanup(server.Close)
+	// Served behind the production public surface, as one seat: registration
+	// is new business, so the route needs a selected seat that may take it.
+	repotest.SeedSeat(t, ctx, pool, repotest.Seat{ID: "t_register", Domain: harnessExchangeDomain})
+	server := exchangetest.ServePublic(t, logger, pool, mux, runhttp.PublicSurfaceOptions{}, harnessExchangeDomain)
 
 	return &registerFixture{
-		ctx: ctx, queries: queries, registry: registry,
+		ctx: ctx, pool: pool, queries: queries, registry: registry,
 		origin: origin, server: server, handler: handler, now: now,
 		agentID: agentID, agentPub: pub, agentPriv: priv,
 		rewriteMu: rewriteMu, rewrite: rewrite,

@@ -38,12 +38,18 @@ type Invalidator interface {
 	Invalidate(subdomain string)
 }
 
+// AddressAwaiter waits until a new agent's public address serves its key
+// directory over https.
+type AddressAwaiter interface {
+	Await(ctx context.Context, host string) error
+}
+
 const (
 	defaultKeyLifetime = 365 * 24 * time.Hour
 	maxSlugAttempts    = 8
 )
 
-// Config wires a Service. Keys/Cards/Developers/Slugs/Invalidator/Clock are required;
+// Config wires a Service. Keys/Cards/Developers/Slugs/Invalidator/Addresses/Clock are required;
 // KeyLifetime defaults to a year when unset (this service does not run a rotation
 // scheduler, so the first key simply carries a long window).
 type Config struct {
@@ -52,6 +58,7 @@ type Config struct {
 	Developers  account.Store
 	Slugs       SlugGen
 	Invalidator Invalidator
+	Addresses   AddressAwaiter
 	Clock       clock.Clock
 	BaseDomain  string
 	KeyLifetime time.Duration
@@ -70,6 +77,8 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("signup: Keys, Cards, and Developers are required")
 	case cfg.Slugs == nil || cfg.Invalidator == nil || cfg.Clock == nil:
 		return nil, errors.New("signup: Slugs, Invalidator, and Clock are required")
+	case cfg.Addresses == nil:
+		return nil, errors.New("signup: Addresses is required")
 	case cfg.BaseDomain == "":
 		return nil, errors.New("signup: BaseDomain is required")
 	}
@@ -85,6 +94,11 @@ func New(cfg Config) (*Service, error) {
 // the missing steps. It mirrors the multi-backend, no-tx order the Exchange's
 // Register uses — the reserved account row is the durable anchor, then the Vault
 // key, then the card; every step is safe to replay.
+//
+// The last step waits until the agent's address serves its key directory, after
+// the cache is invalidated. When the wait fails the error wraps
+// ErrAddressUnavailable and the agent is not handed out; a retry replays the
+// steps above as no-ops and waits again.
 func (s *Service) SignIn(ctx context.Context, claims oidcup.Claims) (string, error) {
 	dev, err := s.resolveOrReserve(ctx, claims)
 	if err != nil {
@@ -97,6 +111,9 @@ func (s *Service) SignIn(ctx context.Context, claims oidcup.Claims) (string, err
 		return "", err
 	}
 	s.cfg.Invalidator.Invalidate(dev.Subdomain)
+	if err := s.cfg.Addresses.Await(ctx, dev.Subdomain); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrAddressUnavailable, err)
+	}
 	return dev.Subdomain, nil
 }
 

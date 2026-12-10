@@ -19,7 +19,7 @@ import (
 )
 
 // servedDirectory serves a one-key directory signed by that key, on an origin
-// newOrigin starts (testutil.NewTLSOrigin or the plaintext testutil.NewOrigin).
+// newOrigin starts (testutil.NewOrigin or testutil.NewPlaintextOrigin).
 func servedDirectory(t *testing.T, newOrigin func([]byte) *testutil.Origin) *testutil.Origin {
 	t.Helper()
 	priv, key := testutil.NewSigningKey("directory-fetch", time.Unix(0, 0), time.Unix(4_100_000_000, 0))
@@ -32,7 +32,7 @@ func servedDirectory(t *testing.T, newOrigin func([]byte) *testutil.Origin) *tes
 
 func TestNewDirectoryFetcher_NilClientDialsNothing(t *testing.T) {
 	t.Parallel()
-	o := servedDirectory(t, testutil.NewTLSOrigin)
+	o := servedDirectory(t, testutil.NewOrigin)
 	_, err := forawellknown.NewDirectoryFetcher(nil, nil, 0)(context.Background(), o.Host())
 	if !errors.Is(err, forawellknown.ErrNoClient) {
 		t.Fatalf("a fetcher with no client answered %v, want ErrNoClient", err)
@@ -44,7 +44,7 @@ func TestNewDirectoryFetcher_NilClientDialsNothing(t *testing.T) {
 
 func TestNewDirectoryFetcher_EndsAReadAtItsTimeLimit(t *testing.T) {
 	t.Parallel()
-	o := servedDirectory(t, testutil.NewTLSOrigin)
+	o := servedDirectory(t, testutil.NewOrigin)
 	t.Cleanup(o.BlockWBA())
 	start := time.Now()
 	_, err := forawellknown.NewDirectoryFetcher(o.HTTPClient(), nil, 100*time.Millisecond)(
@@ -59,7 +59,7 @@ func TestNewDirectoryFetcher_EndsAReadAtItsTimeLimit(t *testing.T) {
 
 func TestNewDirectoryFetcher_JudgesResponseSignaturesAtItsClock(t *testing.T) {
 	t.Parallel()
-	o := servedDirectory(t, testutil.NewTLSOrigin)
+	o := servedDirectory(t, testutil.NewOrigin)
 	keysAt := func(clk interface{ Now() time.Time }) int {
 		t.Helper()
 		f, err := forawellknown.NewDirectoryFetcher(o.HTTPClient(), clk, 0)(context.Background(), o.Host())
@@ -80,7 +80,7 @@ func TestNewDirectoryFetcher_JudgesResponseSignaturesAtItsClock(t *testing.T) {
 
 func TestNewDirectoryFetcher_ReadsOverHTTPSOnly(t *testing.T) {
 	t.Parallel()
-	o := servedDirectory(t, testutil.NewOrigin)
+	o := servedDirectory(t, testutil.NewPlaintextOrigin)
 	_, err := forawellknown.NewDirectoryFetcher(o.HTTPClient(), nil, 0)(context.Background(), o.Host())
 	if !errors.Is(err, resolvers.ErrDirectoryUnavailable) {
 		t.Fatalf("a plaintext-only directory gave %v, want ErrDirectoryUnavailable", err)

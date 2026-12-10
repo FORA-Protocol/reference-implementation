@@ -46,9 +46,9 @@ func TestPostgresOnRegisterIdempotentRowIdentical(t *testing.T) {
 	adapter := sor.NewPostgresAdapter(sharedb.PoolRunner{Pool: pool})
 
 	first, err := adapter.OnRegister(ctx, sor.OnRegisterRequest{
-		BillingRef: "11111111-1111-1111-1111-111111111111",
-		Subdomain:  "acme.agents.example",
-		Active:     true,
+		TenantID: tenantA, BillingRef: "11111111-1111-1111-1111-111111111111",
+		Subdomain: "acme.agents.example",
+		Active:    true,
 		RegistrationData: map[string]string{
 			"legal_entity":             "ACME Inc",
 			"jurisdiction_country":     "GB",
@@ -96,9 +96,9 @@ func TestPostgresOnRegisterIdempotentRowIdentical(t *testing.T) {
 	}
 
 	second, err := adapter.OnRegister(ctx, sor.OnRegisterRequest{
-		BillingRef: "22222222-2222-2222-2222-222222222222",
-		Subdomain:  "acme.agents.example",
-		Active:     false,
+		TenantID: tenantA, BillingRef: "22222222-2222-2222-2222-222222222222",
+		Subdomain: "acme.agents.example",
+		Active:    false,
 		RegistrationData: map[string]string{
 			"legal_entity": "Changed Corp",
 			"vat_id":       "XX999",
@@ -143,15 +143,19 @@ func TestPostgresIsActiveUnknownCreatesNoRow(t *testing.T) {
 	}
 
 	got, err := adapter.OnRegister(ctx, sor.OnRegisterRequest{
-		BillingRef: ref,
-		Subdomain:  "fresh.agents.example",
-		Active:     true,
+		TenantID: tenantA, BillingRef: ref,
+		Subdomain: "fresh.agents.example",
+		Active:    true,
 	})
 	if err != nil {
 		t.Fatalf("OnRegister after failed IsActive: %v", err)
 	}
 	if got.BillingRef != ref {
-		t.Errorf("BillingRef = %q, want the probed candidate %q persisted — a phantom row from the failed lookup would have blocked it", got.BillingRef, ref)
+		t.Errorf(
+			"BillingRef = %q, want the probed candidate %q persisted — a phantom row from the failed lookup would have blocked it",
+			got.BillingRef,
+			ref,
+		)
 	}
 	active, err := adapter.IsActive(ctx, ref)
 	if err != nil {

@@ -8,9 +8,12 @@ normal per-URL path. The model is the ``fake-bedrock`` service, which answers
 the Broker's real Converse calls from ``fixtures/bedrock_script.json``; every
 other component is the real one.
 
-What reaches the agent is checked against the feed the seed ingested:
+The Broker reads the feed at start from the music site's /feed/ path, the
+file the seed ingests into exchange-b, so the index and the Exchange hold the
+same tracks. What reaches the agent is checked against that feed:
 
-* the best-matching tracks, in the Broker's order, each stamped SEARCH;
+* the matching tracks, in the Broker's order and cut at its result limit,
+  each stamped SEARCH;
 * all three license alternatives per track, none rejected by the MCP
   adapter's offer verifier (an offer whose signature does not verify is listed
   under ``rejected`` instead of ``offers``);
@@ -22,8 +25,8 @@ a track for the broadcast follow-up or a text resource, still takes the URL
 path and reads EXCHANGE.
 
 ``search_filters`` (the fora-music-v1 profile) is checked the same way: alone
-as an exact ISRC lookup, and next to a query, where each filter must remove a
-track the query alone would return.
+as an exact ISRC lookup, one filter of each kind the profile defines, and next
+to a query, where each filter must remove a track the query alone would return.
 """
 
 from __future__ import annotations
@@ -59,47 +62,75 @@ _TEMPORARILY_UNAVAILABLE = "OFFER_ABSENCE_REASON_TEMPORARILY_UNAVAILABLE"
 
 
 def _track(name: str) -> str:
-    return f"http://{DEMO_MUSIC_DOMAIN}/tracks/{name}.mp3"
+    return f"https://{DEMO_MUSIC_DOMAIN}/tracks/{name}.mp3"
 
 
-# Expected results follow the Broker's ranking over the feed's tags: only the
-# tracks matching the most facets are returned, ordered by tags matched, then
-# URI.
+# Expected results follow the Broker's ranking over the feed's tags: the tracks
+# that match the most facets first, then the most tags, then by URI, cut at
+# the limit. A track that matches none of the query's wanted tags is left out.
 _MATCHES = {
     # adeste-fideles: calm + vlog, two facets. mesmerizing-galaxy is vlog only,
-    # one facet, so it is left out. ancient-rite is calm but has vocals, so the
-    # exclusion removes it.
+    # one facet, so it follows. ancient-rite and harbour-lights are calm but
+    # have vocals, so the exclusion removes them.
     "calm background music, no vocals, for my personal YouTube travel vlog": [
         _track("adeste-fideles-shorter"),
+        _track("mesmerizing-galaxy-loop"),
     ],
     # Paraphrases of the request above: the same extraction, the same result.
     "For my personal YouTube travel vlog, find calm music without vocals": [
         _track("adeste-fideles-shorter"),
+        _track("mesmerizing-galaxy-loop"),
     ],
     "I need calm music for a travel vlog, with no singing": [
         _track("adeste-fideles-shorter"),
+        _track("mesmerizing-galaxy-loop"),
     ],
     # Exclusion only: every track marked vocals:false passes with score 0, so
-    # the order is by URI; ancient-rite has vocals.
+    # the order is by URI; ancient-rite and the Lantern Quartet tracks have
+    # vocals.
     "music with no vocals": [
         _track("adeste-fideles-shorter"),
         _track("mesmerizing-galaxy-loop"),
         _track("strength-of-the-titans"),
     ],
     # strength-of-the-titans: epic + soundtrack + documentary/trailer, three
-    # facets. ancient-rite (soundtrack + documentary) matches two and is left out.
+    # facets. ancient-rite (soundtrack + documentary) matches two, night-ferry
+    # (documentary) one.
     "epic soundtrack for a documentary trailer": [
         _track("strength-of-the-titans"),
+        _track("ancient-rite"),
+        _track("night-ferry"),
     ],
     # mesmerizing-galaxy: fast (124 BPM) + electronica + podcast, three facets.
-    # ancient-rite (podcast only) is left out.
+    # ancient-rite and harbour-lights are podcast only, and follow by URI.
     "fast electronic track for a podcast intro": [
         _track("mesmerizing-galaxy-loop"),
+        _track("ancient-rite"),
+        _track("harbour-lights"),
     ],
-    # Only adeste-fideles (105 BPM, calm, 60 s) passes the numeric bounds;
-    # ancient-rite is calm but 70 BPM.
+    # Only adeste-fideles (105 BPM, calm, 60 s) passes the numeric bounds and
+    # is calm; ancient-rite is calm but 70 BPM, night-ferry is 110 BPM but not
+    # calm.
     "calm music at 100-120 BPM, lasting 60-90 seconds": [
         _track("adeste-fideles-shorter"),
+    ],
+    # Five tracks are calm or mysterious, one facet each; ancient-rite is both,
+    # two tags, so it leads. The Broker's result limit in this stack
+    # (BROKER_IN_MEMORY_RESULT_LIMIT, 4) cuts the fifth, night-ferry.
+    "calm or mysterious music": [
+        _track("ancient-rite"),
+        _track("adeste-fideles-shorter"),
+        _track("harbour-lights"),
+        _track("mesmerizing-galaxy-loop"),
+    ],
+    # A named artist with no search_filters and no tag: that artist's tracks.
+    "music by Lantern Quartet": [
+        _track("harbour-lights"),
+        _track("night-ferry"),
+    ],
+    # A named title: that track.
+    "the track Night Ferry": [
+        _track("night-ferry"),
     ],
 }
 
@@ -145,7 +176,7 @@ def _expected_restrictions(term: dict[str, Any]) -> dict[str, tuple[list[str], l
 
 def _assert_three_alternatives(group: dict[str, Any]) -> None:
     """All three terms of the track arrive, verified, carrying the feed's data."""
-    record = _FEED[group["uri"].removeprefix(f"http://{DEMO_MUSIC_DOMAIN}")]
+    record = _FEED[group["uri"].removeprefix(f"https://{DEMO_MUSIC_DOMAIN}")]
     assert not group.get("rejected"), f"offers failed verification: {group['rejected']}"
     offers = group["offers"]
     assert len(offers) == 3, f"{group['uri']}: {len(offers)} offers, want all three alternatives"
@@ -220,7 +251,7 @@ async def test_query_without_result_reports_why(
         _track("strength-of-the-titans"),
         # Text discovery by URL is unchanged by catalog search. The lyrics carry a
         # metered term.
-        f"http://{DEMO_MUSIC_DOMAIN}/lyrics/midnight-harbour.txt",
+        f"https://{DEMO_MUSIC_DOMAIN}/lyrics/midnight-harbour.txt",
     ],
 )
 async def test_named_url_takes_priority_over_the_query(
@@ -265,6 +296,52 @@ _FILTERED = [
         {"music.bpm_range": "100-"},
         [_track("adeste-fideles-shorter"), _track("mesmerizing-galaxy-loop")],
         id="bpm-range-removes-a-query-match",
+    ),
+    # One filter of each kind the profile added, without a query.
+    pytest.param(None, {"music.upc": "020123456782"}, [_track("harbour-lights")], id="upc"),
+    pytest.param(None, {"music.iswc": ["T0345246801"]}, [_track("harbour-lights")], id="iswc"),
+    pytest.param(
+        None,
+        {"music.parental_warning": "explicit"},
+        [_track("night-ferry")],
+        id="parental-warning",
+    ),
+    # "Lantern Records" and "LANTERN RECORDS": the label matches ignoring case.
+    pytest.param(
+        None,
+        {"music.label": "lantern records"},
+        [_track("harbour-lights"), _track("night-ferry")],
+        id="label-ignores-case",
+    ),
+    # ancient-rite is "pt", harbour-lights "pt-BR": "pt" matches both.
+    pytest.param(
+        None,
+        {"music.language": "pt"},
+        [_track("ancient-rite"), _track("harbour-lights")],
+        id="language-prefix",
+    ),
+    pytest.param(
+        None, {"music.language": "PT-br"}, [_track("harbour-lights")], id="language-region"
+    ),
+    # ancient-rite (2019-03) is inside; harbour-lights (2019) is not, because its
+    # year runs past June.
+    pytest.param(
+        None,
+        {"music.release_date_range": "/2019-06"},
+        [_track("ancient-rite")],
+        id="release-date-range",
+    ),
+    pytest.param(None, {"music.themes": "night"}, [_track("night-ferry")], id="theme"),
+    pytest.param(None, {"music.subgenres": "cool jazz"}, [_track("harbour-lights")], id="subgenre"),
+    # Only the Lantern Quartet tracks state it; a track without the key does not
+    # match false.
+    pytest.param(None, {"music.contains_ai": False}, [_track("harbour-lights")], id="contains-ai"),
+    # The artist from the query and a filter together.
+    pytest.param(
+        "music by Lantern Quartet",
+        {"music.contains_ai": True},
+        [_track("night-ferry")],
+        id="artist-with-a-filter",
     ),
 ]
 
@@ -331,3 +408,7 @@ async def test_malformed_filter_is_a_tool_error(
     async with mcp_session(identity_ready, mcp_bearer, timeout=60) as mcp:
         # A number, where the profile requires a "MIN-MAX" string.
         await mcp.refused("fora_discover", {"search_filters": {"music.bpm_range": 90}})
+        # A date range written with a dash: its separator is "/".
+        await mcp.refused(
+            "fora_discover", {"search_filters": {"music.release_date_range": "2015-2019"}}
+        )

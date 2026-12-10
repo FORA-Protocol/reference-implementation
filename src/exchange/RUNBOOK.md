@@ -115,11 +115,11 @@ table below gives both.
 | `exchange.httpsig.broker_wellknown_unavailable` | WARN | The Broker's withdrawn-key document could not be read. **The request is rejected, not let through.** The lookup does not depend on the request that started it, so a caller that disconnects cannot cause this line: each one means the Broker's document really did not arrive, whether it was refused, failed, or took longer than the fetch timeout. |
 | `exchange.httpsig.reject` | WARN | A request was rejected before it reached a handler. `outcome` is `signature`, `replay`, `broken_chain`, `hop_budget` or `body_too_large`. The first four are authentication outcomes and point at the caller's key, clock or relay chain, so a request carrying them was signed. `body_too_large` is not one of them and need not be signed at all — the request never reached verification, because its body passed the read cap, and the caller fixes it by sending less. See [`CONFIGURATION.md`](CONFIGURATION.md) §2.7. The line appears for a catalog push as well as for the other RPCs; the two mounts refuse an over-cap body by different means and write the same line. |
 | `exchange.admin.ip_reject` | WARN | An admin call came from an address not in `ADMIN_ALLOWED_CIDRS`. Field `client_ip`. |
-| `exchange.execute_transaction` | INFO on success, WARN on rejection | One line per purchase attempt. `outcome` is `VALIDATED`, `REJECTED_AUTHZ` or `REJECTED_REPORTING_OVERDUE`; `kind` and `err` carry the detail. A `REJECTED_REPORTING_OVERDUE` line does NOT mean the caller saw an HTTP error: the refusal travels in the response body as the item's `denial_reason`, under a 200. §3.1. |
+| `exchange.execute_transaction` | INFO on success, WARN on rejection | One `VALIDATED` line per purchase that sold at least one item, and one WARN line per refused item: `REJECTED_AUTHZ` (an acceptance that does not verify, or `kind` `relay_not_accepted` when the seat does not accept purchases a Broker relays), `DELEGATION_REFUSED` or `REJECTED_REPORTING_OVERDUE`. `kind` and `err` carry the detail. A per-item line does NOT mean the caller saw an HTTP error: the refusal travels in the response body as the item's `denial_reason`, under a 200. A relayed request with an item that cannot be traced to the seat is refused whole, with one `REJECTED_AUTHZ` line. §3.1. |
 | `exchange.execute_transaction` with `event=billing_record_failed_best_effort` | **ERROR** | The transaction committed and the agent has its URL, but the charge was never posted to the ledger — a silent under-charge. See §2.3. |
 | `exchange.execute_transaction` with `event=release_hold_failed` | ERROR | A failed purchase's reservation could not be released. It expires on its own; money is not lost, but the agent's available balance is understated until it does. |
 | `exchange.execute_transaction` with `event=denial_journal_failed` | ERROR | An item was refused and the agent received its denial, but the refusal could not be recorded in `fora.transaction_events`. No money is affected; the publisher's denial count in the console's revenue totals is one short. Carries `offer_id`, `publisher_id`, `denial_reason` and `err`. |
-| `exchange.report_usage` | INFO on success, WARN on rejection | One line per usage report. `outcome` is `VALIDATED`, `REPLAY`, `REJECTED_AUTHZ`, `REJECTED_FIELDS`, `REJECTED_TOLERANCE`, `REJECTED_BILLING_ID`, `REJECTED_TIMESTAMP` or `REJECTED_ALREADY_REPORTED`. `REJECTED_ALREADY_REPORTED` means a second, different report arrived for an obligation that had already been accepted: nothing was written to the obligation row, and this line is the only record of the attempt. Repeated lines from one agent are worth looking at — a settled report cannot be revised, so the agent is either retrying past a success it did not notice or trying to change a record it is the subject of. `REJECTED_WINDOW` is no longer produced — a report is accepted whatever the time — but it survives on rows written before that changed. A report addressed to another Exchange never reaches this line — it is refused before the obligation is read, and appears as `foraaudience.refused` below. |
+| `exchange.report_usage` | INFO on success, WARN on rejection | One line per usage report. `outcome` is `VALIDATED`, `REPLAY`, `REJECTED_AUTHZ`, `REJECTED_FIELDS`, `REJECTED_BILLING_ID`, `REJECTED_TIMESTAMP` or `REJECTED_ALREADY_REPORTED`. `REJECTED_ALREADY_REPORTED` means a second, different report arrived for an obligation that had already been accepted: nothing was written to the obligation row, and this line is the only record of the attempt. Repeated lines from one agent are worth looking at — a settled report cannot be revised, so the agent is either retrying past a success it did not notice or trying to change a record it is the subject of. `REJECTED_WINDOW` and `REJECTED_TOLERANCE` are no longer produced — a report is accepted whatever the time and whatever quantity it states — but they survive on rows written before that changed. A report addressed to another Exchange never reaches this line — it is refused before the obligation is read, and appears as `foraaudience.refused` below. |
 | `exchange.catalog_push.reject` | WARN | One line per catalog entry a push was refused for, whatever refused it. Carries `uri` and the machine-readable `reason` — the same token the publisher sees in the refusal message — plus `detail` when the refusing check has one. A push is all-or-nothing per submission, so any of these lines means the whole submission was refused and nothing from it was stored. This is what to grep when a publisher reports a refusal and you need to place it; §3.1 lists every reason with its fix. |
 | `license term refused at ingest` | WARN | The second line a term refusal writes, one gate deeper than the row above. Carries `uri`, the SDK `rule` id, the entry-relative `path` (`terms[i].…`) and the offending `token`, so you can name the bad value without asking for the publisher's feed. Only the ingest-tier term check produces it; every other reason has the row above and nothing more. |
 | `foraaudience.refused` | WARN, **ERROR** for the two below | A request named a recipient other than this Exchange and was refused before the handler ran, so it changed nothing. Carries `path` (the RPC), `verdict`, `self` (the identity this service answers to) and `reason`. `verdict` is `mismatch` (a well-formed domain naming somebody else), `empty` (no recipient at all) or `malformed` (not a bare domain). A steady stream of `mismatch` from one caller usually means their configured Exchange domain disagrees with `EXCHANGE_DOMAIN` here. At **ERROR** level it is not the caller's fault: `no_verdict` means this service's own identity is unusable and **every** caller is being refused, and any other verdict means a value this build does not understand. |
@@ -190,18 +190,19 @@ design, and the internet will try it.
 | Every push rejected, `publisher_manifest_version_refused` | The publisher's `fora.json` carries a document `ver` this Exchange does not accept — another major, or none at all. The Exchange reads major 1 and any minor of it, and refuses the document before reading anything else in it | Serve `"ver": "1.0"` (or another `1.x`) in the manifest. Retrying without changing the document gives the same answer. |
 | Every push rejected, `tenant_mismatch` | The push named a `tenant_id` that disagrees with the seat this Exchange sells as. The server resolves the seat from its own `EXCHANGE_DOMAIN` and does not honour a disagreeing client value | Send no `tenant_id`, or send the seat's own id. The server-resolved seat is authoritative either way, so omitting it is always correct. |
 | A push rejected, `invalid_license_terms` | One of the entry's terms failed an ingest-tier check — a `pricing.unit` or `quota.metric` token that is not in the registry, or a restriction naming the same token as both permitted and prohibited once aliases and letter case are folded (`scrape` and `crawl` are one token, so are `CRAWL` and `crawl`). The wire-tier term rules are refused earlier and never reach this reason | The second line the refusal writes, `license term refused at ingest`, carries the `rule` id, the entry-relative `path` and the offending `token`. For an unregistered token, register it or prefix it `vendor:` to declare it custom. For a collision the `token` is the folded form both spellings resolve to; drop it from one of the two lists. `fora-ingest --check feed.jsonl` reports both readings of it before a push. |
-| A push rejected, `invalid_entry` | The entry would not convert for storage: a missing `domain` or `path`, or terms and metadata that would not marshal. It is a backstop — the wire rules refuse an empty `domain` or `path` earlier, so seeing this reason means the entry got past them | Rare, and worth reporting rather than working around: it means the wire rules and the storage conversion disagree about the same entry. The `uri` names the line. |
+| A push rejected, `invalid_entry` | The entry would not convert for storage: a missing `domain` or `path`; a catalog URI, joined from the two, that does not parse, carries userinfo, or names a host other than `domain`; or terms and metadata that would not marshal. It is a backstop — the wire rules refuse an empty or non-bare `domain` and a `path` that does not start with `/` earlier, so seeing this reason means the entry got past them. One shape does get past them: a `path` with a `%` not followed by two hex digits (`/50%-off`), which the path rule admits and no URL parser reads | For the `%` shape, the publisher fixes the line: a literal percent sign in a path is written `%25` (`/50%25-off`). Anything else is rare, and worth reporting rather than working around: it means the wire rules and the storage conversion disagree about the same entry. The `uri` names the line. |
 | A push rejected, `uri_owned_by_other_resource` | The URI the entry materialises already belongs to a DIFFERENT catalog row, or two lines in the same push claim it under different keys. A URI belongs to exactly one row | Re-pushing the same resource is not a conflict — it updates in place. A real collision means two lines carry the same `domain` + `path` under different `content_id` values; correct the `content_id`. |
 | Purchases denied with `currency mismatch` | The catalog's terms are priced in one currency and the ledger is configured for another. A deployment is single-currency | Compare `EXCHANGE_BILLING_LEDGER` (`978`=EUR, `840`=USD) against the currency in the catalog's `pricing`. §3.2. |
 | **A committed transaction has no ledger posting** | The posting is best-effort: it happens after the transaction commits and its failure cannot fail the request. A crash, or a brief ledger failure, in that window leaves a charge unposted | Find it in the logs and put it right by hand — §3.2. Nothing does this automatically. |
 | Admin API unreachable | The allowlist refuses everything by default **and** has no effect behind a proxy, so "too strict" and "not applied at all" look identical | [`DEPLOYMENT.md`](DEPLOYMENT.md) §7. Bind the port directly; read `exchange.admin.ip_reject` for the address actually seen. |
 | **One agent's purchases all denied, `outcome=REJECTED_REPORTING_OVERDUE`** | The agent owes usage reports. It is refused while more than 10 obligations are overdue, or more than one in five of its due obligations is unreported — and with no history, the first missed report is one out of one, so it blocks | The agent files the missing reports through `ReportUsage`. They are accepted however late they are, and each accepted report clears one. Nothing needs doing on this side, and the deadline must never be edited in the database. The denial arrives as the item's `denial_reason` under a 200, not as an HTTP error, so an agent that only checks the status code will look like it is silently getting nothing. |
+| **Every purchase a Broker relays to one seat denied `DENIAL_REASON_RELAY_NOT_ACCEPTED`** | The seat's `allow_broker_relay` is false: it does not accept purchases a Broker relays. Each item is denied in the response body under a 200, with one `REJECTED_AUTHZ` line per item (`kind` `relay_not_accepted`); nothing is charged and nothing is stored, so the Broker's retry gets the same answer | Intended when the seat opted out: the agent buys the offer directly at this Exchange. To accept relayed purchases, change `allow_broker_relay` on the seat's row — SQL only, [`deploy/storage/postgres/RUNBOOK.md`](../../deploy/storage/postgres/RUNBOOK.md) §4.1. |
 | **Offer prices are out of date** | The copy the Exchange keeps in memory is rebuilt at boot and after each catalog push — nothing else refreshes it, so a row edited directly in the database is invisible | Run the ingest tool again (§4.2), or restart. Prefer the ingest tool: it re-validates. |
 | **Discovery fails for one listed URL instead of returning its offer, and takes the rest of the response with it** | The stored term names the same token as both permitted and prohibited once aliases and letter case are folded — the shape a push is refused for today, in a row written before that refusal existed. Stored terms ride out on offers and the Exchange validates its own responses, so it refuses to answer with that resource. A discovery call naming several URLs fails whole, so healthy resources in the same request stop answering too | The publisher re-pushes the resource with the token dropped from one of the two lists. A push upserts on the row's `resource_id`, which the entry's `content_id` decides, so the corrected push must carry the same `content_id` the stored row was written under; then the corrected term replaces it in place — no row is deleted and nothing is edited in the database. `fora-ingest --check feed.jsonl` names the offending token before a push, without a key or a running Exchange. |
 | Discovery returns nothing for a URL you know is listed | The URL's domain has no tenant, or its stored form differs from the one asked for | Check the catalog rows for that prefix — §3.2. |
-| **One agent is denied every paid purchase: `agent is not registered for paid content: call Register first`** | The agent has no account. It authenticates fine and can still fetch free content, but it has nothing to charge. Adding a row to `fora.agents` by hand does **not** fix this — that row's `billing_ref` stays empty | The agent must call the `Register` RPC itself. **Do not fund it** — there is no account to fund yet. §4.2. |
+| **One agent is denied every paid purchase: `agent is not registered for paid content: call Register first`** | The agent has no registration on this seat: no row in `fora.agent_registrations` for this seat and agent. It authenticates fine and can still fetch free content, but it has nothing to charge. A registration on another seat does not count. Adding a row to `fora.agents` by hand does **not** fix this — it creates no registration | The agent must call the `Register` RPC itself. **Do not fund it** — there is no account to fund yet. §4.2. |
 | One agent denied with `account is switched off: contact the operator to turn it back on` | The agent registered, but its account row in the registry has `active = false` | Switch it back on — §4.2. |
-| One agent denied with `no billing account found for this agent: contact the operator` | The agent's `fora.agents` row carries a `billing_ref` that the registry does not know. The two databases disagree | Escalate. Do not delete the `billing_ref`: the ledger balance is keyed on it. §5. |
+| One agent denied with `no billing account found for this agent: contact the operator` | The agent's `fora.agent_registrations` row for this seat carries a `billing_ref` that the registry does not know. The two databases disagree | Escalate. Do not delete the `billing_ref`: the ledger balance is keyed on it. §5. |
 | Exchange will not start | `EXCHANGE_DSN` unset, the catalog database unreachable, or `EXCHANGE_LOG_LEVEL` set to something other than `DEBUG`, `INFO`, `WARN` or `ERROR` | Read the `exchange.exit` line; it names the cause. |
 | Exchange will not start, `err` begins `sor:` | A **different** database. `EXCHANGE_SOR_DSN` is unset, or the account-registry database does not exist or is unreachable | [`DEPLOYMENT.md`](DEPLOYMENT.md) §8 lists each `sor:` message and its fix. This one does not fix itself. |
 | Exchange will not start, `err` begins `EXCHANGE_BOOT_FIXTURE_FILE` | The boot fixture could not be read, uses a key or value the format refuses, names an Ed25519 key this Exchange does not hold, lists a CloudFront RSA site on a seat with no RSA key reference, or contradicts a stored owner. The message names the field or the row | Fix the file and restart; nothing was written. "another seat already holds the domain" and "is registered to publisher …" mean the file declares something another seat or publisher owns, and the boot refuses it on purpose — [`CONFIGURATION.md`](CONFIGURATION.md) §2.1. |
@@ -288,12 +289,15 @@ SELECT tenant_id, domain, fee_rate_bps,
 -- default tenant's copy is read (§4.2) — it decides whether a newly registered
 -- agent starts able to buy.
 
-SELECT agent_id, billing_ref IS NULL AS cannot_buy, registered_at
-  FROM fora.agents ORDER BY registered_at DESC LIMIT 20;
--- Expect: cannot_buy = f for every agent that has called Register.
--- cannot_buy = t is the single most useful diagnostic here: that agent has no
--- account, so every paid purchase it attempts is denied (§3.1). Funding it does
--- not help; it must call Register.
+SELECT a.agent_id, t.tenant_id, r.billing_ref IS NULL AS cannot_buy, a.registered_at
+  FROM fora.agents a CROSS JOIN fora.tenants t
+  LEFT JOIN fora.agent_registrations r
+         ON r.agent_id = a.agent_id AND r.tenant_id = t.tenant_id
+ ORDER BY a.registered_at DESC LIMIT 20;
+-- Expect: cannot_buy = f for every agent on every seat where it has called
+-- Register. cannot_buy = t is the single most useful diagnostic here: that agent
+-- has no registration on that seat, so every paid purchase it attempts there is
+-- denied (§3.1). Funding it does not help; it must call Register on that seat.
 
 SELECT tenant_id, count(*) AS rows, max(updated_at) FROM fora.catalog
  GROUP BY tenant_id;
@@ -407,6 +411,27 @@ INSERT INTO fora.tenants (tenant_id, domain, ed25519_key_ref, rsa_key_ref,
 VALUES ('seat', 'exchange.example', 'exchange-primary', 'cf-rsa-primary',
         1500, TRUE);
 -- Expect: INSERT 0 1
+```
+
+The insert leaves `ledger_namespace` out on purpose: the database gives the new
+seat `<tenant_id>:` (here `seat:`), which every new seat must have
+([`CONFIGURATION.md`](CONFIGURATION.md) §2.5).
+
+**Re-creating the current seat of an upgraded deployment** (for example after
+restoring a lost `fora.tenants` row, §5) is the one exception. Its ledger ids were
+derived before seat namespaces existed, so its namespace is `''`, and the insert
+must name that value. Without it the row gets `<tenant_id>:` and the seat can no
+longer reach any of its ledger accounts. Take the other values from the backup:
+
+```sql
+INSERT INTO fora.tenants (tenant_id, domain, ed25519_key_ref, rsa_key_ref,
+                          fee_rate_bps, activate_new_agents_by_default,
+                          ledger_namespace)
+VALUES ('seat', 'exchange.example', 'exchange-primary', 'cf-rsa-primary',
+        1500, TRUE, '');
+-- Expect: INSERT 0 1
+SELECT tenant_id, ledger_namespace FROM fora.tenants WHERE tenant_id = 'seat';
+-- Expect: seat | (empty)
 ```
 
 `domain` is the hostname this Exchange answers on — the value of your
@@ -548,24 +573,37 @@ ask. What one `Register` call produces:
 | Step | Where | What lands |
 |---|---|---|
 | 1 | Account registry (`EXCHANGE_SOR_DSN`) | A row in `sor.agent_accounts`, keyed on a fresh `billing_ref`. Its `active` column is copied from the default tenant's `activate_new_agents_by_default`. |
-| 2 | Ledger | An account for that same `billing_ref`. This is where the agent's money lives. |
-| 3 | Catalog database (`EXCHANGE_DSN`) | The `billing_ref` is written onto the agent's `fora.agents` row. |
+| 2 | Ledger | An account for that same `billing_ref`, under the seat's ledger namespace. This is where the agent's money lives. |
+| 3 | Catalog database (`EXCHANGE_DSN`) | A row in `fora.agent_registrations` for this seat and agent, holding the `billing_ref` and the accepted terms digest. The agent's `fora.agents` row is not changed. |
 
 `billing_ref` is a random identifier the Exchange creates. It is the one string
-that ties the three together. Calling `Register` again returns the same
-`billing_ref` and changes nothing.
+that ties the three together. Calling `Register` again on the same seat returns
+the same `billing_ref` and changes nothing. Calling it on another seat creates a
+separate registration with its own `billing_ref`.
+
+**The ledger account id is derived from the seat's ledger namespace and the
+`billing_ref`**: `sha256("agent:" + currency + ":" + scope + billing_ref)`, low 16
+bytes, read little-endian. `scope` is empty when the seat's `ledger_namespace` is
+empty, and a NUL byte followed by `ledger_namespace` otherwise. `ledger_namespace` is
+the seat's column in `fora.tenants` ([`CONFIGURATION.md`](CONFIGURATION.md) §2.5). The
+calculator is in
+[`deploy/storage/tigerbeetle/RUNBOOK.md`](../../deploy/storage/tigerbeetle/RUNBOOK.md) §3.2.
 
 **Adding a row to `fora.agents` by hand does not register an agent.** Such an
-agent authenticates normally and can fetch free content, but its `billing_ref` is
-empty, so every paid purchase is denied with `agent is not registered for paid
+agent authenticates normally and can fetch free content, but it has no row in
+`fora.agent_registrations`, so every paid purchase is denied with `agent is not registered for paid
 content: call Register first`. There is nothing you can do from your side; the
 agent has to call `Register`.
 
-Check whether an agent is registered:
+Check which seats an agent is registered with:
 
 ```sql
-SELECT agent_id, billing_ref FROM fora.agents WHERE agent_id = '<agent>';
--- Expect: one row. A NULL billing_ref means not registered — it cannot buy.
+SELECT r.tenant_id, r.billing_ref, t.ledger_namespace
+  FROM fora.agent_registrations r JOIN fora.tenants t USING (tenant_id)
+ WHERE r.agent_id = '<agent>';
+-- Expect: one row per seat it can buy from, with that seat's ledger namespace.
+-- No row for a seat means it is not registered there — it cannot buy from that
+-- seat. A NULL namespace means the seat cannot bill yet.
 ```
 
 Then look up the account itself, in the **other** database:
@@ -671,8 +709,8 @@ without the publisher preparing a feed or running anything. It ships in the
 Exchange image as a second binary and runs as the `importer` compose service,
 started by a systemd timer on the host.
 
-**What it does.** One run works through every **eligible listing** of the seat
-— a `fora.publisher_domain_listings` row that is `ACTIVE` and has a
+**What it does.** One run works through every **eligible listing** of every
+active seat of the deployment — a `fora.publisher_domain_listings` row that is `ACTIVE` and has a
 `sitemap_url`. Registration records the sitemap together with the licensing
 the publisher chose (`terms`); a listing created by hand (step 1b of **Onboard
 a publisher**) has one only if its INSERT sets `sitemap_url`. A listing with no
@@ -691,6 +729,20 @@ A sitemap URL with a query string (`/news/a?utm_source=x`)
 is left out: a catalog path cannot carry a query, and the importer never
 strips one, because `/article?id=42` is not the page at `/article`. The other
 pages of that sitemap still import.
+
+**Seats.** The run reads every seat from `fora.tenants` and takes them one
+after another. A seat that is not `active` (`pending` or `suspended`) is
+skipped: the run logs one `importer.seat.skipped` line with its `tenant_id`,
+`domain` and `status`, sends nothing for it, and its listings keep the outcome
+of their last run. Each active seat's listings are pushed to that seat's own
+hostname, `https://<seat domain>`: the Host selects the seat, and the push names
+that domain as its recipient. One contributor key signs for every seat. There is
+no setting that names the Exchange's address; the importer takes every address
+from the seat table. A seat whose hostname does not answer gives its listing the
+outcome `unconfirmed` (the entry count is kept), the other seats' listings still
+run, and the run exits non-zero. Every push goes over https, and the importer
+verifies the seat's certificate; no setting sends a push anywhere else or in
+the clear.
 
 **Which pages the scope takes.** A page is inside `content_path_scope` by the
 rule the edge applies to every request it gates: the page's path is
@@ -775,16 +827,15 @@ per URI scheme (see **Keep the catalog URI scheme**). They count in
 row or the log tells the two causes apart: compare the site's rows with the
 table above.
 
-**Keep the catalog URI scheme.** A catalog URI starts with the scheme in the
-Exchange's `EXCHANGE_CATALOG_URI_SCHEME` (`https` unless set), and a stored row
-keeps the URI it was stored under. Changing the setting once pages are stored
-turns every later push of a page stored under a content id into a URI move,
-which the Exchange refuses, whether `fora-ingest` or the importer sends it. The
-importer matches pages without the scheme, so after such a change a page it
-may push is pushed under the new scheme: one stored under a content id gets its
-whole submission refused on every run, and one stored without gets a second
-row, after which the page is skipped. Do not change the setting on a deployment
-whose catalog holds pages; if it has to change, reset the catalog and push it
+**Keep the catalog URI scheme.** A catalog URI starts with `https`, and a stored
+row keeps the URI it was stored under. A row stored under an `http` URI, by a
+build that could still be configured to write one, turns every later push of a
+page stored under a content id into a URI move, which the Exchange refuses,
+whether `fora-ingest` or the importer sends it. The importer matches pages
+without the scheme, so such a page is pushed under `https`: one stored under a
+content id gets its whole submission refused on every run, and one stored
+without gets a second row, after which the page is skipped. A catalog that holds
+`http` rows has to be reset and pushed
 again.
 
 On a stack where the importer ran before `auto_imported` existed (development or
@@ -864,7 +915,8 @@ at boot (`Persistent=true`).
 systemctl status fora-import.timer
 # Expect: active (waiting), with the next trigger time
 journalctl -u fora-import.service -n 50
-# Expect: one importer.listing line per listing, then importer.done
+# Expect: importer.start, one importer.listing line per listing (each with its
+#         tenant_id), then importer.done
 ```
 
 Every `importer.*` line of one run carries the same `request_id`, and every
@@ -917,14 +969,13 @@ it.
 worked on:
 
 ```sql
-SELECT domain, last_import_attempt_at, last_import_success_at, last_import_outcome,
+SELECT tenant_id, domain, last_import_attempt_at, last_import_success_at, last_import_outcome,
        last_import_entries, last_import_accepted, last_import_refused,
        last_import_unconfirmed, last_import_unsent, last_import_skipped,
        last_import_failure_reason
   FROM fora.publisher_domain_listings
- WHERE tenant_id = 'seat'
- ORDER BY domain;
--- Expect: one row per listing; last_import_outcome is NULL for a listing
+ ORDER BY tenant_id, domain;
+-- Expect: one row per listing on each seat; last_import_outcome is NULL for a listing
 --         never imported (not eligible yet, or no run since it became so)
 ```
 
@@ -947,7 +998,8 @@ what its submission reported. The entry ranges a failure reason names
 (`submission 2 of 3 (entries 256-511)`) count only the entries sent, in
 sitemap order; skipped pages are not in them. The exit status of the run is
 non-zero when any listing is not `complete`, so a failing timer unit is the
-first signal, and the row says which listing and why.
+first signal, and the row says which listing and why. One site listed on two
+seats has one row, and one `importer.listing` line per run, for each seat.
 
 #### Rotate the tenant signing key
 
@@ -993,7 +1045,7 @@ curl -s -X POST http://10.0.4.11:8082/fora.admin.v1.AdminService/SetTenantFeeRat
 # and the Exchange's own defaults then apply.
 curl -s -X POST http://10.0.4.11:8082/fora.admin.v1.AdminService/SetReportingPolicy \
   -H 'Content-Type: application/json' \
-  -d '{"ver":"1.0","policy":{"tenant_id":"publisher","required_fields":["consumed_quantity"],"quantity_tolerance":0.05,"window_seconds":86400}}'
+  -d '{"ver":"1.0","policy":{"tenant_id":"publisher","required_fields":["consumed_quantity"],"window_seconds":86400}}'
 # Expect: the policy echoed back exactly as sent
 ```
 
@@ -1145,11 +1197,11 @@ evidence matters.
 | What | Where | If you lose it |
 |---|---|---|
 | Catalog | `fora.catalog` | Re-ingest it (§4.2). **No financial impact** — pricing is re-derived from the feed. Discovery returns nothing until the ingest completes. |
-| Tenants | `fora.tenants` | Re-create the rows (§4.2). Fee rates and policies set through the admin API are reconstructible from `fora.audit_log`, if that survived. |
+| Tenants | `fora.tenants` | Re-create the rows (§4.2). Fee rates and policies set through the admin API are reconstructible from `fora.audit_log`, if that survived. **Each row's `ledger_namespace` must come back exactly as it was**: every ledger id of the seat is derived from it, so a seat re-created with another value cannot reach its accounts. Any insert that does not name `ledger_namespace` gets `<tenant_id>:` automatically, which is right for every seat except one: the current seat of an upgraded deployment had `''`, and its insert must name `ledger_namespace = ''` explicitly (the SQL is in §4.2, "Re-creating the current seat"). |
 | Transaction log and evidence | `fora.transaction_log`, `fora.transaction_evidence` | **Financial impact.** Reconstructible: the amounts, from the ledger's own postings, which TigerBeetle holds independently. Not reconstructible: the signed offers and both parties' signatures — the proof of what was agreed. A dispute after this loss cannot be settled from your records. Back these up first. |
 | Refused purchases | `fora.transaction_events` | The only record of the purchases the Exchange refused and could attribute to a publisher, which the console's revenue totals count. No financial impact; the counts for the period lost read zero. |
 | Audit log | `fora.audit_log` | The only record of who changed a fee rate or policy and when. No functional impact; nothing reads it at runtime. |
-| **Agent accounts** | `sor.agent_accounts` — in the **other** database | **Financial impact, and not reconstructible.** This table holds the mapping from each agent's identity to its `billing_ref`. The ledger stores no identity of its own: it derives each account from a one-way hash of the `billing_ref` text, which lives only here. Lose this table and no agent's balance can be reached — the money is still in the ledger, but nothing can say whose it is. Re-registering an agent creates a **new** `billing_ref` and therefore a new, empty ledger account. Back this up alongside the transaction log. |
+| **Agent accounts** | `sor.agent_accounts` — in the **other** database | **Financial impact, and not reconstructible.** This table holds the mapping from each agent's identity to its `billing_ref`. The ledger stores no identity of its own: it derives each account from a one-way hash of the seat's ledger namespace and the `billing_ref` text, which lives only here. Lose this table and no agent's balance can be reached — the money is still in the ledger, but nothing can say whose it is. Re-registering an agent creates a **new** `billing_ref` and therefore a new, empty ledger account. Back this up alongside the transaction log. |
 | Replay records | Redis | A **five-minute window** in which an old signed request could be replayed. Losing Redis entirely is safe — an empty replay store is a safe starting state. |
 
 `fora.transaction_log`, `fora.transaction_evidence`, `fora.transaction_events` and

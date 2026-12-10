@@ -10,7 +10,7 @@ import (
 
 // This is a STRUCTURAL guard, not a behavioral test. It pins the
 // single-stamp invariant: buildOffer stamps offer.Exchange EXACTLY ONCE. The
-// canonical Exchange domain is a static config value (s.cfg.Exchange) set inside the
+// Exchange domain is the selected seat's domain (gate.exchange), set inside the
 // signed Offer payload before SignOffer; stamping it twice is a no-behavior
 // redundancy (both writes set the identical value and both precede signing, so
 // the signed bytes are byte-identical either way).
@@ -23,8 +23,8 @@ import (
 // The guard is GREEN and has been since the redundant re-assignment was deleted:
 // buildOffer now stamps the field once, in the struct literal. It is a ratchet
 // against a second stamp returning, not a pending migration. The two forms it
-// watches for are the struct-literal `Exchange: s.cfg.Exchange` and the
-// assignment `offer.Exchange = s.cfg.Exchange`; either alone is correct, both
+// watches for are the struct-literal `Exchange: gate.exchange` and the
+// assignment `offer.Exchange = gate.exchange`; either alone is correct, both
 // together are the redundancy.
 //
 // Shape: a whitespace-normalized scan of the buildOffer body, plus meta-tests
@@ -33,14 +33,14 @@ import (
 // half — a matcher exercised only by a copy of itself proves the copy.
 
 // exchangeStampPattern matches either form by which buildOffer stamps the
-// canonical Exchange domain from static config:
-//   - struct-literal:  `Exchange: s.cfg.Exchange`
-//   - assignment:      `offer.Exchange = s.cfg.Exchange` (any receiver before .Exchange)
+// selected seat's domain:
+//   - struct-literal:  `Exchange: gate.exchange`
+//   - assignment:      `offer.Exchange = gate.exchange` (any receiver before .Exchange)
 //
 // Interior whitespace around the colon / equals is collapsed by the caller (via
 // strings.Fields), so a tab- or multi-space-aligned form (gofumpt aligns struct
 // keys) is matched identically to a single-space form.
-var exchangeStampPattern = regexp.MustCompile(`(?:\bExchange:\s*s\.cfg\.Exchange|\.Exchange\s*=\s*s\.cfg\.Exchange)`)
+var exchangeStampPattern = regexp.MustCompile(`(?:\bExchange:\s*gate\.exchange|\.Exchange\s*=\s*gate\.exchange)`)
 
 // buildOfferStartPattern locates the start of the buildOffer method body. The
 // guard counts stamps ONLY within that function (between this signature and the
@@ -73,7 +73,7 @@ func buildOfferBody(tb testing.TB, src string) string {
 }
 
 // countExchangeStamps reports how many times buildOffer's body stamps
-// offer.Exchange from static config, after collapsing interior whitespace so an
+// offer.Exchange with the seat domain, after collapsing interior whitespace so an
 // alignment variant (extra spaces, a tab, or a value pushed onto the next line)
 // is counted the same as the canonical spelling and cannot slip past.
 func countExchangeStamps(src string) int {
@@ -103,9 +103,8 @@ func discoverRepoRoot(tb testing.TB) string {
 }
 
 // TestBuildOfferStampsExchangeOnce reads discover.go, isolates the buildOffer
-// function body, and fails unless offer.Exchange is stamped from static config
-// EXACTLY ONCE. On HEAD it is stamped twice (struct-literal :107 + re-stamp
-// :154); after the fix removes the re-stamp, exactly one remains.
+// function body, and fails unless offer.Exchange is stamped with the selected
+// seat's domain EXACTLY ONCE.
 func TestBuildOfferStampsExchangeOnce(t *testing.T) {
 	t.Parallel() // pure source scan — no shared DB, safe to parallelize.
 
@@ -119,8 +118,8 @@ func TestBuildOfferStampsExchangeOnce(t *testing.T) {
 	body := buildOfferBody(t, string(b))
 	got := countExchangeStamps(body)
 	if got != 1 {
-		t.Fatalf("buildOffer stamps offer.Exchange %d time(s) from s.cfg.Exchange, want exactly 1 — "+
-			"the canonical Exchange domain is a static config value set once in the signed Offer "+
+		t.Fatalf("buildOffer stamps offer.Exchange %d time(s) from gate.exchange, want exactly 1 — "+
+			"the selected seat's domain is set once in the signed Offer "+
 			"payload before SignOffer; stamping it more than once is a redundant no-op. "+
 			"Keep the struct-literal stamp and delete the post-construction re-stamp.", got)
 	}
@@ -140,19 +139,19 @@ func TestExchangeStampMatcher_MetaTests(t *testing.T) {
 		// POSITIVE: both forms present (the HEAD shape) → 2, flagged.
 		{
 			"positive_two_stamps",
-			"offer := &forav1.Offer{\n\tExchange: s.cfg.Exchange,\n}\noffer.Exchange = s.cfg.Exchange\n",
+			"offer := &forav1.Offer{\n\tExchange: gate.exchange,\n}\noffer.Exchange = gate.exchange\n",
 			2,
 		},
 		// NEGATIVE: only the struct-literal stamp (the post-fix shape) → 1, clean.
 		{
 			"negative_one_stamp_literal",
-			"offer := &forav1.Offer{\n\tExchange: s.cfg.Exchange,\n}\n",
+			"offer := &forav1.Offer{\n\tExchange: gate.exchange,\n}\n",
 			1,
 		},
 		// NEGATIVE: only the assignment stamp → 1, clean.
 		{
 			"negative_one_stamp_assignment",
-			"offer.Exchange = s.cfg.Exchange\n",
+			"offer.Exchange = gate.exchange\n",
 			1,
 		},
 		// NEGATIVE: no Exchange stamp at all → 0.
@@ -163,15 +162,15 @@ func TestExchangeStampMatcher_MetaTests(t *testing.T) {
 		},
 		// regex-SLIP: gofumpt aligns struct keys; an alignment-padded literal
 		// must still be detected.
-		{"slip_literal_multi_space", `Exchange:               s.cfg.Exchange,`, 1},
+		{"slip_literal_multi_space", `Exchange:               gate.exchange,`, 1},
 		// regex-SLIP: tab between colon and value.
-		{"slip_literal_tab", "Exchange:\ts.cfg.Exchange,", 1},
+		{"slip_literal_tab", "Exchange:\tgate.exchange,", 1},
 		// regex-SLIP: the assignment form padded around the equals.
-		{"slip_assignment_multi_space", `offer.Exchange   =   s.cfg.Exchange`, 1},
+		{"slip_assignment_multi_space", `offer.Exchange   =   gate.exchange`, 1},
 		// regex-SLIP: the assignment form with a tab around the equals.
-		{"slip_assignment_tab", "offer.Exchange\t=\ts.cfg.Exchange", 1},
+		{"slip_assignment_tab", "offer.Exchange\t=\tgate.exchange", 1},
 		// regex-SLIP: the assignment form split across lines (value on next line).
-		{"slip_assignment_split", "offer.Exchange =\n\ts.cfg.Exchange", 1},
+		{"slip_assignment_split", "offer.Exchange =\n\tgate.exchange", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

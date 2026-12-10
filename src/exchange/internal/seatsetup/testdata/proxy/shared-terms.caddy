@@ -1,0 +1,14 @@
+shared.exchange.example {
+	handle_path /legal/* {
+		root * /srv/exchange-terms
+		file_server
+	}
+
+	handle {
+		reverse_proxy exchange:8081
+	}
+}
+
+console-shared.example {
+	reverse_proxy console:8085
+}

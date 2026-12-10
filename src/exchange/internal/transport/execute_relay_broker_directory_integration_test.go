@@ -39,10 +39,11 @@ import (
 // configured Broker directory is treated as a relay, and no fora.agents row with
 // requester_type = 'BROKER' is seeded for it.
 //
-// The tenant's allow_broker_relay is left FALSE, so the relay gate is what answers.
-// PermissionDenied is therefore the proof of classification: an unrecognised relay
-// would have been executed as a direct request and returned a signed URL. Nothing
-// is charged, no claim is taken, and no transaction is persisted.
+// The tenant's allow_broker_relay is left FALSE, so the relay opt-out is what
+// answers. The item denied RELAY_NOT_ACCEPTED is therefore the proof of
+// classification: an unrecognised relay would have been executed as a direct
+// request and returned a signed URL. Nothing is charged, no claim is taken, and no
+// transaction is persisted.
 func TestExecuteRelay_ConfiguredBrokerDirectoryIsARelayWithoutASeededRow(t *testing.T) {
 	h := newTestHarness(t)
 	// allow_broker_relay defaults to FALSE — deliberately not enabled.
@@ -58,8 +59,8 @@ func TestExecuteRelay_ConfiguredBrokerDirectoryIsARelayWithoutASeededRow(t *test
 	brokerClient := h.brokerOnlyClient(t)
 
 	const txID = "tx-broker-directory-relay"
-	_, err := executeBrokerRelay(t, h, brokerClient, txID, offer)
-	assertRelayNotAccepted(t, err)
+	resp, err := executeBrokerRelay(t, h, brokerClient, txID, offer)
+	assertEveryItemRelayRefused(t, resp, err, offer)
 	assertNoTransaction(t, h, derivedTxKey(txID, offer))
 	assertBalanceUnchanged(t, h)
 
@@ -100,14 +101,14 @@ func TestExecuteRelay_AgentResolvedFromRequesterDomain(t *testing.T) {
 	// The ledger is keyed on the agent's directory host, and the agent — not the
 	// Broker — is charged the signed price. Tier-2 fallback: no RPC reads a
 	// transaction row back.
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(txID, offer))
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(txID, offer))
 	if err != nil {
-		t.Fatalf("ByIdempotencyKey: %v", err)
+		t.Fatalf("ByTenantAndIdempotencyKey: %v", err)
 	}
 	if rec.AgentID != h.callerID {
 		t.Errorf("transaction_log.agent_id = %q, want the domain host %q", rec.AgentID, h.callerID)
 	}
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}

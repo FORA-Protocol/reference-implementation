@@ -177,12 +177,8 @@ names itself.
 Unlike Vault, this connection is checked immediately: the Identity Service contacts the
 provider while starting and exits if it cannot.
 
-```bash
-docker compose logs identity | tail -2
-# Expect:
-#   {"level":"INFO","msg":"migrations applied","version":4,...}
-#   {"level":"INFO","msg":"identity listening","addr":":8083"}
-```
+Check that it started with the start-up checks in
+[`src/identity/DEPLOYMENT.md`](../../src/identity/DEPLOYMENT.md) §9.
 
 A failure names the cause:
 

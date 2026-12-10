@@ -22,3 +22,8 @@ output "certificate_arn" {
   description = "ARN of the validated ACM certificate the distribution serves."
   value       = aws_acm_certificate_validation.this.certificate_arn
 }
+
+output "distribution_arn" {
+  description = "The distribution ARN, for the s3_origin bucket's policy condition (AWS:SourceArn)."
+  value       = aws_cloudfront_distribution.this.arn
+}

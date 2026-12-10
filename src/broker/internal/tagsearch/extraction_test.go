@@ -30,6 +30,22 @@ func TestParseExtractionAcceptsEmptyArrays(t *testing.T) {
 	}
 }
 
+// A named artist or title is kept trimmed; an empty one is no name.
+func TestParseExtractionArtistAndTitle(t *testing.T) {
+	e, err := tagsearch.ParseExtraction(`{"include":[],"exclude":[],"artist":" Nova Orbit ","title":"  "}`)
+	if err != nil || e.Artist == nil || *e.Artist != "Nova Orbit" || e.Title != nil {
+		t.Fatalf("ParseExtraction = %+v, %v; want artist Nova Orbit and no title", e, err)
+	}
+	if _, err := tagsearch.ParseExtraction(
+		`{"include":[],"exclude":[],"artist":5}`,
+	); !errors.Is(
+		err,
+		tagsearch.ErrMalformed,
+	) {
+		t.Errorf("artist 5: err = %v, want ErrMalformed", err)
+	}
+}
+
 func TestParseExtractionRejectsMalformed(t *testing.T) {
 	cases := map[string]string{
 		"not json":          `calm music`,

@@ -11,6 +11,7 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/searchfilters"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/httptesttls"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/essearch"
 )
 
@@ -84,8 +85,8 @@ func seedCatalog(t *testing.T, es *testutil.SharedElasticsearch, docs ...map[str
 }
 
 // nodeConfig returns settings that reach the real node as its superuser over
-// plain http, which is what the module gives a node of this version, with the
-// stored example template and the example filter schema. The timeout is
+// https, through the fixture's TLS front and trusting only its certificate,
+// with the stored example template and the example filter schema. The timeout is
 // generous: this is the node's first query on a loaded CI runner, not a latency
 // test.
 func nodeConfig(t *testing.T, es *testutil.SharedElasticsearch) essearch.Config {
@@ -100,7 +101,7 @@ func nodeConfig(t *testing.T, es *testutil.SharedElasticsearch) essearch.Config 
 		Auth:       essearch.AuthBasic,
 		Username:   es.Username,
 		Password:   es.Password,
-		AllowHTTP:  true,
+		CAFile:     httptesttls.CAFile(t),
 		Filters:    exampleSchema(t),
 	}
 }

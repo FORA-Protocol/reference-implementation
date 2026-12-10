@@ -74,7 +74,7 @@ Everything except `domain` and `path` is optional.
 | `terms` | array | Declared licensing offers, at most 32. See below. |
 | `content_id` | string | Stable publisher-side id. When present it is the upsert key. At most 255 characters. |
 | `word_count` | int32 | Audit metadata. Non-negative. |
-| `estimated_quantity` | int32 | Quantity in the metering unit. For text, roughly `word_count * 1.32`. Non-negative. |
+| `estimated_quantity` | int32 | The resource's size in the metering unit of its per-unit terms (their `unit`): accesses, characters, minutes. Optional and non-negative; 0 states none. A metered offer whose term states no estimate of its own carries it, and its purchase is charged estimate × `rate`; a metered purchase with no estimate is charged one unit. State it in the term's own unit, never as a token count for a per-access price. |
 | `content_hash` | string | Digest of the body. No format constraint — pass-through — but at most 255 characters. |
 | `hash_method` | string | Algorithm that produced `content_hash`. At most 64 characters. |
 | `source` | string | How the entry was discovered. **Full uppercase enum name** — see "Enum spellings". |
@@ -412,7 +412,7 @@ requirement that `ext` and attestation `claims` are objects.
 | `publisher_manifest_version_refused` | The publisher's `/.well-known/fora.json` carries a document `ver` this Exchange does not accept — another major, or none. The Exchange reads major 1 and any minor of it. |
 | `invalid_license_terms` | A term failed a per-line check: an unregistered metering token, or a restriction naming one token as both permitted and prohibited after canonicalisation. |
 | `uri_owned_by_other_resource` | The URI already belongs to a different catalog row, or two entries in this push claim it under different keys. |
-| `invalid_entry` | The entry would not convert for storage — a missing `domain` or `path`, or terms that will not marshal. |
+| `invalid_entry` | The entry would not convert for storage — a missing `domain` or `path`; a `domain` and `path` that, joined, do not parse as a URL, carry userinfo, or name a host other than `domain`; or terms that will not marshal. A `%` in a `path` must start a two-hex-digit escape: write a literal percent sign as `%25`. |
 
 Any one of these voids the whole SUBMISSION — every line sent in the same request, which
 is the whole feed unless it needed more than one. The reasons name every offending entry

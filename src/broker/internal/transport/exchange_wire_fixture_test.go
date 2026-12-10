@@ -52,6 +52,8 @@ type wireAnswer func(t testing.TB, w http.ResponseWriter, r *http.Request)
 type wireExchange struct {
 	url    string
 	domain string
+	// server is the listener behind url, for a test that names its address.
+	server *httptest.Server
 
 	mu sync.Mutex
 	// health maps each mounted liveness path to the status it answers, zero
@@ -111,6 +113,8 @@ type forwarded struct {
 	contentType string
 	header      http.Header
 	body        []byte
+	// overTLS is whether the request arrived over TLS.
+	overTLS bool
 }
 
 // startRecordingExchange stands up an endpoint that keeps every forwarded
@@ -127,7 +131,7 @@ func startRecordingExchange(t testing.TB) (*wireExchange, *forwardRecorder) {
 		rec.mu.Lock()
 		rec.sent = append(rec.sent, forwarded{
 			host: r.Host, path: r.URL.Path, contentType: r.Header.Get("Content-Type"),
-			header: r.Header.Clone(), body: body,
+			header: r.Header.Clone(), body: body, overTLS: r.TLS != nil,
 		})
 		rec.mu.Unlock()
 		answerUnavailable(t, w, r)
@@ -188,10 +192,11 @@ func startWireExchange(t testing.TB, manifest func(host string) []byte, answer w
 		ex.mu.Unlock()
 		answer(t, w, r)
 	})
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewTLSServer(mux)
 	t.Cleanup(srv.Close)
+	ex.server = srv
 	ex.url = srv.URL
-	ex.domain = strings.TrimPrefix(srv.URL, "http://")
+	ex.domain = strings.TrimPrefix(srv.URL, "https://")
 	return ex
 }
 
@@ -222,14 +227,14 @@ func (e *wireExchange) liveness(r *http.Request) (int, bool) {
 // the origin that served it. It names no health endpoint, so a Broker judges
 // the Exchange by the manifest fetch alone.
 func ownManifest(host string) []byte {
-	return rwtestutil.ExchangeManifest(host, "http://"+host)
+	return rwtestutil.ExchangeManifest(host, "https://"+host)
 }
 
 // healthManifest is ownManifest naming the origin's /healthz as its
 // health_endpoint. It is what the reference Exchange publishes, and what a
 // wireExchange serves unless a test chose another manifest.
 func healthManifest(host string) []byte {
-	return rwtestutil.ExchangeManifestWithHealth(host, "http://"+host, "http://"+host+healthzPath)
+	return rwtestutil.ExchangeManifestWithHealth(host, "https://"+host, "https://"+host+healthzPath)
 }
 
 // failTheTest is the sink's answer: the request should never have been sent.

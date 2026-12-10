@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/catalogfeed"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/pagefetch"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/termspreset"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/setup"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // The generators are pure functions over a registration, which is one of the
@@ -28,13 +30,26 @@ const (
 
 func testDeployment() setup.Deployment {
 	return setup.Deployment{
-		ExchangeDomain:    testExchangeDomain,
-		ExchangeEndpoint:  "https://" + testExchangeDomain,
 		ContributorHost:   testContributorHost,
 		SupportedProfiles: []string{"fora-news-v1"},
 		EdgeReleaseRef:    "v1.0.0",
-		ExchangeWBAURL:    "https://" + testExchangeDomain + "/.well-known/http-message-signatures-directory",
 	}
+}
+
+// testTenant is the tenant every test's request is made for, with its
+// Exchange at https://exchange.example.
+func testTenant() tenant.Tenant {
+	return tenant.Tenant{
+		ExchangeDomain:  testExchangeDomain,
+		ExchangeURL:     "https://" + testExchangeDomain,
+		KeyDirectoryURL: "https://" + testExchangeDomain + forawellknown.WBAPath,
+	}
+}
+
+// testCtx is a request's context carrying testTenant, the way the console's
+// tenant middleware passes it to the handlers.
+func testCtx() context.Context {
+	return tenant.NewContext(context.Background(), testTenant())
 }
 
 func testSite() setup.Site {
@@ -60,7 +75,7 @@ func testSite() setup.Site {
 // It is asserted through the Exchange's own reader rather than by comparing
 // bytes, because the reader is what the listing's activation depends on.
 func TestManifestSatisfiesTheReaderThatWillFetchIt(t *testing.T) {
-	raw, err := setup.Manifest(testDeployment(), testSite())
+	raw, err := setup.Manifest(testCtx(), testDeployment(), testSite())
 	if err != nil {
 		t.Fatalf("Manifest: %v", err)
 	}
@@ -81,7 +96,7 @@ func TestManifestSatisfiesTheReaderThatWillFetchIt(t *testing.T) {
 // id for any exchange would let a second deployment claim this publisher's
 // revenue by asking.
 func TestManifestNamesNoOtherExchange(t *testing.T) {
-	raw, err := setup.Manifest(testDeployment(), testSite())
+	raw, err := setup.Manifest(testCtx(), testDeployment(), testSite())
 	if err != nil {
 		t.Fatalf("Manifest: %v", err)
 	}
@@ -114,7 +129,7 @@ func TestBundleProducesTheFourFilesAPublisherDeploys(t *testing.T) {
 		},
 	}}
 	b := setup.NewBuilder(testDeployment(), pages, termspreset.Defaults{Currency: "EUR"})
-	bundle, err := b.Build(context.Background(), testSite())
+	bundle, err := b.Build(testCtx(), testSite())
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -158,7 +173,7 @@ func TestBundleProducesTheFourFilesAPublisherDeploys(t *testing.T) {
 func TestBundleCarriesNoKeyMaterial(t *testing.T) {
 	b := setup.NewBuilder(testDeployment(), stubPages{err: errors.New("unreachable")},
 		termspreset.Defaults{Currency: "EUR"})
-	bundle, err := b.Build(context.Background(), testSite())
+	bundle, err := b.Build(testCtx(), testSite())
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -179,7 +194,7 @@ func TestBundleCarriesNoKeyMaterial(t *testing.T) {
 func TestBundleSurvivesAnUnreachableSite(t *testing.T) {
 	b := setup.NewBuilder(testDeployment(), stubPages{err: errors.New("unreachable")},
 		termspreset.Defaults{Currency: "EUR"})
-	bundle, err := b.Build(context.Background(), testSite())
+	bundle, err := b.Build(testCtx(), testSite())
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -202,7 +217,7 @@ func TestBundleRefusesLicensingItCannotBuild(t *testing.T) {
 	b := setup.NewBuilder(testDeployment(), stubPages{site: pagefetch.Site{
 		Page: pagefetch.Page{CanonicalURL: "https://" + testSiteDomain + "/articles/x"},
 	}}, termspreset.Defaults{Currency: "EUR"})
-	bundle, err := b.Build(context.Background(), site)
+	bundle, err := b.Build(testCtx(), site)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -223,7 +238,7 @@ func TestBundleRefusesLicensingItCannotBuild(t *testing.T) {
 // holds the same file to carrying none of the document's settings.
 func TestEdgeConfigNamesThisExchangeAndNotThePayee(t *testing.T) {
 	b := setup.NewBuilder(testDeployment(), nil, termspreset.Defaults{Currency: "EUR"})
-	bundle, err := b.Build(context.Background(), testSite())
+	bundle, err := b.Build(testCtx(), testSite())
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -237,11 +252,11 @@ func TestEdgeConfigNamesThisExchangeAndNotThePayee(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("the edge settings do not parse: %v", err)
 	}
-	if cfg["EXCHANGE_URL"] != testDeployment().ExchangeEndpoint {
-		t.Fatalf("edge settings name exchange %v, want %q", cfg["EXCHANGE_URL"], testDeployment().ExchangeEndpoint)
+	if cfg["EXCHANGE_URL"] != testTenant().ExchangeURL {
+		t.Fatalf("edge settings name exchange %v, want %q", cfg["EXCHANGE_URL"], testTenant().ExchangeURL)
 	}
-	if cfg["EXCHANGE_WBA_URL"] == "" || cfg["EXCHANGE_WBA_URL"] == nil {
-		t.Fatal("edge settings name no address for the verification keys")
+	if cfg["EXCHANGE_WBA_URL"] != testTenant().KeyDirectoryURL {
+		t.Fatalf("edge settings name key directory %v, want %q", cfg["EXCHANGE_WBA_URL"], testTenant().KeyDirectoryURL)
 	}
 	if strings.Contains(string(raw), testPublisherID) {
 		t.Fatalf("edge settings name the payee, which only the discovery document attests: %s", raw)

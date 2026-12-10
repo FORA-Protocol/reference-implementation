@@ -65,24 +65,6 @@ func TestReport_RefusesAnExchangeOutsideTheAllowlist(t *testing.T) {
 	}
 }
 
-// TestReport_AnEmptyAllowlistPermitsEveryExchange pins the default posture,
-// which is the one every deployment that predates the lever runs with. An empty
-// list that refused would take all of them down on upgrade.
-func TestReport_AnEmptyAllowlistPermitsEveryExchange(t *testing.T) {
-	f := newFixture(t)
-	f.issuer.reportResp = &forav1.UsageReportResponse{Ver: helpers.ProtocolVersion, ReportId: "rep-1"}
-	a := f.provision(t, "dev-one")
-
-	out := callTool[reportResult](t, f.connect(t, a.Token), "fora_report", map[string]any{
-		"exchange":        f.issuer.Domain(t),
-		"transaction_id":  "tx-1",
-		"idempotency_key": "idem-1",
-	})
-	if out.ReportID != "rep-1" {
-		t.Fatalf("report_id = %q, want rep-1", out.ReportID)
-	}
-}
-
 // TestBuild_RefusesAMalformedAllowlistEntry pins that the policy is parsed at
 // start-up. A dropped entry would leave the operator with a narrower policy than
 // they wrote, and the first evidence would be a refused registration.

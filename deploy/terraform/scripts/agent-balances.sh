@@ -15,12 +15,23 @@
 # 2026-08-13 amendment): an operator adds money out of band, and the only
 # service-side credit is the tenant-configured default the Register flow grants.
 #
-# How it works: reads every non-null billing_ref from the Exchange's fora.agents
-# table over SSH — the same read-only operator-SQL path the funding sweep uses —
-# then derives each ledger account id and asks TigerBeetle for it. The derivation
-# matches the Exchange adapter and the funding script exactly: the little-endian
-# low 16 bytes of sha256("agent:" || currency || ":" || billing_ref). Amounts are
+# How it works: reads every billing_ref from the Exchange's
+# fora.agent_registrations table over SSH, together with its seat and the seat's
+# ledger namespace (fora.tenants.ledger_namespace). This is the same read-only
+# operator-SQL path the funding sweep uses. It then derives each ledger account
+# id and asks TigerBeetle for it. An agent holds one billing_ref per seat it
+# registered with, so the report lists every seat's account of the deployment.
+# The derivation matches the Exchange adapter and the funding script exactly:
+# the little-endian low 16 bytes of
+# sha256("agent:" || currency || ":" || scope || billing_ref), where scope is
+# empty for the empty namespace and a NUL byte and then the namespace for any
+# other (the python below adds the NUL byte, which bash cannot hold). Amounts are
 # stored at asset scale 8, so 10^8 minor units make one whole currency unit.
+#
+# A registration whose seat has no ledger namespace (NULL, unassigned) is
+# reported as "seat <tenant_id> has no ledger namespace; skipped" and is not
+# read: an account derived under any other namespace is not the one the
+# Exchange uses for that seat.
 #
 # ONE ROW PER (AGENT, CURRENCY), NEVER A TOTAL. The Exchange keeps one ledger per
 # currency and converts nothing between them, so an agent holding 10 EUR and
@@ -41,6 +52,7 @@
 set -euo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/staging-env.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib/agent-registrations.sh"
 
 command -v terraform >/dev/null 2>&1 || { echo "missing: terraform" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "missing: python3" >&2; exit 2; }
@@ -69,7 +81,9 @@ if [ -z "${CURRENCIES}" ]; then
 fi
 echo "== reporting balances in: ${CURRENCIES} =="
 
-LIST_SQL="SELECT DISTINCT billing_ref FROM fora.agents WHERE billing_ref IS NOT NULL ORDER BY billing_ref;"
+# One line per registration, in the format lib/agent-registrations.sh defines.
+# A failed read stops the script (set -e).
+LIST_SQL="$(registration_sql)"
 echo "== list registered agents (read-only, via ${SSH_CMD[*]}) =="
 echo "${LIST_SQL}"
 REFS="$(remote_psql fora -tA -v ON_ERROR_STOP=1 -c "${LIST_SQL}")"
@@ -90,16 +104,26 @@ fi
 REFS_LIST=()
 CURS_LIST=()
 ACCS=()
-while IFS= read -r ref; do
+SKIPPED=0
+while read -r ref ns seat; do
     [ -n "${ref}" ] || continue
+    if ! registration_namespace "${ref}" "${ns}" "${seat}"; then
+        echo "seat ${seat} has no ledger namespace; skipped (billing_ref ${ref})" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
     for cur in ${CURRENCIES//,/ }; do
         REFS_LIST+=("${ref}")
         CURS_LIST+=("${cur}")
         ACCS+=("$(python3 -c \
-            "import hashlib,sys; print(int.from_bytes(hashlib.sha256(('agent:'+sys.argv[2]+':'+sys.argv[1]).encode()).digest()[:16],'little'))" \
-            "${ref}" "${cur}")")
+            "import hashlib,sys; s=(chr(0)+sys.argv[3]) if sys.argv[3] else ''; print(int.from_bytes(hashlib.sha256(('agent:'+sys.argv[2]+':'+s+sys.argv[1]).encode()).digest()[:16],'little'))" \
+            "${ref}" "${cur}" "${REG_NAMESPACE}")")
     done
 done <<< "${REFS}"
+if [ "${#ACCS[@]}" -eq 0 ]; then
+    echo "every registration was skipped; there is no account to read" >&2
+    exit 1
+fi
 
 # One repl invocation per account: the repl is interactive-only in this
 # TigerBeetle version — it refuses a piped stdin with "ANSI escape sequences not
@@ -177,3 +201,7 @@ for ref, currency, account_id in pairs:
 print()
 print("%d (agent, currency) account(s); %d not created" % (len(pairs), missing))
 PY
+if [ "${SKIPPED}" -gt 0 ]; then
+    echo "${SKIPPED} registration(s) skipped because their seat has no ledger namespace" >&2
+    exit 1
+fi

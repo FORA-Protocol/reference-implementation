@@ -48,7 +48,7 @@ func TestCatalogUpsertRequiresARegisteredPublisher(t *testing.T) {
 	if _, err := catalog.Upsert(ctx, entry); !errors.Is(err, repo.ErrCatalogOwnerNotRegistered) {
 		t.Fatalf("Upsert with an unregistered payee = %v, want repo.ErrCatalogOwnerNotRegistered", err)
 	}
-	if _, err := catalog.ByID(ctx, entry.ResourceID); !errors.Is(err, repo.ErrCatalogNotFound) {
+	if _, err := catalog.ByID(ctx, tenantID, entry.ResourceID); !errors.Is(err, repo.ErrCatalogNotFound) {
 		t.Fatalf("ByID after the refused Upsert = %v, want repo.ErrCatalogNotFound", err)
 	}
 
@@ -59,7 +59,7 @@ func TestCatalogUpsertRequiresARegisteredPublisher(t *testing.T) {
 	if _, err := catalog.Upsert(ctx, entry); err != nil {
 		t.Fatalf("Upsert with a registered payee: %v", err)
 	}
-	back, err := catalog.ByID(ctx, entry.ResourceID)
+	back, err := catalog.ByID(ctx, tenantID, entry.ResourceID)
 	if err != nil {
 		t.Fatalf("ByID after Upsert: %v", err)
 	}

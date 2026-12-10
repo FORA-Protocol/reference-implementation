@@ -36,9 +36,15 @@ from typing import NamedTuple
 
 import pytest
 
-from .conftest import REPO_ROOT
-from .deployment_docs import DECLARED_VERSION, DOCS, build_tree, doc_body
-from .guard_harness import GIT_TIMEOUT, fixture_env, git, guard_marks, run_git
+from .deployment_docs import (
+    DECLARED_VERSION,
+    DOCS,
+    RELEASE_TOOL_MARKS,
+    build_tree,
+    doc_body,
+    run_release,
+)
+from .guard_harness import git, run_git
 
 # A file mode does not stop uid 0, so the cases that make a document read-only
 # would quietly become happy-path runs under root and assert nothing at all.
@@ -46,11 +52,6 @@ _ROOT_IGNORES_FILE_MODES = pytest.mark.skipif(
     os.geteuid() == 0,
     reason="root writes through a read-only file, so this failure cannot be staged",
 )
-
-# The waiver marker must sit on the line itself or the one directly above it —
-# a second explanatory line in between puts it out of the gate's reach.
-# published-ref-allow: a test that drives a script has to name it; the skip below says why it is absent
-_SCRIPT = REPO_ROOT / "release-version.sh"
 
 # The branch the tool refuses to run anywhere but on. Every assertion below that
 # names a branch interpolates this constant rather than repeating the literal, so
@@ -61,14 +62,7 @@ _BRANCH = "master"
 # tag-already-taken rule stays out of the way of the cases about other rules.
 _NEW_VERSION = "1.0.0-rc.2"
 
-# The tool is local-only and deliberately absent from the published tree, so it
-# is not in the runner image either. Skipping keeps the suite honest where it
-# cannot run; the host per-commit tier is where it does.
-pytestmark = guard_marks(
-    skip_when=not _SCRIPT.is_file(),
-    # published-ref-allow: the skip reason has to name what is missing
-    reason="release-version.sh is not published, so it is absent from the runner image",
-)
+pytestmark = RELEASE_TOOL_MARKS
 
 
 class Fixture(NamedTuple):
@@ -105,39 +99,6 @@ def _make_fixture(tmp_path: Path, *, push_branch: bool = True) -> Fixture:
 @pytest.fixture
 def tree(tmp_path: Path) -> Fixture:
     return _make_fixture(tmp_path)
-
-
-def _run(
-    repo: Path, *args: str, env: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    """Drive the real tool from inside ``repo``.
-
-    The working directory is what selects the tree — the tool resolves its
-    repository with ``git rev-parse --show-toplevel`` — so there is no argument
-    that could redirect a real run somewhere else. An inherited GIT_DIR would,
-    because git prefers it to the working directory, so the environment goes
-    through ``fixture_env``, which removes it.
-
-    stdin is /dev/null on purpose. The tool refuses to start when it cannot ask
-    for confirmation, and inheriting pytest's stdin would make that rule fire or
-    not depending on whether the suite was run from a terminal.
-
-    ``env`` exists only so one case can point TMPDIR at a directory it can count
-    afterwards. It selects where scratch files are written, never which tree is
-    read — the same line the shared gate runner draws around its own ``env``.
-    Callers merge rather than replace: a bare dict would drop PATH and HOME out
-    from under the tool.
-    """
-    return subprocess.run(
-        ["bash", str(_SCRIPT), *args],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=False,
-        stdin=subprocess.DEVNULL,
-        timeout=GIT_TIMEOUT,
-        env=fixture_env(env),
-    )
 
 
 def _head(repo: Path) -> str:
@@ -190,7 +151,7 @@ def test_a_leading_v_is_refused_by_name(tree: Fixture) -> None:
     """
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, f"v{_NEW_VERSION}", "--yes")
+    proc = run_release(tree.repo, f"v{_NEW_VERSION}", "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -209,7 +170,7 @@ def test_build_metadata_is_refused_with_the_reason(tree: Fixture) -> None:
     """
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, "1.0.0+build.5", "--yes")
+    proc = run_release(tree.repo, "1.0.0+build.5", "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -250,7 +211,7 @@ def test_a_version_the_workflow_could_not_build_is_refused(tree: Fixture, versio
     """
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, version, "--yes")
+    proc = run_release(tree.repo, version, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -269,7 +230,7 @@ def test_a_run_from_another_branch_is_refused(tree: Fixture) -> None:
     run_git(tree.repo, "checkout", "-q", "-b", "some-feature")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -287,7 +248,7 @@ def test_a_dirty_working_tree_is_refused(tree: Fixture) -> None:
     (tree.repo / "docs" / "scratch.md").write_text("work in progress\n")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -305,7 +266,7 @@ def test_a_missing_tracking_ref_is_diagnosed(tmp_path: Path) -> None:
     fixture = _make_fixture(tmp_path, push_branch=False)
     head_before = _head(fixture.repo)
 
-    proc = _run(fixture.repo, _NEW_VERSION, "--yes")
+    proc = run_release(fixture.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -323,7 +284,7 @@ def test_a_branch_behind_the_remote_is_refused(tree: Fixture) -> None:
     run_git(tree.repo, "reset", "--hard", "-q", "HEAD~1")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -342,7 +303,7 @@ def test_a_branch_ahead_of_the_remote_is_refused(tree: Fixture) -> None:
     run_git(tree.repo, "commit", "-qm", "local work")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -374,7 +335,7 @@ def test_a_document_without_exactly_one_declaration_is_refused(
     run_git(tree.repo, "fetch", "-q", "origin")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -386,7 +347,7 @@ def test_a_version_that_is_already_declared_is_refused(tree: Fixture) -> None:
     """There would be nothing to commit, and an empty release commit is a lie."""
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, DECLARED_VERSION, "--yes")
+    proc = run_release(tree.repo, DECLARED_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -404,7 +365,7 @@ def test_a_tag_that_exists_locally_is_refused(tree: Fixture) -> None:
     run_git(tree.repo, "tag", f"v{_NEW_VERSION}")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -425,7 +386,7 @@ def test_a_tag_that_exists_only_on_the_public_remote_is_refused(tree: Fixture) -
     run_git(tree.repo, "tag", "-d", f"v{_NEW_VERSION}")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -449,7 +410,7 @@ def test_a_tag_on_the_private_remote_is_refused_after_the_fetch_brings_it_back(
     run_git(tree.repo, "tag", "-d", f"v{_NEW_VERSION}")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -466,7 +427,7 @@ def test_a_missing_public_remote_is_refused_rather_than_skipped(tree: Fixture) -
     run_git(tree.repo, "remote", "remove", "public")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -488,7 +449,7 @@ def test_a_run_that_cannot_be_confirmed_refuses_before_committing(tree: Fixture)
     """
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION)
+    proc = run_release(tree.repo, _NEW_VERSION)
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -500,7 +461,7 @@ def test_dry_run_writes_nothing(tree: Fixture) -> None:
     """It reports what would change and stops."""
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--dry-run")
+    proc = run_release(tree.repo, _NEW_VERSION, "--dry-run")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode == 0, combined
@@ -515,7 +476,7 @@ def test_the_happy_path_edits_commits_and_pushes(tree: Fixture) -> None:
     """One commit, three files, and the remote holds it afterwards."""
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode == 0, combined
@@ -550,7 +511,7 @@ def test_the_epilogue_tags_the_public_commit_and_never_this_branch(tree: Fixture
     the sha is read first. Dropping the lookup would turn the push back into a
     ref the operator never sees resolved.
     """
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "git rev-parse public/main" in proc.stdout, proc.stdout
@@ -588,7 +549,7 @@ def test_a_failing_gate_restores_the_documents(tree: Fixture) -> None:
     run_git(tree.repo, "fetch", "-q", "origin")
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -606,7 +567,7 @@ def test_a_missing_gate_is_refused(tmp_path: Path) -> None:
     run_git(fixture.repo, "fetch", "-q", "origin")
     head_before = _head(fixture.repo)
 
-    proc = _run(fixture.repo, _NEW_VERSION, "--yes")
+    proc = run_release(fixture.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -635,7 +596,7 @@ def test_a_document_that_cannot_be_written_restores_the_earlier_ones(tree: Fixtu
     (tree.repo / DOCS[1]).chmod(0o444)
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -661,7 +622,7 @@ def test_a_failed_write_leaves_no_temporary_file(tree: Fixture, tmp_path: Path) 
     scratch.mkdir()
     (tree.repo / DOCS[1]).chmod(0o444)
 
-    proc = _run(
+    proc = run_release(
         tree.repo,
         _NEW_VERSION,
         "--yes",
@@ -690,7 +651,7 @@ def test_a_refused_commit_restores_and_unstages_every_document(tree: Fixture) ->
     hook.chmod(0o755)
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined
@@ -719,7 +680,7 @@ def test_a_failed_push_keeps_the_commit_and_claims_no_restore(tree: Fixture) -> 
     hook.chmod(0o755)
     head_before = _head(tree.repo)
 
-    proc = _run(tree.repo, _NEW_VERSION, "--yes")
+    proc = run_release(tree.repo, _NEW_VERSION, "--yes")
 
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined

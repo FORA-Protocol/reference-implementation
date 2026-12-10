@@ -257,9 +257,8 @@ func (h *ConsoleReadHandler) publisherTerms(w http.ResponseWriter, r *http.Reque
 		FeeRateBps:    t.FeeRate.Bps,
 		FeeRateSource: source,
 		ReportingPolicy: consoleapi.ReportingPolicy{
-			RequiredFields:    t.Reporting.RequiredFields,
-			QuantityTolerance: t.Reporting.QuantityTolerance,
-			WindowSeconds:     t.Reporting.WindowSeconds,
+			RequiredFields: t.Reporting.RequiredFields,
+			WindowSeconds:  t.Reporting.WindowSeconds,
 		},
 	})
 }

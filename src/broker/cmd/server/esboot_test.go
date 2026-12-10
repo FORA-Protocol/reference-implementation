@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/catalogsearch"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/essearch"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/essearch/essearchtest"
@@ -19,8 +20,8 @@ func TestElasticsearch_BootsAndSearchesWithItsOwnSettingsAlone(t *testing.T) {
 	es := essearchtest.NewServer(t)
 	esWorkingEnv(t, es)
 	t.Setenv(envESResultLimit, " 25 ")
-	t.Setenv(envQueryCatalogFile, "")
-	t.Setenv(envQueryModel, "")
+	t.Setenv(envInMemoryCatalogFile, "")
+	t.Setenv(envInMemoryModel, "")
 	t.Setenv("AWS_REGION", "")
 	logs, logger := testutil.NewLogCapture()
 
@@ -29,7 +30,6 @@ func TestElasticsearch_BootsAndSearchesWithItsOwnSettingsAlone(t *testing.T) {
 		t.Fatalf("searcher = %v, err = %v", s, err)
 	}
 	logs.AssertLoggedOnce(t, "broker.es.ready", "INFO")
-	logs.AssertLoggedOnce(t, "broker.es.plain_http", "WARN")
 	rec := logs.AssertLoggedOnce(t, "broker.query_discovery.enabled", "INFO")
 	for k, want := range map[string]any{
 		"provider": providerElasticsearch, "index": "catalog", "template": "id:catalog-tpl",
@@ -55,7 +55,7 @@ func TestElasticsearch_TemplateFileIsSentAsSource(t *testing.T) {
 	es := essearchtest.NewServer(t)
 	esWorkingEnv(t, es)
 	const source = `{"query":{"match":{"title":"{{query}}"}},"size":"{{limit}}"}`
-	path := writeTempFile(t, "template.mustache", source)
+	path := testfile.Write(t, "template.mustache", []byte(source))
 	t.Setenv(envESTemplateID, "")
 	t.Setenv(envESTemplateFile, path)
 	logs, logger := testutil.NewLogCapture()
@@ -88,14 +88,14 @@ func TestElasticsearch_CredentialsArriveFromFiles(t *testing.T) {
 	}{
 		{
 			"an API key file, trimmed",
-			map[string]string{envESKey: "", envESKey + "_FILE": writeTempFile(t, "key", "key-from-file\n")},
+			map[string]string{envESKey: "", envESKey + "_FILE": testfile.Write(t, "key", []byte("key-from-file\n"))},
 			"ApiKey key-from-file",
 		},
 		{
 			"a password file",
 			map[string]string{
 				envESAuth: "basic", envESKey: "", envESUsername: "reader",
-				envESUserKey + "_FILE": writeTempFile(t, "pass", "secret\n"),
+				envESUserKey + "_FILE": testfile.Write(t, "pass", []byte("secret\n")),
 			},
 			"Basic cmVhZGVyOnNlY3JldA==",
 		},
@@ -137,15 +137,22 @@ func TestElasticsearch_NoAuthenticationWarns(t *testing.T) {
 func TestElasticsearch_FiltersSchemaFromFileNarrowsParse(t *testing.T) {
 	es := essearchtest.NewServer(t)
 	esWorkingEnv(t, es)
-	t.Setenv(envESFilterSchema+"_FILE", writeTempFile(t, "filters.json", `{"type":"object","additionalProperties":false,
-		"properties":{"news.language":{"type":"string","pattern":"^[a-z]{2}$"},"news.topic":{"type":"string"}}}`))
+	t.Setenv(
+		envESFilterSchema+"_FILE",
+		testfile.Write(t, "filters.json", []byte(`{"type":"object","additionalProperties":false,
+		"properties":{"news.language":{"type":"string","pattern":"^[a-z]{2}$"},"news.topic":{"type":"string"}}}`)),
+	)
 	logs, logger := testutil.NewLogCapture()
 
 	s, err := buildQuerySearcher(context.Background(), logger)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if rec := logs.AssertLoggedOnce(t, "broker.query_discovery.enabled", "INFO"); rec["filter_keys"] != "news.language,news.topic" {
+	if rec := logs.AssertLoggedOnce(
+		t,
+		"broker.query_discovery.enabled",
+		"INFO",
+	); rec["filter_keys"] != "news.language,news.topic" {
 		t.Errorf("filter_keys = %v", rec["filter_keys"])
 	}
 	if f, err := s.Parse(map[string]any{"news.language": "en"}); err != nil || f.Empty() {
@@ -202,16 +209,32 @@ func TestElasticsearch_OtherProbeFaultsWarnAndStart(t *testing.T) {
 		want   string
 		names  string
 	}{
-		{name: "no stored template", render: essearchtest.Reply{Status: http.StatusNotFound, ErrorType: "resource_not_found_exception"}, want: "broker.es.misconfigured"},
-		{name: "a template that does not compile", render: essearchtest.Reply{Status: http.StatusBadRequest, ErrorType: "script_exception"}, want: "broker.es.misconfigured"},
-		{name: "a missing index", search: essearchtest.Reply{Status: http.StatusNotFound, ErrorType: "index_not_found_exception"}, want: "broker.es.misconfigured"},
+		{
+			name:   "no stored template",
+			render: essearchtest.Reply{Status: http.StatusNotFound, ErrorType: "resource_not_found_exception"},
+			want:   "broker.es.misconfigured",
+		},
+		{
+			name:   "a template that does not compile",
+			render: essearchtest.Reply{Status: http.StatusBadRequest, ErrorType: "script_exception"},
+			want:   "broker.es.misconfigured",
+		},
+		{
+			name:   "a missing index",
+			search: essearchtest.Reply{Status: http.StatusNotFound, ErrorType: "index_not_found_exception"},
+			want:   "broker.es.misconfigured",
+		},
 		{
 			name:   "a hit without a URL at the path",
 			search: essearchtest.Reply{Hits: []map[string]any{{"_id": "doc-1", "_source": map[string]any{"title": "x"}}}},
 			want:   "broker.es.misconfigured",
 			names:  "_source.url",
 		},
-		{name: "a failing cluster", search: essearchtest.Reply{Status: http.StatusServiceUnavailable}, want: "broker.es.unreachable"},
+		{
+			name:   "a failing cluster",
+			search: essearchtest.Reply{Status: http.StatusServiceUnavailable},
+			want:   "broker.es.unreachable",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

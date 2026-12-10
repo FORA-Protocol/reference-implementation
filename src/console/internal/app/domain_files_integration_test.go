@@ -259,7 +259,8 @@ func TestConsole_TheLastStepOnCloudFrontHandsOverTheLambdaPackage(t *testing.T) 
 // domain's file route for the zip. The step text itself is compiled in, so
 // what this holds is the two renderings of it to each other: a command the
 // wizard shows that the README leaves out, or a check the README drops, fails
-// here. The wizard itself shows no check, because it asks the site those
+// here, and so does a zone-security part only one of them carries. The wizard
+// itself shows none of the package checks, because it asks the site those
 // questions and reports the answers; the README keeps them, because it is read
 // without the console.
 func TestConsole_EachPackageCarriesTheLastStepsInstructions(t *testing.T) {
@@ -277,7 +278,9 @@ func TestConsole_EachPackageCarriesTheLastStepsInstructions(t *testing.T) {
 			f := startConsole(t, verifiedClaims(), withDetector(newStubDetector(tc.network)), withEdgePackages(t))
 			f.signIn(t)
 			f.walkToConnect(t)
-			shown := shownEdgeSteps(t, f.files(t, "stoa.example"))
+			out := f.files(t, "stoa.example")
+			assertZoneSecuritySent(t, out)
+			shown := shownEdgeSteps(t, out)
 
 			status, body := f.get(t, "/domains/stoa.example/files/"+tc.pkg)
 			if status != http.StatusOK {
@@ -287,6 +290,9 @@ func TestConsole_EachPackageCarriesTheLastStepsInstructions(t *testing.T) {
 
 			var want []string
 			for _, step := range shown {
+				// The zone-security part's check is a curl the wizard does
+				// show: it carries a sig, which the console never sends, so
+				// the console cannot ask it. It sits in the part, not here.
 				for _, c := range step.Commands {
 					if c.Checked || strings.HasPrefix(c.Run, "curl ") {
 						t.Fatalf("the wizard shows %q, a check its last step asks the site itself", c.Label)
@@ -299,6 +305,10 @@ func TestConsole_EachPackageCarriesTheLastStepsInstructions(t *testing.T) {
 				t.Fatalf("the wizard showed no deploy commands for %s: %+v", tc.network, shown)
 			}
 			want = append(want, setuptest.CommandTexts(setupsteps.EdgeStep(tc.network, "stoa.example").Checks())...)
+			if shown[0].ZoneSecurity == nil {
+				t.Fatalf("the wizard showed no zone-security part for %s", tc.network)
+			}
+			want = append(want, setuptest.ZoneSecurityTexts(*shown[0].ZoneSecurity)...)
 			want = append(want, "Write to us at help@exchange.example")
 			setuptest.AssertInOrder(t, tc.pkg+"'s README", readme, want)
 			for _, never := range []string{"<host>", tc.foreign} {
@@ -310,8 +320,10 @@ func TestConsole_EachPackageCarriesTheLastStepsInstructions(t *testing.T) {
 				t.Fatalf("%s's README does not name the domain it is for:\n%s", tc.pkg, readme)
 			}
 			// Its own check, not part of the order above: the values come
-			// before the deploy commands.
-			if got := setuptest.ReadmeItems(t, readme, "## Your values")["Exchange"]; got != "https://"+testExchangeDomain {
+			// before the deploy commands. The tenant's Exchange address takes
+			// the scheme of CONSOLE_EXCHANGE_URL, the plain-http test server
+			// here, as the package's own EXCHANGE_URL does.
+			if got := setuptest.ReadmeItems(t, readme, "## Your values")["Exchange"]; got != "http://"+testExchangeDomain {
 				t.Fatalf("%s's README gives the exchange as %q, not this deployment's:\n%s", tc.pkg, got, readme)
 			}
 		})
@@ -349,6 +361,26 @@ func shownEdgeSteps(t *testing.T, out map[string]any) []setupsteps.Step {
 		t.Fatalf("the edge steps do not read as steps: %v", err)
 	}
 	return steps
+}
+
+// assertZoneSecuritySent reads the zone-security part off a files answer by the
+// key the wizard's page reads it under, zone_security, rather than through the
+// production type: a key renamed on the type and in the data together would
+// still decode there, and leave the page reading a key that is no longer sent.
+func assertZoneSecuritySent(t *testing.T, out map[string]any) {
+	t.Helper()
+	steps, _ := out["edge_steps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("the files answer carries %d edge steps, want 1", len(steps))
+	}
+	step, _ := steps[0].(map[string]any)
+	part, _ := step["zone_security"].(map[string]any)
+	title, _ := part["title"].(string)
+	summary, _ := part["summary"].(string)
+	commands, _ := part["commands"].([]any)
+	if title == "" || summary == "" || len(commands) == 0 {
+		t.Fatalf("the files answer sends no zone-security part under the key the page reads: %v", step)
+	}
 }
 
 // fileBodies reads the files a wizard answer hands over, by name.

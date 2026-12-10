@@ -64,6 +64,14 @@ func TestMusicSchemaRefusesInvalidObjects(t *testing.T) {
 		"null field":            `{"vocals":null}`,
 		"hyphenated isrc":       `{"isrc":"US-UAN-23-00011"}`,
 		"empty artist":          `{"artist":""}`,
+		"hyphenated iswc":       `{"iswc":"T-034524680-1"}`,
+		"upc with a letter":     `{"upc":"02012345678A"}`,
+		"release date month 13": `{"release_date":"2015-13"}`,
+		"release date 30 Feb":   `{"release_date":"2015-02-30"}`,
+		"unknown warning":       `{"parental_warning":"clean"}`,
+		"language with a space": `{"language":"pt BR"}`,
+		"contains_ai as string": `{"contains_ai":"no"}`,
+		"upper-case subgenre":   `{"subgenres":["Lo-fi"]}`,
 	}
 	for name, obj := range invalid {
 		if err := sch.Validate(musicInstance(t, flatMusic(t, obj))); err == nil {
@@ -71,14 +79,18 @@ func TestMusicSchemaRefusesInvalidObjects(t *testing.T) {
 		}
 	}
 	valid := map[string]string{
-		"empty object":         `{}`,
-		"empty arrays":         `{"mood":[],"instruments":[]}`,
-		"unknown field":        `{"iswc":"T-034524680-1"}`,
-		"multi-word label":     `{"instruments":["french horn"]}`,
-		"compact isrc":         `{"isrc":"USUAN2300011"}`,
-		"fractional duration":  `{"duration_seconds":60.03}`,
-		"category label":       `{"instruments":["brass"]}`,
-		"vocals false present": `{"vocals":false}`,
+		"empty object":          `{}`,
+		"empty arrays":          `{"mood":[],"instruments":[]}`,
+		"unknown field":         `{"isni":"0000000121032683"}`,
+		"compact iswc":          `{"iswc":"T0345246801"}`,
+		"year release date":     `{"release_date":"2015"}`,
+		"region language":       `{"language":"pt-BR"}`,
+		"mixed-case label name": `{"label":"Example Records"}`,
+		"multi-word label":      `{"instruments":["french horn"]}`,
+		"compact isrc":          `{"isrc":"USUAN2300011"}`,
+		"fractional duration":   `{"duration_seconds":60.03}`,
+		"category label":        `{"instruments":["brass"]}`,
+		"vocals false present":  `{"vocals":false}`,
 	}
 	for name, ext := range map[string]string{
 		"other profile keys":                         `{"news.section":"culture","music.genre":"jazz"}`,

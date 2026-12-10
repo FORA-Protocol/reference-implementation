@@ -1,0 +1,7 @@
+own.exchange.example {
+	reverse_proxy exchange:8081
+}
+
+console-own.example {
+	reverse_proxy console:8085
+}

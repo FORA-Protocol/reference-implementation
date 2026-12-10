@@ -14,7 +14,7 @@ import (
 // still succeeds because the free path bypasses billing entirely.
 
 // TestExecuteTransaction_UnregisteredAgentPaidDenied drives a PAID transaction
-// from an agent whose agents row carries no billing_ref (the skipRegister harness).
+// from an agent with no registration on the seat (the skipRegister harness).
 // The service denies it BEFORE Authorize (ADR-021 D5 / decision D1): the item is
 // denied in-body with DENIAL_REASON_ACCOUNT_NOT_REGISTERED, no transaction row is
 // persisted, and no billing hold is taken (Authorize is never reached).

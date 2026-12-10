@@ -113,14 +113,22 @@ func TestDiscoverResources_NilRequesterRejected(t *testing.T) {
 // string.min_len.
 func TestDiscoverResources_EmptyRequesterIDRejected(t *testing.T) {
 	h := newTestHarness(t)
-	_, err := h.exchangeClient.DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester("", "agent.example"), []string{"https://" + h.siteDomain + "/articles/hello"})))
+	_, err := h.exchangeClient.DiscoverResources(
+		h.ctx,
+		connect.NewRequest(
+			newResourceQuery(newRequester("", "agent.example"), []string{"https://" + h.siteDomain + "/articles/hello"}),
+		),
+	)
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
 	assertWireViolation(t, err, "requester.id", "string.min_len")
 }
 
 func TestDiscoverResources_NoURIsRejected(t *testing.T) {
 	h := newTestHarness(t)
-	_, err := h.exchangeClient.DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester("agent-test", "agent.example"), nil)))
+	_, err := h.exchangeClient.DiscoverResources(
+		h.ctx,
+		connect.NewRequest(newResourceQuery(newRequester("agent-test", "agent.example"), nil)),
+	)
 	assertConnectError(t, err, connect.CodeInvalidArgument, "at least one uri required")
 	// Every DiscoverResources fault carries the ExchangeService domain stamp.
 	assertErrorDomain(t, err)
@@ -170,8 +178,16 @@ func TestExecuteTransaction_MalformedSignatureRejected(t *testing.T) {
 
 	// The denied item persists no transaction (no charge, no delivery).
 	derived := txID + ":" + negItemOffer(req).GetOfferId()
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derived); !errors.Is(err, repo.ErrTransactionNotFound) {
-		t.Fatalf("ByIdempotencyKey(%q) after denied Execute = %v, want ErrTransactionNotFound (no side effect)", derived, err)
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derived); !errors.Is(
+		err,
+		repo.ErrTransactionNotFound,
+	) {
+		t.Fatalf(
+			"ByTenantAndIdempotencyKey(%q) after denied Execute = %v, want ErrTransactionNotFound (no side effect)",
+			derived,
+			err,
+		)
 	}
 }
 
@@ -200,8 +216,16 @@ func TestExecuteTransaction_UnknownOfferRejectedBeforeLookup(t *testing.T) {
 	assertItemDenied(t, resp, err, forav1.DenialReason_DENIAL_REASON_SIGNATURE_INVALID)
 
 	derived := txID + ":" + negItemOffer(req).GetOfferId()
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derived); !errors.Is(err, repo.ErrTransactionNotFound) {
-		t.Fatalf("ByIdempotencyKey(%q) after rejected Execute = %v, want ErrTransactionNotFound (no side effect)", derived, err)
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derived); !errors.Is(
+		err,
+		repo.ErrTransactionNotFound,
+	) {
+		t.Fatalf(
+			"ByTenantAndIdempotencyKey(%q) after rejected Execute = %v, want ErrTransactionNotFound (no side effect)",
+			derived,
+			err,
+		)
 	}
 }
 
@@ -224,7 +248,10 @@ func TestExecuteTransaction_UnknownOfferRejectedBeforeLookup(t *testing.T) {
 
 func TestReportUsage_EmptyIdempotencyKeyRejected(t *testing.T) {
 	h := newTestHarness(t)
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("", "tx-x", "b-x", &forav1.Usage{ConsumedQuantity: 1})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("", "tx-x", "b-x", &forav1.Usage{ConsumedQuantity: 1})),
+	)
 	// An empty idempotency_key is now rejected at the SDK boundary by the proto
 	// (min_len=1) before the handler runs — the contract enforces it, not a
 	// hand-rolled string check.
@@ -233,6 +260,9 @@ func TestReportUsage_EmptyIdempotencyKeyRejected(t *testing.T) {
 
 func TestReportUsage_EmptyTransactionIDRejected(t *testing.T) {
 	h := newTestHarness(t)
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-x", "", "b-x", &forav1.Usage{ConsumedQuantity: 1})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-x", "", "b-x", &forav1.Usage{ConsumedQuantity: 1})),
+	)
 	assertConnectError(t, err, connect.CodeInvalidArgument, "transaction_id required")
 }

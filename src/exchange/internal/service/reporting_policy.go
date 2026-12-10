@@ -7,10 +7,11 @@ import (
 )
 
 // reportingPolicy is the JSON shape the tenant's reporting_policy column
-// carries. All fields optional; missing keys fall back to defaults.
+// carries. All fields optional; missing keys fall back to defaults. A
+// quantity_tolerance key that an older policy may still hold is ignored on
+// read: a usage report is never refused for its quantity.
 type reportingPolicy struct {
-	RequiredFields    []string `json:"required_fields,omitempty"`
-	QuantityTolerance *float64 `json:"quantity_tolerance,omitempty"`
+	RequiredFields []string `json:"required_fields,omitempty"`
 	// WindowSeconds, when set, overrides cfg.ReportWindow for new obligations
 	// minted against this tenant. The §B independent finding called for
 	// sourcing the window from the offer's ReportingObligation.window, but
@@ -21,8 +22,8 @@ type reportingPolicy struct {
 }
 
 // decodeReportingPolicy unmarshals the raw JSONB blob. A blank / missing /
-// malformed policy yields a zero-value struct (no required fields, tolerance
-// falls back to the service default) — we deliberately do not surface decode
+// malformed policy yields a zero-value struct (no required fields, the service
+// default window) — we deliberately do not surface decode
 // errors to the request path because the column has a `{}` DEFAULT and any
 // older row that survives is safe to treat as "no policy".
 func decodeReportingPolicy(raw []byte) reportingPolicy {
@@ -36,14 +37,13 @@ func decodeReportingPolicy(raw []byte) reportingPolicy {
 
 // encodeReportingPolicy marshals a reporting policy to the JSONB the tenants
 // column stores. omitempty on the struct means an omitted optional (nil
-// tolerance/window, empty required_fields) is absent from the JSON, so the read
-// side (decodeReportingPolicy) falls back to the Exchange default — the encode
-// dual used by the admin SetReportingPolicy full-replace write.
-func encodeReportingPolicy(required []string, tol *float64, window *int32) ([]byte, error) {
+// window, empty required_fields) is absent from the JSON, so the read side
+// (decodeReportingPolicy) falls back to the Exchange default — the encode dual
+// used by the admin SetReportingPolicy full-replace write.
+func encodeReportingPolicy(required []string, window *int32) ([]byte, error) {
 	b, err := json.Marshal(reportingPolicy{
-		RequiredFields:    required,
-		QuantityTolerance: tol,
-		WindowSeconds:     window,
+		RequiredFields: required,
+		WindowSeconds:  window,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal reporting policy: %w", err)
@@ -74,27 +74,20 @@ const DefaultReportWindow = 24 * time.Hour
 // billing id, and the window is the one each service was configured with,
 // which the composition root passes to both from one value.
 type EffectivePolicy struct {
-	RequiredFields    []string
-	QuantityTolerance float64
-	WindowSeconds     int32
+	RequiredFields []string
+	WindowSeconds  int32
 }
 
 // effectiveReportingPolicy resolves the stored policy against the defaults:
-// defaultQuantityTolerance when the policy sets no tolerance, and fallbackWindow
-// when it sets no window. RequiredFields is never nil.
+// fallbackWindow when it sets no window. RequiredFields is never nil.
 func effectiveReportingPolicy(raw []byte, fallbackWindow time.Duration) EffectivePolicy {
 	policy := decodeReportingPolicy(raw)
-	tolerance := defaultQuantityTolerance
-	if policy.QuantityTolerance != nil {
-		tolerance = *policy.QuantityTolerance
-	}
 	fields := policy.RequiredFields
 	if fields == nil {
 		fields = []string{}
 	}
 	return EffectivePolicy{
-		RequiredFields:    fields,
-		QuantityTolerance: tolerance,
-		WindowSeconds:     windowSecondsForObligation(policy, fallbackWindow),
+		RequiredFields: fields,
+		WindowSeconds:  windowSecondsForObligation(policy, fallbackWindow),
 	}
 }

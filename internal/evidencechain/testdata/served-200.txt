@@ -1,0 +1,30 @@
+FORA evidence chain
+  transaction 01JZ8QW2K3M4N5P6Q7R8S9T0V1
+  tenant      stoa-press
+
+PARTY     STEP                EVENT                                                                                                                     REFERENCE ID                                                                   BACKED BY
+Exchange  1. offer signed     signed the offer                                                                                                          offer id urn:fora:res:stoa-press:article-4711                                  the Exchange's signature EdDSA f5a9e4c01b5959dcacf68504…
+Broker    2. offer presented  presented this offer to the agent, as one of 2 candidates for the search "ancient greek philosophy"                       request id req-8f2a                                                            the Broker's log entry (the Broker does not sign it)
+Agent     3. offer accepted   accepted the offer and signed it, as requester https://agents.example                                                     idempotency key idem-2f6c1a9e                                                  the agent's signature EdDSA f2b88b8a9201cbeb43ebf270…
+Exchange  4. URL issued       issued a signed retrieval URL bound to the agent's key, expiring 2026-08-16 12:15:00 UTC                                  idempotency key + offer id idem-2f6c1a9e:urn:fora:res:stoa-press:article-4711  the URL hash sha256 8571570b3232285ff0d8a0a1…
+Edge      5. URL verified     verified the signature on GET /a/4711 and authorized delivery, served from eu-central-1                                   request id edge-req-01                                                         the URL hash sha256 8571570b3232285ff0d8a0a1…
+Origin    6. content served   the origin served the content via origin-forwarded, answering 200 (per the edge record above, not a separate origin log)  request id edge-req-01                                                         the edge's log entry (the edge does not sign it)
+Exchange  7. reporting        PENDING, due 2026-08-17 12:00:00 UTC                                                                                      transaction id 01JZ8QW2K3M4N5P6Q7R8S9T0V1                                      the Exchange's record (the Exchange does not sign it)
+
+ASSERTIONS
+  [v] Exchange offer signature re-verifies offline
+        ed25519.Verify accepted 81 canonical bytes against the stored Exchange key
+  [v] Agent acceptance signature re-verifies offline
+        ed25519.Verify accepted 254 canonical bytes against the stored agent key
+  [v] Acceptance binds this exact agreement (all 4 signed members)
+        offer_sig, requester_id, requester_domain and idempotency_key inside the signed bytes all match the row
+  [v] Transaction-log key derives from the signed request key
+        "idem-2f6c1a9e:urn:fora:res:stoa-press:article-4711" = signed key + ":" + offer id
+  [v] Broker independently recorded offering this offer
+        selection sel-01JZ8Q recorded at 2026-08-16 11:59:30 UTC lists offer urn:fora:res:stoa-press:article-4711 among its candidates
+  [v] Broker's agent and the signing agent are the same identity
+        Exchange and Broker both name "agents.example"
+  [v] Delivered URL is the URL the Exchange issued
+        sha256 8571570b3232285ff0d8a0a1db3fc1a82e6356a0ca2339ca482245ccf2ac5603 on both sides
+
+7 of 7 checked assertions hold.

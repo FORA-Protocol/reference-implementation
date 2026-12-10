@@ -9,9 +9,8 @@ shared app (``src/edge``):
   delivery keys are exchange-b's, which the harness does not hold, so every URL
   it presents there is one exchange-b issued for a purchase;
 * **Lambda@Edge**, the bundle a CloudFront deployment uploads, on the AWS Lambda
-  runtime emulator (``harness.lambda_edge``). CloudFront always presents an https
-  URL and this stack's Exchanges mint http ones, so its URLs are minted with
-  exchange-a's own delivery key.
+  runtime emulator (``harness.lambda_edge``). No Exchange sells its publisher's
+  site, so its URLs are minted with exchange-a's own delivery key.
 
 The ``aws-edge`` service is not one of them. It is a stand-in for CloudFront's
 native RSA check and runs none of the edge function's code, so an obligation of the
@@ -109,7 +108,6 @@ class EdgeRuntime:
     """One edge runtime: the publisher it fronts, two licensed pages and its services."""
 
     name: str
-    scheme: str
     publisher: str
     #: Two licensed pages of this publisher. A purchase runtime sells both.
     pages: tuple[str, str]
@@ -133,11 +131,11 @@ class EdgeRuntime:
     @property
     def manifest_url(self) -> str:
         """The URL X-Content-Rules must carry for a refusal on this publisher."""
-        return f"{self.scheme}://{self.publisher}/.well-known/fora.json"
+        return f"https://{self.publisher}/.well-known/fora.json"
 
     def page(self, path: str) -> str:
         """``path`` on this runtime's publisher."""
-        return f"{self.scheme}://{self.publisher}{path}"
+        return f"https://{self.publisher}{path}"
 
     def directory_origin(self, stack: StackURLs) -> str:
         return stack.exchange if self.directory_service == "exchange" else stack.exchange_b
@@ -148,7 +146,6 @@ class EdgeRuntime:
 
 CLOUDFLARE = EdgeRuntime(
     name="cloudflare",
-    scheme="http",
     publisher=DEMO_PHILOSOPHY_DOMAIN,
     pages=(THALES, ARISTOTLE),
     marker=CANARY_MARKER,
@@ -160,7 +157,6 @@ CLOUDFLARE = EdgeRuntime(
 )
 FASTLY = EdgeRuntime(
     name="fastly",
-    scheme="http",
     publisher=DEMO_MUSIC_DOMAIN,
     pages=(PAPER_SATELLITES, TITANS),
     marker="Paper Satellites",
@@ -172,7 +168,6 @@ FASTLY = EdgeRuntime(
 )
 LAMBDA = EdgeRuntime(
     name="lambda",
-    scheme="https",
     publisher=PUBLISHER,
     pages=(f"https://{PUBLISHER}{ARTICLE_PATH}", f"https://{PUBLISHER}/articles/on-friendship"),
     marker=None,
@@ -307,8 +302,8 @@ def bound_urls(
     """``count`` delivery URLs for ``runtime``'s pages, bound to ``agent``.
 
     Bought from the issuing Exchange on an HTTP runtime, so the URL is the one
-    production hands an agent; minted with exchange-a's key on Lambda@Edge, for the
-    https reason the module docstring gives.
+    production hands an agent; minted with exchange-a's key on Lambda@Edge, whose
+    publisher no Exchange sells (see the module docstring).
     """
     assert count in (1, 2), count
     if runtime.http:

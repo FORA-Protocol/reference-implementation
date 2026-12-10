@@ -49,7 +49,15 @@ from pathlib import Path
 import pytest
 
 from .conftest import REPO_ROOT
-from .guard_harness import GIT_TIMEOUT, fixture_env, guard_marks, install_gate, run_gate
+from .guard_harness import (
+    GIT_TIMEOUT,
+    fixture_env,
+    guard_marks,
+    install_gate,
+    run_command,
+    run_gate,
+)
+from .sdk_pin_npm import EDGE_DIRS, SDK_ENTRY, SDK_PACKAGE, edit_json, install_sdk_files, repin_sdk
 
 GATE_NAME = "check-sdk-pin-consistency.sh"
 GATE = REPO_ROOT / "scripts" / GATE_NAME
@@ -67,6 +75,36 @@ MODULE = "github.com/FORA-Protocol/protocol"
 HISTORICAL_PSEUDO_VERSION = "v1.0.1-0.20260909130004-5cba5fe4d11c"
 HISTORICAL_COMMIT = "5cba5fe4d11c719d33cf4eea497c6d37b6279f00"
 
+# Every corpus copy under testdata/, and the directory of the pinned module its
+# original lives in. The gate keeps the same copies in lists of its own, and the
+# tests hold the two together: a stale-corpus case in test_guards_sdk_pin fails
+# for a verbatim copy listed here that the gate does not compare, and the listing
+# case there fails for a file under testdata/ named like a file in a testdata
+# directory of the pinned module's Go SDK that is missing here, or mapped to a
+# directory that does not hold its original. Every entry names its directory, so
+# there is no default to fall back on when a copy is added.
+_HELPERS = "sdk/go/helpers/testdata"
+_RESOLVERS = "sdk/go/resolvers/testdata"
+CORPORA: dict[str, str] = {
+    "testdata/acceptance-vectors.json": _HELPERS,
+    "testdata/delegation-chains.json": _HELPERS,
+    "testdata/licenseterm-vectors.json": _HELPERS,
+    "testdata/manifest-version-vectors.json": _HELPERS,
+    "testdata/request-acceptance-vectors.json": _HELPERS,
+    "testdata/scope-match-vectors.json": _HELPERS,
+    "testdata/thumbprint-vectors.json": _HELPERS,
+    "testdata/pop-sign-vectors.json": _HELPERS,
+    "testdata/active-ed25519-key-vectors.json": _RESOLVERS,
+    "testdata/revocation-membership-vectors.json": _RESOLVERS,
+}
+
+# The one corpus copy that wraps the module's array beside a note: its "vectors"
+# member is the whole module file named here, which the gate compares as JSON.
+WRAPPED_CORPORA = {"testdata/pop-sign-vectors.json": "pop-vectors.json"}
+
+# The copies the gate compares byte for byte: every corpus but the wrapped one.
+VERBATIM_CORPORA = tuple(rel for rel in CORPORA if rel not in WRAPPED_CORPORA)
+
 # Every file the gate reads, relative to the repository root. Copied whole into
 # each case's scratch tree so the gate under test is the shipped one reading real
 # inputs.
@@ -79,43 +117,19 @@ FIXTURE_FILES = (
     "src/edge/package-lock.json",
     "tests/e2e/fastly-edge/package.json",
     "tests/e2e/fastly-edge/package-lock.json",
-    "testdata/acceptance-vectors.json",
-    "testdata/delegation-chains.json",
-    "testdata/licenseterm-vectors.json",
-    "testdata/manifest-version-vectors.json",
-    "testdata/request-acceptance-vectors.json",
-    "testdata/scope-match-vectors.json",
-    "testdata/thumbprint-vectors.json",
-    "testdata/pop-sign-vectors.json",
+    *CORPORA,
 )
-
-# The one corpus copy that wraps the module's array beside a note: its "vectors"
-# member is the whole module file named here, which the gate compares as JSON.
-WRAPPED_CORPORA = {"testdata/pop-sign-vectors.json": "pop-vectors.json"}
 
 PYPROJECT = "tests/e2e/pyproject.toml"
 UV_LOCK = "tests/e2e/uv.lock"
 
-# The two directories whose node_modules the SDK-metadata section reads. It needs
-# an INSTALLED copy of the SDK to compare each lockfile's recorded metadata
-# against, and building one per case would mean an npm install per case. The gate
-# reads exactly two files of an installed tree, so those two are copied into each
-# case's scratch tree: a case may then forge the installed copy without touching
-# the working tree.
-_NODE_MODULES_DIRS = ("src/edge", "tests/e2e/fastly-edge")
-INSTALLED_FILES = (
-    "node_modules/.package-lock.json",
-    "node_modules/@fora-protocol/sdk/package.json",
-)
-
-_UNINSTALLED = tuple(
-    rel for rel in _NODE_MODULES_DIRS if not (REPO_ROOT / rel / "node_modules").is_dir()
-)
+_UNINSTALLED = tuple(rel for rel in EDGE_DIRS if not (REPO_ROOT / rel / "node_modules").is_dir())
 
 # Two preconditions, two skips, shared by both modules.
 #
-# The first covers the container leg: scripts/ is not COPYed into the runner image
-# and not bind-mounted, so there is nothing to drive there.
+# The first covers the container leg: the gate script is not COPYed into the
+# runner image (of scripts/ it carries only the key library) and not bind-mounted,
+# so there is nothing to drive there.
 #
 # The second is an installed SDK in both edge directories. The gate's metadata
 # section reads node_modules and fails when it is absent, saying to run `npm ci` —
@@ -149,9 +163,14 @@ def write(root: Path, rel: str, text: str) -> None:
 def gate(root: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """This gate's parameters. The mechanics are shared, and only these differ.
 
-    ``env`` is passed by one case, which takes the Go toolchain off PATH: that is
-    how the "a check that cannot run" group is driven. It never selects which tree
-    is read.
+    ``env`` has two uses. One case takes the Go toolchain off PATH: that is how the
+    "a check that cannot run" group is driven. The tagged-prerelease cases pass the
+    environment ``sdk_pin_tagged.module_proxy_env`` builds, which sets the Go
+    toolchain's own variables (GOPROXY, GOMODCACHE, GOENV and the rest) so the
+    gate's go command resolves a forged tag from a module proxy and module cache
+    under the test's ``tmp_path``. Neither use selects which tree is read: the
+    gate reads no variable of its own, and the tree is still the ``--root`` it is
+    handed.
     """
     return run_gate(root, GATE_NAME, env=env)
 
@@ -189,31 +208,6 @@ def module_version(gomod: str) -> str:
 
 def replace_module_version(gomod: str, version: str) -> str:
     return gomod.replace(f"{MODULE} {module_version(gomod)}", f"{MODULE} {version}")
-
-
-def sdk_version(manifest: str) -> str:
-    """The exact version an edge package.json pins @fora-protocol/sdk at.
-
-    A range would not match: the gate requires an exact version, and a case that
-    accepted one would stop driving the section it is about.
-    """
-    doc = json.loads(manifest)
-    pinned = (doc.get("dependencies") or {}).get("@fora-protocol/sdk")
-    if isinstance(pinned, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pinned):
-        return pinned
-    raise AssertionError(
-        f"fixture package.json does not pin the SDK at an exact version: {pinned!r}"
-    )
-
-
-def sdk_commit(manifest: str) -> str:
-    """The full commit a pre-release edge package.json pins the SDK at."""
-    doc = json.loads(manifest)
-    pinned = (doc.get("dependencies") or {}).get("@fora-protocol/sdk")
-    found = re.fullmatch(r"github:FORA-Protocol/protocol#([0-9a-f]{40})", str(pinned))
-    if found:
-        return found.group(1)
-    raise AssertionError(f"fixture package.json does not pin the SDK at a commit: {pinned!r}")
 
 
 def pyproject_version(pyproject: str, dep: str) -> str:
@@ -330,15 +324,8 @@ def _copy_real_tree(root: Path) -> None:
     # Unconditionally. The module-level skip has already established that both
     # directories exist, so a conditional copy here could only build a tree the
     # gate cannot check while saying nothing about it.
-    for rel in _NODE_MODULES_DIRS:
+    for rel in EDGE_DIRS:
         install_sdk_files(root / rel, REPO_ROOT / rel)
-
-
-def install_sdk_files(target: Path, source: Path) -> None:
-    """Copy the two files of an installed tree the gate reads from ``source``."""
-    for name in INSTALLED_FILES:
-        (target / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / name, target / name)
 
 
 def _module_dir(version: str) -> Path:
@@ -356,21 +343,20 @@ def _module_dir(version: str) -> Path:
             timeout=GIT_TIMEOUT,
             env=fixture_env(),
         )
-        done = subprocess.run(
+        done = run_command(
             ["go", "mod", "download", "-json", f"{MODULE}@{version}"],
-            cwd=scratch,
-            check=False,
-            capture_output=True,
-            text=True,
+            cwd=Path(scratch),
             timeout=GIT_TIMEOUT,
-            env=fixture_env(),
         )
     info = json.loads(done.stdout or "{}")
     if not info.get("Dir"):
-        pytest.fail(
-            f"could not resolve {MODULE}@{version} to derive the release tree: {done.stdout}{done.stderr}"
-        )
+        pytest.fail(f"could not resolve {MODULE}@{version}: {done.stdout}{done.stderr}")
     return Path(info["Dir"])
+
+
+def pinned_module_dir() -> Path:
+    """The module cache directory of the protocol version the real go.mod pins."""
+    return _module_dir(module_version(read(REPO_ROOT, "go.mod")))
 
 
 @functools.cache
@@ -389,7 +375,7 @@ def _release_install(release: str) -> Path:
     (scratch / "package.json").write_text(
         json.dumps({"name": "sdk-pin-release", "private": True}), encoding="utf-8"
     )
-    done = subprocess.run(
+    done = run_command(
         [
             "npm",
             "install",
@@ -397,33 +383,25 @@ def _release_install(release: str) -> Path:
             "--no-audit",
             "--no-fund",
             "--save-exact",
-            f"@fora-protocol/sdk@{release}",
+            f"{SDK_PACKAGE}@{release}",
         ],
         cwd=scratch,
-        check=False,
-        capture_output=True,
-        text=True,
         timeout=GIT_TIMEOUT * 3,
     )
     if done.returncode != 0:
         pytest.fail(
-            f"could not install @fora-protocol/sdk@{release} to derive the release tree: {done.stderr}"
+            f"could not install {SDK_PACKAGE}@{release} to derive the release tree: {done.stderr}"
         )
     return scratch
 
 
-def _release_lock(lock: str, release: str, entry: dict[str, object]) -> str:
-    """A package-lock.json moved from the commit pin to the registry release."""
-    doc = json.loads(lock)
-    for path, package in (doc.get("packages") or {}).items():
-        if path.rsplit("node_modules/", 1)[-1] == "@fora-protocol/sdk":
-            doc["packages"][path] = entry
-            continue
-        for field in ("dependencies", "devDependencies"):
-            deps = package.get(field) or {}
-            if "@fora-protocol/sdk" in deps:
-                deps["@fora-protocol/sdk"] = release
-    return json.dumps(doc, indent=2) + "\n"
+def module_corpus(module: Path, rel: str) -> Path:
+    """The file in the pinned module that the corpus copy at ``rel`` is compared with.
+
+    CORPORA names the directory of every copy, so a copy it leaves out raises
+    KeyError here instead of being looked for in a default directory.
+    """
+    return module / CORPORA[rel] / WRAPPED_CORPORA.get(rel, Path(rel).name)
 
 
 def _derive_release_form(root: Path) -> None:
@@ -471,43 +449,28 @@ def _derive_release_form(root: Path) -> None:
     write(root, UV_LOCK, lock)
 
     installed = _release_install(release)
-    entry = json.loads((installed / "package-lock.json").read_text("utf-8"))["packages"][
-        "node_modules/@fora-protocol/sdk"
-    ]
-    for rel in _NODE_MODULES_DIRS:
-        manifest = json.loads(read(root, f"{rel}/package.json"))
-        manifest["dependencies"]["@fora-protocol/sdk"] = release
-        write(root, f"{rel}/package.json", json.dumps(manifest, indent=2) + "\n")
-        write(
-            root,
-            f"{rel}/package-lock.json",
-            _release_lock(read(root, f"{rel}/package-lock.json"), release, entry),
-        )
+    entry = json.loads((installed / "package-lock.json").read_text("utf-8"))["packages"][SDK_ENTRY]
+    for rel in EDGE_DIRS:
+        for name in ("package.json", "package-lock.json"):
+            edit_json(root, f"{rel}/{name}", lambda doc: repin_sdk(doc, release, lambda _: entry))
         install_sdk_files(root / rel, installed)
 
     module = _module_dir(f"v{release}")
-    missing = [
-        rel
-        for rel in FIXTURE_FILES
-        if rel.startswith("testdata/")
-        and not (
-            module / "sdk/go/helpers/testdata" / WRAPPED_CORPORA.get(rel, Path(rel).name)
-        ).exists()
-    ]
+    missing = [rel for rel in CORPORA if not module_corpus(module, rel).exists()]
     if missing:
         # The release the ==version pins name predates these corpora, so no release
         # tree carrying them can be derived from it; the gate itself refuses such a
         # re-pin ("the pinned module has no ... so <corpus> was NOT compared"). The
         # next protocol release that ships them lifts this skip.
         pytest.skip(f"release v{release} ships none of {missing}; a release tree cannot be derived")
-    for rel in FIXTURE_FILES:
+    for rel in CORPORA:
         if rel in WRAPPED_CORPORA:
             wrapped = json.loads(read(root, rel))
-            array = module / "sdk/go/helpers/testdata" / WRAPPED_CORPORA[rel]
+            array = module_corpus(module, rel)
             wrapped["vectors"] = json.loads(array.read_text("utf-8"))
             write(root, rel, json.dumps(wrapped, indent=2, ensure_ascii=False) + "\n")
-        elif rel.startswith("testdata/"):
-            shutil.copyfile(module / "sdk/go/helpers" / rel, root / rel)
+        else:
+            shutil.copyfile(module_corpus(module, rel), root / rel)
 
 
 def build_release_tree(root: Path) -> Path:

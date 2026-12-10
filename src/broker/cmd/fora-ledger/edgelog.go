@@ -6,10 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/evidencechain"
 )
 
 // deliveryEvent names the record the edge worker emits for a verified
@@ -18,87 +25,75 @@ import (
 // sides disagreeing means every chain renders its delivery leg as missing.
 const deliveryEvent = "edge.deliver.authorized"
 
-// DeliveryRecord is the edge worker's structured record of one authorized
-// delivery, as recovered from the log stream.
-type DeliveryRecord struct {
-	URLHash   string `json:"url_hash"`
-	Outcome   string `json:"outcome"`
-	Kid       string `json:"kid"`
-	AgentID   string `json:"agent_id"`
-	Method    string `json:"method"`
-	Path      string `json:"path"`
-	RequestID string `json:"request_id"`
-	// OriginStatus is the origin's HTTP status, present only when the worker
-	// waited for the response. It is a STRING because the worker serializes
-	// every field of the record as one, so a number here would fail to decode
-	// the whole record and cost the delivery leg entirely. Empty means the
-	// worker never observed a response — which is the CloudFront case, not an
-	// error — and the renderer must read empty as "unknown", never as zero.
-	OriginStatus string `json:"origin_status"`
-	// Region is where the record was found, filled in by the sweep rather than
-	// read from the record. Lambda@Edge logs land in whichever point of
-	// presence served the request, so which region held it is a fact about the
-	// delivery worth rendering.
-	Region string `json:"-"`
-}
-
-// FindDelivery sweeps a list of regions for the delivery record carrying
-// urlHash and returns the first match.
+// FindDelivery sweeps every log group in every region for the delivery record
+// carrying urlHash and returns the first match.
+//
+// A deployment can run more than one edge function, one per publisher site, and
+// each writes its own log group. The transaction does not say which site served
+// it, so every group is searched.
 //
 // The sweep exists because Lambda@Edge writes its logs into the region of the
 // point of presence that served the request, not into the function's home
 // region, and nothing tells us in advance which that was. A region with no log
 // group for this function simply has not served a request here yet — that is
 // the normal case for most of the list, so it is skipped rather than reported.
+// Only a sweep that finds no group in any region is an error, because then the
+// names are wrong.
+//
+// Every group and region pair is asked at once: one after another, two groups
+// in fourteen regions take longer than the public page may wait. The answers
+// are then read in list order, so the result is the one an ordered sweep would
+// give: the first pair that holds the record or fails decides.
 //
 // The filter pattern is the digest itself. CloudWatch matches it as a plain
 // substring of the message, which finds the record without this tool having to
 // state anything about how the message is laid out.
 func FindDelivery(
-	ctx context.Context, aws AWSRunner, logGroup string, regions []string, urlHash string, since time.Time,
-) (*DeliveryRecord, error) {
-	var skipped []string
-	for _, region := range regions {
-		out, err := aws.FilterLogEvents(ctx, region, logGroup, urlHash, since)
-		switch {
-		case errors.Is(err, errNoSuchLogGroup):
-			skipped = append(skipped, region)
-			continue
-		case err != nil:
-			return nil, fmt.Errorf("region %s: %w", region, err)
+	ctx context.Context, runner AWSRunner, logGroups, regions []string, urlHash string, since, until time.Time,
+) (*evidencechain.DeliveryRecord, error) {
+	type answer struct {
+		group, region string
+		messages      []string
+		err           error
+	}
+	answers := make([]*answer, 0, len(logGroups)*len(regions))
+	var wg sync.WaitGroup
+	for _, group := range logGroups {
+		for _, region := range regions {
+			a := &answer{group: group, region: region}
+			answers = append(answers, a)
+			wg.Go(func() { a.messages, a.err = runner.FilterLogEvents(ctx, region, group, urlHash, since, until) })
 		}
-		record, err := firstDeliveryRecord(out)
+	}
+	wg.Wait()
+	searched := 0
+	for _, a := range answers {
+		switch {
+		case errors.Is(a.err, errNoSuchLogGroup):
+			continue
+		case a.err != nil:
+			return nil, fmt.Errorf("log group %s, region %s: %w", a.group, a.region, a.err)
+		}
+		searched++
+		record, err := firstDeliveryRecord(a.messages)
 		if err != nil {
-			return nil, fmt.Errorf("region %s: %w", region, err)
+			return nil, fmt.Errorf("log group %s, region %s: %w", a.group, a.region, err)
 		}
 		if record != nil {
-			record.Region = region
+			record.Region = a.region
 			return record, nil
 		}
 	}
-	if len(skipped) == len(regions) {
-		return nil, fmt.Errorf("log group %q exists in none of the %d swept regions", logGroup, len(regions))
+	if searched == 0 {
+		return nil, fmt.Errorf("no log group of %s exists in any of the %d swept regions",
+			strings.Join(logGroups, ", "), len(regions))
 	}
 	return nil, nil
 }
 
-// filterLogEventsOutput is the slice of the CloudWatch response this tool
-// reads. Everything else the API returns is ignored on purpose: a field this
-// tool does not use is a field that cannot break it.
-type filterLogEventsOutput struct {
-	Events []struct {
-		Message   string `json:"message"`
-		Timestamp int64  `json:"timestamp"`
-	} `json:"events"`
-}
-
-func firstDeliveryRecord(raw []byte) (*DeliveryRecord, error) {
-	var out filterLogEventsOutput
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode filter-log-events response: %w", err)
-	}
-	for _, event := range out.Events {
-		record, err := parseDeliveryLine(event.Message)
+func firstDeliveryRecord(messages []string) (*evidencechain.DeliveryRecord, error) {
+	for _, message := range messages {
+		record, err := parseDeliveryLine(message)
 		if err != nil {
 			return nil, err
 		}
@@ -112,7 +107,7 @@ func firstDeliveryRecord(raw []byte) (*DeliveryRecord, error) {
 // missingRequired names the first field the worker always writes that this
 // record does not carry, or "" when every one of them is present. The names are
 // the wire names, so the message says what a reader would grep the logs for.
-func missingRequired(r *DeliveryRecord) string {
+func missingRequired(r *evidencechain.DeliveryRecord) string {
 	for _, f := range []struct {
 		name  string
 		value string
@@ -143,7 +138,7 @@ func missingRequired(r *DeliveryRecord) string {
 // event name is the JSON payload the worker serialized; the worker serializes
 // it precisely so this step is a JSON parse rather than a guess at whichever
 // runtime's object-inspection format wrote the line.
-func parseDeliveryLine(message string) (*DeliveryRecord, error) {
+func parseDeliveryLine(message string) (*evidencechain.DeliveryRecord, error) {
 	start := strings.Index(message, deliveryEvent)
 	if start < 0 {
 		return nil, nil
@@ -152,7 +147,7 @@ func parseDeliveryLine(message string) (*DeliveryRecord, error) {
 	if !strings.HasPrefix(payload, "{") {
 		return nil, fmt.Errorf("delivery record has no JSON payload: %q", truncate(message, 200))
 	}
-	var record DeliveryRecord
+	var record evidencechain.DeliveryRecord
 	if err := json.Unmarshal([]byte(payload), &record); err != nil {
 		return nil, fmt.Errorf("decode delivery record: %w (line %q)", err, truncate(message, 200))
 	}
@@ -201,16 +196,12 @@ var (
 	awsLogGroup = regexp.MustCompile(`^[A-Za-z0-9_./#-]{1,512}$`)
 )
 
-// checkAWSArgs refuses any value that could reach the aws CLI as something
-// other than the argument it is meant to be.
+// checkAWSArgs refuses any value that is not the shape AWS gives that name.
 //
-// No shell is involved — the arguments are passed as an argv array — so there
-// is no command string to inject into. What IS reachable is the CLI's own flag
-// parser: a value beginning with a dash is read as an option, so an unchecked
-// region could smuggle in "--profile" or "--endpoint-url" and quietly redirect
-// the read to another account. These three values arrive from operator flags
-// and from the evidence row, which is remote data, so they are validated here
-// rather than trusted.
+// The region becomes part of the endpoint's host name, so an unchecked value
+// could point the read at another host. These three values arrive from operator
+// flags and from the evidence row, which is remote data, so they are validated
+// here rather than trusted.
 func checkAWSArgs(region, logGroup, pattern string) error {
 	if !awsRegion.MatchString(region) {
 		return fmt.Errorf("%q is not an AWS region name", region)
@@ -234,44 +225,57 @@ func isHex(s string) bool {
 	return err == nil
 }
 
-// AWSRunner is the narrow slice of AWS this tool needs. It is an interface so
-// the sweep's region loop and the record parsing are testable without AWS.
+// AWSRunner is the narrow slice of AWS this tool needs: the messages of the log
+// events in one group and region that match the pattern, written from since
+// until until. A zero until leaves the window open. It is an interface so
+// the sweep's loops and the record parsing are testable without AWS.
 type AWSRunner interface {
-	FilterLogEvents(ctx context.Context, region, logGroup, pattern string, since time.Time) ([]byte, error)
+	FilterLogEvents(ctx context.Context, region, logGroup, pattern string, since, until time.Time) ([]string, error)
 }
 
-// CLIRunner reads CloudWatch through the aws command-line tool.
-//
-// The CLI rather than the AWS SDK, deliberately. This binary is an operator
-// tool run by hand against a live deployment, and the aws CLI is already a
-// prerequisite of this repo's deploy tooling, so it is configured on the
-// machine that runs the ledger. Linking the SDK instead would add its
-// credential, IMDS and SSO chain to the module that the Exchange and Broker
-// servers also build from, to save shelling out to a tool the operator already
-// has authenticated. Credentials come from the CLI's own resolution chain —
-// this tool passes none and hardcodes no profile.
-type CLIRunner struct{}
+// SDKRunner reads CloudWatch through the AWS SDK. Credentials come from the
+// SDK's default chain: on a workstation the operator's profile or SSO session,
+// in the public page's container the VM's instance role through the metadata
+// service. This tool passes none and hardcodes no profile. The configuration is
+// loaded on the first read, so a run that never reads the edge never loads it.
+type SDKRunner struct {
+	once sync.Once
+	cfg  aws.Config
+	err  error
+}
 
-func (CLIRunner) FilterLogEvents(
-	ctx context.Context, region, logGroup, pattern string, since time.Time,
-) ([]byte, error) {
+func (r *SDKRunner) FilterLogEvents(
+	ctx context.Context, region, logGroup, pattern string, since, until time.Time,
+) ([]string, error) {
 	if err := checkAWSArgs(region, logGroup, pattern); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "aws", "logs", "filter-log-events",
-		"--region", region,
-		"--log-group-name", logGroup,
-		"--filter-pattern", pattern,
-		"--start-time", fmt.Sprint(since.UnixMilli()),
-		"--output", "json")
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	stdout, err := cmd.Output()
-	if err != nil {
-		if strings.Contains(stderr.String(), "ResourceNotFoundException") {
-			return nil, errNoSuchLogGroup
-		}
-		return nil, fmt.Errorf("aws logs filter-log-events: %w: %s", err, strings.TrimSpace(stderr.String()))
+	r.once.Do(func() { r.cfg, r.err = config.LoadDefaultConfig(context.WithoutCancel(ctx)) })
+	if r.err != nil {
+		return nil, fmt.Errorf("load the AWS configuration: %w", r.err)
 	}
-	return stdout, nil
+	client := cloudwatchlogs.NewFromConfig(r.cfg, func(o *cloudwatchlogs.Options) { o.Region = region })
+	input := &cloudwatchlogs.FilterLogEventsInput{
+		LogGroupName:  aws.String(logGroup),
+		FilterPattern: aws.String(pattern),
+		StartTime:     aws.Int64(since.UnixMilli()),
+	}
+	if !until.IsZero() {
+		input.EndTime = aws.Int64(until.UnixMilli())
+	}
+	pages := cloudwatchlogs.NewFilterLogEventsPaginator(client, input)
+	var messages []string
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			if _, missing := errors.AsType[*types.ResourceNotFoundException](err); missing {
+				return nil, errNoSuchLogGroup
+			}
+			return nil, fmt.Errorf("filter log events: %w", err)
+		}
+		for _, event := range page.Events {
+			messages = append(messages, aws.ToString(event.Message))
+		}
+	}
+	return messages, nil
 }

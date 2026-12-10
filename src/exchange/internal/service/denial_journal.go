@@ -64,12 +64,12 @@ func attributeResolved(err error, entry repo.CatalogEntry) error {
 // the order in which the SDK checks signature and expiry. Every other error is
 // returned unchanged, and so is an expired offer whose resource has left the
 // catalog: with no entry there is no publisher to attribute it to.
-func (s *ExchangeService) attributeUnresolved(offer *forav1.Offer, err error) error {
+func (s *ExchangeService) attributeUnresolved(ctx context.Context, offer *forav1.Offer, err error) error {
 	var de *exchange.Error
 	if !errors.As(err, &de) || de.Kind != exchange.KindOfferExpired {
 		return err
 	}
-	entry, ok := s.entryForAuthenticOffer(offer)
+	entry, ok := s.entryForAuthenticOffer(ctx, offer)
 	if !ok {
 		return err
 	}

@@ -78,6 +78,11 @@ type fakeInval struct{ calls []string }
 
 func (f *fakeInval) Invalidate(s string) { f.calls = append(f.calls, s) }
 
+// servedAddresses answers every address at once.
+type servedAddresses struct{}
+
+func (servedAddresses) Await(context.Context, string) error { return nil }
+
 type fakeSlugs struct {
 	seq []string
 	i   int
@@ -111,6 +116,7 @@ func newHarness(t *testing.T, slugs ...string) harness {
 		Developers:  h.store,
 		Slugs:       &fakeSlugs{seq: slugs},
 		Invalidator: h.inval,
+		Addresses:   servedAddresses{},
 		Clock:       clock.NewDeterministic(time.Date(2026, 7, 21, 12, 0, 0, 0, time.UTC)),
 		BaseDomain:  "foramcp.org",
 	})

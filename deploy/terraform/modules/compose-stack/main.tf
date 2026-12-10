@@ -37,6 +37,13 @@ resource "random_password" "postgres" {
       error_message = "origin_hostname and origin_discovery_document must be set together (or both left null)."
     }
 
+    # The extra origin sites are served by the same publisher container, so
+    # they need the first origin, which is what turns that container on.
+    precondition {
+      condition     = var.origin_hostname != null || length(var.extra_origin_sites) == 0
+      error_message = "extra_origin_sites requires origin_hostname."
+    }
+
     # Same pairing rule for the onboarding preview service, and the same
     # failure otherwise: an empty `image:` at first boot.
     precondition {
@@ -272,9 +279,19 @@ locals {
   publisher_enabled   = var.origin_hostname != null
   # The origin's discovery document, by its path under /opt/fora, which
   # cloud-init writes and Caddy serves on the origin hostname.
-  origin_document_files = var.origin_discovery_document == null ? {} : {
-    "origin/fora.json" = var.origin_discovery_document
-  }
+  # Each extra origin site's document sits beside it, named after its hostname.
+  origin_document_files = merge(
+    var.origin_discovery_document == null ? {} : { "origin/fora.json" = var.origin_discovery_document },
+    { for host, doc in var.extra_origin_sites : "origin/${host}.json" => doc },
+  )
+  # Every origin hostname Caddy serves, with the file under /srv/origin that
+  # answers its /.well-known/fora.json.
+  origin_sites = merge(
+    var.origin_hostname == null ? {} : { (var.origin_hostname) = "fora.json" },
+    { for host, _ in var.extra_origin_sites : host => "${host}.json" },
+  )
+  # The publisher container's port each origin hostname forwards to.
+  origin_ports       = { for host in keys(local.origin_sites) : host => lookup(var.origin_publisher_ports, host, 80) }
   onboarding_enabled = var.onboarding_hostname != null
   # The previewed offer names this bundle's own Exchange unless told otherwise.
   onboarding_exchange_domain = coalesce(var.onboarding_exchange_domain, var.exchange_hostname)
@@ -291,6 +308,12 @@ locals {
   # Where cloud-init mounts caddy_data_volume_id, and so the host side of
   # Caddy's /data bind mount; null keeps /data in a named Docker volume.
   caddy_data_dir = var.caddy_data_volume_id == null ? null : "/var/lib/fora-caddy"
+
+  # The seat directory: seat key folders, seat proxy files, console
+  # credentials files and the Broker's seat registry. On the host, outside
+  # /opt/fora, because a rollout replaces /opt/fora and these files are
+  # written at run time by the seat setup command.
+  seat_dir = "/var/lib/fora/seats"
 
   # The registration schema crosses TWO encoding layers before it reaches the
   # Exchange, and each needs a different escape.
@@ -359,6 +382,10 @@ locals {
     onboarding_contact_recipients = join(",", var.onboarding_contact_recipients)
     onboarding_contact_from       = var.onboarding_contact_from
 
+    # The evidence page runs from the Broker image; one flag gates it.
+    ledger_enabled   = local.ledger_enabled
+    ledger_edge_logs = var.ledger_edge_logs
+
     # The console block, and the two Exchange settings that trust it, are
     # gated by one flag; the preconditions above guarantee the other console
     # inputs are set whenever the hostname is. The contributor host is passed
@@ -400,6 +427,9 @@ locals {
     terms_enabled         = local.terms_enabled
     importer_enabled      = local.importer_enabled
     caddy_data_dir        = local.caddy_data_dir
+    seat_dir              = local.seat_dir
+    seat_key_folders      = var.seat_key_folders
+    legal_path            = var.exchange_legal_path
     acme_eab_key_id       = var.acme_eab_key_id
     acme_eab_mac_key      = var.acme_eab_mac_key
 
@@ -430,10 +460,12 @@ locals {
     mcp_hostname        = local.mcp_hostname
     mcp_split           = local.mcp_split
     zitadel_hostname    = var.zitadel_hostname
-    origin_hostname     = var.origin_hostname
+    origin_sites        = local.origin_sites
+    origin_ports        = local.origin_ports
     origin_documents    = length(local.origin_document_files) > 0
     onboarding_hostname = var.onboarding_hostname
     console_hostname    = var.console_hostname
+    ledger_hostname     = var.ledger_hostname
     acme_email          = var.acme_email
     acme_staging        = var.acme_staging
     acme_ca             = var.acme_ca
@@ -488,11 +520,13 @@ locals {
     importer_key_json       = var.importer_key_json
     importer_units          = local.importer_units
     console_signing_key_pem = var.console_signing_key_pem
+    internal_tls_files      = local.internal_tls_files
     registry_server         = var.registry_server
     registry_username       = var.registry_username
     registry_password       = var.registry_password
     caddy_data_volume_id    = var.caddy_data_volume_id
     caddy_data_dir          = local.caddy_data_dir
+    seat_dir                = local.seat_dir
   })
 
   # A full-line comment in a rendered document: a line whose first non-blank

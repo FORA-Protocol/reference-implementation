@@ -161,7 +161,9 @@ func TestExecute_EmptyBodyIsDeliveredContent(t *testing.T) {
 	f.broker.executeResp = &forav1.BrokerTransactionResponse{
 		Ver:       helpers.ProtocolVersion,
 		Exchanges: []*forav1.ExchangeOutcome{{AgentIdentityHash: a.Thumbprint}},
-		Items:     []*forav1.TransactionResultItem{deliveredItem("offer-1", f.exchange.SignDelivery(t, edge.URLFor(a.Thumbprint)))},
+		Items: []*forav1.TransactionResultItem{
+			deliveredItem("offer-1", f.exchange.SignDelivery(t, edge.URLFor(a.Thumbprint))),
+		},
 	}
 
 	res := callExecuteRaw(t, f.connect(t, a.Token), map[string]any{

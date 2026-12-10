@@ -229,6 +229,16 @@ func (s *PublisherReadService) settled(
 	ctx context.Context, scope repo.PublisherScope, r *RevenueReport,
 ) (ledgerTally, error) {
 	tally := ledgerTally{buckets: make([]RevenueFigures, len(r.bounds)), total: zeroFigures()}
+	// The revenue is read under the same Seat the charges were taken on, built
+	// from the seat row the grant named.
+	tenant, err := s.tenants.ByID(ctx, scope.TenantID)
+	if err != nil {
+		return tally, exchange.Wrap(exchange.KindInternal, err, "read seat")
+	}
+	seat, serr := ledgerSeat(tenant)
+	if serr != nil {
+		return tally, serr
+	}
 	for i := range tally.buckets {
 		tally.buckets[i] = zeroFigures()
 	}
@@ -249,8 +259,8 @@ func (s *PublisherReadService) settled(
 		visit = func(st billing.Settlement) error { return f.hold(ctx, st) }
 		flush = func() error { return f.flush(ctx) }
 	}
-	err := s.ledger.OwnerSettlements(ctx, billing.SettlementQuery{
-		OwnerID: scope.PublisherID, Currency: r.Currency, From: r.Period.Start, To: r.Period.End,
+	err = s.ledger.OwnerSettlements(ctx, billing.SettlementQuery{
+		Seat: seat, OwnerID: scope.PublisherID, Currency: r.Currency, From: r.Period.Start, To: r.Period.End,
 	}, visit)
 	if err == nil {
 		err = flush()

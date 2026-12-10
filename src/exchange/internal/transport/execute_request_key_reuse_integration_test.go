@@ -42,7 +42,7 @@ func TestExecuteTransaction_RequestKeyReuseWithNewOfferRefused(t *testing.T) {
 	if _, err := executeSingleItem(t, h, idem, first); err != nil {
 		t.Fatalf("original execute must succeed: %v", err)
 	}
-	balAfterFirst, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterFirst, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after first: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestExecuteTransaction_RequestKeyReuseWithNewOfferRefused(t *testing.T) {
 	// No side effects from the refused reuse: no row under the new offer's
 	// derived key, and the balance still reflects exactly one charge.
 	assertNoTransaction(t, h, derivedTxKey(idem, second))
-	balAfterReuse, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterReuse, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after refused reuse: %v", err)
 	}

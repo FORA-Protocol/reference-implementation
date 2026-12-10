@@ -131,7 +131,7 @@ func TestNewBillingAdapter_SeedRejectsForeignCurrency(t *testing.T) {
 
 	// The well-formed USD entry in the same seed is kept: one bad entry must not
 	// discard the others.
-	kept, err := a.GetBalance(ctx, "agent-usd", billing.DemoCurrency)
+	kept, err := a.GetBalance(ctx, billing.Seat{}, "agent-usd", billing.DemoCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(agent-usd): %v", err)
 	}
@@ -141,7 +141,7 @@ func TestNewBillingAdapter_SeedRejectsForeignCurrency(t *testing.T) {
 	}
 
 	// The EUR entry is absent entirely, not present with a coerced currency.
-	if _, err := a.GetBalance(ctx, "agent-eur", billing.DemoCurrency); err == nil {
+	if _, err := a.GetBalance(ctx, billing.Seat{}, "agent-eur", billing.DemoCurrency); err == nil {
 		t.Error("agent-eur has a balance; the EUR seed entry must be skipped")
 	}
 

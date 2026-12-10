@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo Music Catalog</title>
+<style>
+  /* The demo home page's colors and fonts, so both sites look alike; the content is wider here, for the table. */
+  body { margin: 0; font-family: Georgia, "Times New Roman", serif; background: #faf8f4; color: #2b2b2b; }
+  header { background: #1f3a5f; color: #ffffff; padding: 2rem 1.5rem; }
+  header h1 { margin: 0 0 0.3rem; font-size: 1.8rem; }
+  header p { margin: 0; opacity: 0.85; }
+  main { max-width: 64rem; margin: 0 auto; padding: 1.5rem; }
+  section { margin-bottom: 2rem; }
+  h2 { border-bottom: 2px solid #d8cfc0; padding-bottom: 0.3rem; }
+  section p { margin-top: 0.4rem; }
+  .table-wrap { overflow-x: auto; }
+  table.tracks { border-collapse: collapse; font-size: 0.78rem; width: 100%; }
+  table.tracks th, table.tracks td { border-bottom: 1px solid #d8cfc0; padding: 0.4rem 0.35rem; text-align: left; vertical-align: top; }
+  table.tracks th { background: #eee7da; }
+  table.tracks td:first-child { min-width: 14rem; font-size: 0.9rem; }
+  a { color: #1f3a5f; }
+  footer { max-width: 64rem; margin: 0 auto; padding: 0 1.5rem 2rem; font-size: 0.85rem; color: #6b6b6b; border-top: 1px solid #d8cfc0; }
+  code { background: #eee7da; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em; }
+  /* This page's own parts: the search form, the pager and a track's details. */
+  form.search { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.6rem 1rem; margin-bottom: 1rem; }
+  form.search label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 0.2rem; }
+  form.search .wide { grid-column: 1 / -1; }
+  form.search input, form.search select { font: inherit; padding: 0.3rem; border: 1px solid #c9bfae; border-radius: 3px; background: #ffffff; }
+  .range { display: flex; gap: 0.3rem; }
+  .range input { width: 100%; min-width: 0; }
+  .pager { display: flex; align-items: center; gap: 0.8rem; margin: 0.8rem 0; flex-wrap: wrap; }
+  .pager button { font: inherit; padding: 0.3rem 0.8rem; }
+  summary { cursor: pointer; }
+  summary .by { color: #555; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 0.8rem; margin: 0.6rem 0; }
+  /* Two label-value pairs per row once the block is wide enough; a long value keeps a row of its own. */
+  @media (min-width: 60rem) { dl { grid-template-columns: repeat(2, max-content 1fr); } }
+  dt.wide { grid-column: 1; }
+  dt.wide + dd { grid-column: 2 / -1; }
+  dt { color: #555; }
+  dt code { display: block; width: fit-content; margin-top: 0.1rem; font-size: 0.75em; color: #7a7a7a; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  button.copy { font: inherit; font-size: 0.8rem; line-height: 1; padding: 0.15rem 0.3rem; margin-left: 0.4rem; border: 1px solid #c9bfae; border-radius: 3px; background: #ffffff; color: #1f3a5f; cursor: pointer; vertical-align: middle; }
+  button.copy svg { vertical-align: -0.15em; }
+  .offers { padding-left: 1.1rem; margin: 0.3rem 0; }
+  .offers li { margin-bottom: 0.4rem; }
+  .note { color: #6b6b6b; font-size: 0.8rem; }
+  details audio { display: block; width: 100%; max-width: 22rem; margin: 0.5rem 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Demo Music Catalog</h1>
+  <p>Tracks from the Free Music Archive, sold to AI agents through FORA with fictional demo offers.</p>
+</header>
+<main>
+  <section>
+    <h2>How a license is bought</h2>
+    <p>An AI agent searches this catalog through FORA, reads the offers of a track and buys the one that fits its use. The agent receives a signed address for the audio, and the site's edge delivers the file only to that address. A person cannot buy here: this page shows what the catalog holds and what an agent can search by.</p>
+    <p>The offers are demo examples paid with test money, and they grant no real rights. Each track keeps its own Creative Commons or public-domain license. <a href="https://fora-protocol.org/getting-started/live-demo-music/">Live Demo: Music</a> shows an agent finding a track and buying two different licenses to it.</p>
+  </section>
+  <section>
+    <h2>Search the catalog</h2>
+    <form class="search" id="search">
+      <label class="wide">Title, artist or album <input type="search" name="q" autocomplete="off"></label>
+      <label>Genre <select name="genre"><option value="">Any</option></select></label>
+      <label>Mood (energy) <select name="energy"><option value="">Any</option><option>low</option><option>medium</option><option>high</option></select></label>
+      <label>Instrument <select name="instrument"><option value="">Any</option></select></label>
+      <label>Vocals <select name="vocals"><option value="">Any</option><option value="yes">With vocals</option><option value="no">Instrumental</option><option value="unknown">Not known</option></select></label>
+      <label>BPM <span class="range"><input type="number" name="bpmMin" min="0" placeholder="from"><input type="number" name="bpmMax" min="0" placeholder="to"></span></label>
+      <label>Track length, minutes <span class="range"><input type="number" name="lenMin" min="0" step="0.5" placeholder="from"><input type="number" name="lenMax" min="0" step="0.5" placeholder="to"></span></label>
+    </form>
+    <div class="pager">
+      <button type="button" id="prev">Previous</button>
+      <span id="status" role="status"></span>
+      <button type="button" id="next">Next</button>
+    </div>
+    <div class="table-wrap">
+      <table class="tracks">
+        <thead><tr><th>Track (open for its fields and offers)</th><th>Genre</th><th>Mood</th><th>BPM</th><th>Length</th><th>Vocals</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="6">Loading the catalog&hellip;</td></tr></tbody>
+      </table>
+    </div>
+    <p class="note">Each sold file, and each clip the player plays, is the dataset's 30-second excerpt of the track. The length column and filter use the full track's length.</p>
+  </section>
+</main>
+<footer>
+  <p>Audio and metadata from the Free Music Archive dataset (FMA). ISRC and UPC codes marked demo-generated are invented for this demo and identify nothing outside it.</p>
+</footer>
+<template id="copy-icon"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></template>
+<script>
+"use strict";
+const PAGE = 50;
+const form = document.getElementById("search");
+const rows = document.getElementById("rows");
+const statusLine = document.getElementById("status");
+const prev = document.getElementById("prev");
+const next = document.getElementById("next");
+let catalog = null;
+let matches = [];
+let page = 0;
+
+// Builds an element from text only, so no catalog value is ever parsed as HTML.
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+  for (const c of children) node.append(c);
+  return node;
+}
+const link = (href, text) => el("a", { href }, text);
+const site = (path) => location.origin + path;
+const minutes = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+// A person reads the label; the key under it is the name an agent searches by.
+const LABELS = {
+  "music.title": "Title", "music.artist": "Artist", "music.release_title": "Album",
+  "music.release_date": "Release date", "music.version": "Version", "music.genre": "Genre",
+  "music.subgenres": "Subgenres", "music.themes": "Themes", "music.mood": "Mood",
+  "music.energy": "Energy", "music.bpm": "BPM", "music.duration_seconds": "Clip length, seconds",
+  "music.instruments": "Instruments", "music.vocals": "Vocals", "music.language": "Language",
+  "music.contributors": "Contributors", "music.parental_warning": "Parental warning",
+  "music.suitable_for": "Suitable for", "music.isrc": "ISRC", "music.upc": "UPC",
+  "music.proprietary_ids": "Catalog IDs", "music.p_line": "Recording copyright (P)",
+  "music.c_line": "Composition copyright (C)",
+};
+const vocals = (m) => (!("music.vocals" in m) ? "not known" : m["music.vocals"] ? "yes" : "no");
+
+function message(text) {
+  rows.replaceChildren(el("tr", {}, el("td", { colspan: "6" }, text)));
+}
+
+function fieldValue(key, value, track) {
+  let text;
+  if (key === "music.contributors") text = value.map((c) => `${c.name} (${c.role})`).join(", ");
+  else if (Array.isArray(value)) text = value.join(", ") || "none";
+  else if (typeof value === "boolean") text = value ? "yes" : "no";
+  else text = String(value);
+  if (track.demo_generated.includes(key)) text += " (demo-generated)";
+  return text;
+}
+
+// An offer's name is the section of the license document it applies.
+function offerName(term) {
+  const notice = term.obligations.find((o) => o.kind === "notice");
+  const found = notice && /Apply the (.+?) section/.exec(notice.detail);
+  return found ? found[1] : "Offer";
+}
+
+const WHEN = { on_use: "Applies on use", on_distribution: "Applies on distribution" };
+const when = (o) => WHEN[o.trigger] || `Applies ${o.trigger}`;
+// The notice opens by naming the offer's section and price, which the offer's
+// heading already shows; the rest of it is the offer's own condition.
+const noticeText = (o) => o.detail.replace(/^Apply the .+? section of the referenced document \([^)]*\)\.\s*/, "");
+
+// Every obligation of every offer is shown. The attribution obligation is the
+// same in all offers (the track's attribution plus one fixed sentence), so it
+// is shown once, under the offers; the others are shown in their offer.
+function offers(track) {
+  const list = el("ol", { class: "offers" }, ...catalog.terms.map((term) => {
+    const p = term.pricing;
+    const own = term.obligations.filter((o) => o.kind !== "attribution").map((o) =>
+      el("div", { class: "note" }, `${when(o)}: ${o.kind === "notice" ? noticeText(o) : o.detail}`));
+    return el("li", {},
+      el("strong", {}, `${offerName(term)}: ${p.currency} ${p.rate}`),
+      el("div", {}, `For ${term.user_types.join(", ")}; allows ${term.functions.join(", ")}; prohibits ${term.prohibited_functions.join(", ")}.`),
+      ...own);
+  }));
+  const attribution = catalog.terms[0].obligations.find((o) => o.kind === "attribution");
+  const shared = el("p", { class: "note" },
+    `Every offer requires this attribution (${when(attribution).toLowerCase()}): ${track.attribution}${catalog.attribution_suffix}`);
+  return [list, shared];
+}
+
+// Copies the text; the button says so for a moment.
+function copyButton(text, what) {
+  const icon = () => document.getElementById("copy-icon").content.cloneNode(true);
+  const button = el("button", { type: "button", class: "copy", title: `Copy the ${what}`, "aria-label": `Copy the ${what}` }, icon());
+  button.addEventListener("click", () => navigator.clipboard.writeText(text)
+    .then(() => { button.replaceChildren("Copied"); setTimeout(() => button.replaceChildren(icon()), 1500); })
+    .catch(() => button.replaceChildren("Copy failed")));
+  return button;
+}
+
+function details(track) {
+  const m = track.music;
+  const fields = el("dl", {});
+  // Every field of the profile, in the label table's order, so a person sees what an
+  // agent can search by even when this track does not set it; a key the table does
+  // not list comes last.
+  const keys = [...Object.keys(LABELS), ...Object.keys(m).filter((k) => !(k in LABELS)).sort()];
+  for (const key of keys) {
+    const value = key in m ? fieldValue(key, m[key], track) : el("span", { class: "note" }, "n/a");
+    fields.append(el("dt", {}, LABELS[key] || key, el("code", {}, key)), el("dd", {}, value));
+  }
+  const lic = track.source_license;
+  const uri = site(track.path);
+  // The track's own rows are long values, so each keeps a row of its own.
+  const wide = (label) => el("dt", { class: "wide" }, label);
+  fields.append(
+    wide("Resource URI"), el("dd", {}, el("code", {}, uri), copyButton(uri, "resource URI")),
+    wide("Attribution"), el("dd", {}, track.attribution),
+    wide("Source license"), el("dd", {}, link(lic.uri, lic.name)),
+    wide("Offers license"), el("dd", {}, link(site(catalog.license.path), catalog.license.name)),
+    wide("On FMA"), el("dd", {}, link(track.fma_url, track.fma_url)));
+  return el("details", {},
+    el("summary", {}, m["music.title"], el("span", { class: "by" }, ` by ${m["music.artist"]}`),
+      m["music.release_title"] ? el("span", { class: "by" }, `, from ${m["music.release_title"]}`) : ""),
+    // The clip itself, from the licensed path: the edge refuses AI bots there
+    // and lets a person's browser through. Nothing loads until play is pressed.
+    el("audio", { controls: "", preload: "none", src: track.path }),
+    fields, el("strong", {}, "Offers"), ...offers(track));
+}
+
+function row(track) {
+  const m = track.music;
+  return el("tr", {},
+    el("td", {}, details(track)),
+    el("td", {}, m["music.genre"] || ""),
+    el("td", {}, m["music.energy"] || ""),
+    el("td", {}, m["music.bpm"] === undefined ? "" : String(m["music.bpm"])),
+    el("td", {}, minutes(track.source_duration_seconds)),
+    el("td", {}, vocals(m)));
+}
+
+function render() {
+  const pages = Math.max(1, Math.ceil(matches.length / PAGE));
+  page = Math.min(page, pages - 1);
+  const shown = matches.slice(page * PAGE, (page + 1) * PAGE);
+  if (shown.length) rows.replaceChildren(...shown.map(row));
+  else message("No track matches the search.");
+  statusLine.textContent = `${matches.length} of ${catalog.tracks.length} tracks match. Page ${page + 1} of ${pages}.`;
+  prev.disabled = page === 0;
+  next.disabled = page >= pages - 1;
+}
+
+// Every filter that has a value narrows the result; an empty one does not.
+function search() {
+  const f = Object.fromEntries(new FormData(form));
+  const words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const num = (v) => (v === "" ? null : Number(v));
+  const [bpmMin, bpmMax, lenMin, lenMax] = [f.bpmMin, f.bpmMax, f.lenMin, f.lenMax].map(num);
+  matches = catalog.tracks.filter((t) => {
+    const m = t.music;
+    const text = [m["music.title"], m["music.artist"], m["music.release_title"] || ""].join(" ").toLowerCase();
+    if (!words.every((w) => text.includes(w))) return false;
+    if (f.genre && m["music.genre"] !== f.genre) return false;
+    if (f.energy && m["music.energy"] !== f.energy) return false;
+    if (f.instrument && !(m["music.instruments"] || []).includes(f.instrument)) return false;
+    if (f.vocals && vocals(m) !== { yes: "yes", no: "no", unknown: "not known" }[f.vocals]) return false;
+    const bpm = m["music.bpm"];
+    if ((bpmMin !== null || bpmMax !== null) && bpm === undefined) return false;
+    if (bpmMin !== null && bpm < bpmMin) return false;
+    if (bpmMax !== null && bpm > bpmMax) return false;
+    const len = t.source_duration_seconds / 60;
+    if (lenMin !== null && len < lenMin) return false;
+    if (lenMax !== null && len > lenMax) return false;
+    return true;
+  });
+  page = 0;
+  render();
+}
+
+function fillOptions(name, values) {
+  const select = form.elements[name];
+  for (const v of [...new Set(values)].sort()) select.append(el("option", {}, v));
+}
+
+// One clip at a time: starting a player pauses the others.
+document.addEventListener("play", (e) => {
+  for (const a of document.querySelectorAll("audio")) if (a !== e.target) a.pause();
+}, true);
+form.addEventListener("input", search);
+form.addEventListener("submit", (e) => e.preventDefault());
+prev.addEventListener("click", () => { page -= 1; render(); });
+next.addEventListener("click", () => { page += 1; render(); });
+prev.disabled = next.disabled = true;
+
+fetch("/feed/index.json")
+  .then((r) => {
+    if (!r.ok) throw new Error(`the server answered ${r.status}`);
+    return r.json();
+  })
+  .then((index) => {
+    catalog = index;
+    fillOptions("genre", index.tracks.map((t) => t.music["music.genre"]).filter(Boolean));
+    fillOptions("instrument", index.tracks.flatMap((t) => t.music["music.instruments"] || []));
+    search();
+  })
+  .catch((err) => message(`The catalog could not be loaded (${err.message}). Reload the page to try again.`));
+</script>
+</body>
+</html>

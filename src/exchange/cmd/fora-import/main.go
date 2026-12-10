@@ -1,13 +1,22 @@
-// Command fora-import imports and refreshes the catalog of every listing the
-// seat has made import-eligible: ACTIVE, with a sitemap URL recorded at
-// registration. For each listing it builds the license terms the publisher's
-// licensing produces in the deployment's denomination, walks the sitemap
-// within the configured limits, builds one entry per offered page carrying
-// those terms, leaves out the pages another source pushed unless the listing
-// lets the import take them over, and pushes the rest through the signed
+// Command fora-import imports and refreshes the catalog of every listing that
+// an active tenant of the deployment has made import-eligible: ACTIVE, with a
+// sitemap URL recorded at registration. It reads the tenants from the Exchange
+// database. A tenant that is pending or suspended is skipped with one
+// importer.seat.skipped line naming its status: nothing is sent for it, and
+// its listings keep their last outcome.
+//
+// For each listing it builds the license terms the publisher's licensing
+// produces in the deployment's denomination, walks the sitemap within the
+// configured limits, builds one entry per offered page carrying those terms,
+// leaves out the pages another source pushed unless the listing lets the
+// import take them over, and pushes the rest through the signed
 // CatalogService.PushResources path as the operator's contributor identity,
-// then records the outcome on the listing. Listings are processed one after
-// another; one listing's failure does not stop the next.
+// then records the outcome on the listing. One contributor key signs for every
+// tenant. Each push goes to the listing's tenant at its own hostname,
+// https://<tenant domain>, so the Host selects the tenant and the push names
+// that domain as its recipient. Listings are processed one after another; one
+// listing's failure does not stop the next listing or the next tenant. A
+// tenant whose hostname does not answer leaves its listing unconfirmed.
 //
 // Runs never overlap. The run takes a session-level advisory lock on the
 // Exchange database and holds it for the whole run; a second invocation that
@@ -19,27 +28,24 @@
 // every eligible listing is complete, or when the run was skipped on lock
 // contention; non-zero when any listing is failed, partial or unconfirmed, or
 // when an outcome could not be recorded. Every listing outcome is logged as
-// one structured line carrying the six counts and the reason, never the key
-// or any signed request material.
+// one structured line carrying the listing's tenant_id, the six counts and the
+// reason, never the key or any signed request material.
 //
 // The run itself is importer.RunAll. This command reads its configuration
 // from the environment, runs it, and turns the result into the exit status.
 //
 // Configuration is environment only, read once at start:
 //
-//	EXCHANGE_DSN               Exchange database (the same value the server uses)
-//	EXCHANGE_DOMAIN            the seat's own hostname (the same value the server uses)
-//	IMPORT_EXCHANGE_URL        where the Exchange is dialled, e.g. https://exchange.example
-//	IMPORT_EXCHANGE_RECIPIENT  override of the recipient domain, only behind a port mapping
-//	IMPORT_KEY_FILE            the contributor keypair JSON; its kid is the contributor hostname
-//	IMPORT_REQUEST_TIMEOUT     one sitemap fetch (default 10s)
-//	IMPORT_MAX_DOC_BYTES       one sitemap document (default 1048576)
-//	IMPORT_MAX_DOCUMENTS       sitemap documents per listing (default 100)
-//	IMPORT_MAX_RESOURCES       unique pages per listing (default 10000)
-//	IMPORT_LISTING_TIMEOUT     walk plus submission for one listing (default 5m)
-//	EXCHANGE_TERMS_CURRENCY    the currency terms are priced in (the same value the server uses)
-//	EXCHANGE_TERMS_UNIT        the metering unit of a per-unit term (the same value the server uses)
-//	EXCHANGE_LOG_LEVEL         as for the server
+//	EXCHANGE_DSN                  Exchange database (the same value the server uses)
+//	IMPORT_KEY_FILE               the contributor keypair JSON; its kid is the contributor hostname
+//	IMPORT_REQUEST_TIMEOUT        one sitemap fetch (default 10s)
+//	IMPORT_MAX_DOC_BYTES          one sitemap document (default 1048576)
+//	IMPORT_MAX_DOCUMENTS          sitemap documents per listing (default 100)
+//	IMPORT_MAX_RESOURCES          unique pages per listing (default 10000)
+//	IMPORT_LISTING_TIMEOUT        walk plus submission for one listing (default 5m)
+//	EXCHANGE_TERMS_CURRENCY       the currency terms are priced in (the same value the server uses)
+//	EXCHANGE_TERMS_UNIT           the metering unit of a per-unit term (the same value the server uses)
+//	EXCHANGE_LOG_LEVEL            as for the server
 package main
 
 import (
@@ -62,13 +68,12 @@ func configFromEnv() importer.Config {
 	documents, _ := runhttp.EnvInt64("IMPORT_MAX_DOCUMENTS", sitemapwalk.DefaultMaxDocuments, 1_000_000)
 	resources, _ := runhttp.EnvInt64("IMPORT_MAX_RESOURCES", sitemapwalk.DefaultMaxResources, 10_000_000)
 	return importer.Config{
-		DSN:               runhttp.EnvOr("EXCHANGE_DSN", ""),
-		ExchangeDomain:    runhttp.EnvTrimmed("EXCHANGE_DOMAIN"),
-		ExchangeURL:       runhttp.EnvTrimmed("IMPORT_EXCHANGE_URL"),
-		ExchangeRecipient: runhttp.EnvTrimmed("IMPORT_EXCHANGE_RECIPIENT"),
-		KeyPath:           runhttp.EnvTrimmed("IMPORT_KEY_FILE"),
-		RequestTimeout:    runhttp.EnvDuration("IMPORT_REQUEST_TIMEOUT", 10*time.Second),
-		ListingTimeout:    runhttp.EnvDuration("IMPORT_LISTING_TIMEOUT", 5*time.Minute),
+		DSN:     runhttp.EnvOr("EXCHANGE_DSN", ""),
+		KeyPath: runhttp.EnvTrimmed("IMPORT_KEY_FILE"),
+		// Every sitemap is a URL a publisher named, so it is read through the
+		// SSRF-guarded client: https only, no internal address.
+		Fetch:          sitemapwalk.NewClient(runhttp.EnvDuration("IMPORT_REQUEST_TIMEOUT", 10*time.Second)),
+		ListingTimeout: runhttp.EnvDuration("IMPORT_LISTING_TIMEOUT", 5*time.Minute),
 		Limits: sitemapwalk.Limits{
 			MaxDocBytes:  docBytes,
 			MaxDocuments: int(documents),

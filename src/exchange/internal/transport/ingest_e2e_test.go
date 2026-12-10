@@ -17,6 +17,7 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/catalogfeed"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/ingest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/ingest/ingesttest"
 )
@@ -295,8 +296,11 @@ func TestIngest_PushCrossesTrailerlessProxy(t *testing.T) {
 	kid, priv := registerContributor(t, h)
 	publisherTenant := seedSiteForDomain(t, h, ingestDomain)
 
-	proxy := httptest.NewServer(forwardWithoutTrailers(h.server.URL))
+	// The client keeps addressing the seat's hostname, which now routes to the
+	// proxy; the proxy reaches the Exchange's listener directly.
+	proxy := httptest.NewServer(forwardWithoutTrailers(exchangetest.ListenerURL(h.server)))
 	defer proxy.Close()
+	exchangetest.RouteHost(harnessExchangeDomain, proxy)
 
 	entries := []*forav1.ResourceEntry{{
 		Domain: ingestDomain, Path: "/article/behind-proxy",
@@ -307,7 +311,7 @@ func TestIngest_PushCrossesTrailerlessProxy(t *testing.T) {
 	}}
 
 	report, err := ingest.PushEntries(h.ctx,
-		mustCatalogClient(t, proxy.URL, kid, priv), pushTarget(publisherTenant, kid), entries)
+		mustCatalogClient(t, h.server.URL, kid, priv), pushTarget(publisherTenant, kid), entries)
 	if err != nil {
 		t.Fatalf("push through trailer-dropping proxy: %v", err)
 	}

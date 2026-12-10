@@ -254,16 +254,27 @@
             <template x-for="s in edgeSteps" :key="s.id">
               <div>
                 <template x-for="cmd in (s.commands || [])" :key="cmd.label">
-                  <div class="cmd">
-                    <span class="cmd-label" x-text="cmd.label"></span>
-                    <pre class="codebox" x-show="cmd.run"><code x-text="cmd.run"></code></pre>
-                    <span class="cmd-expect" x-show="cmd.expect" x-text="cmd.expect"></span>
-                  </div>
+                  {{template "edge-command"}}
                 </template>
                 <p class="text-secondary small mb-0 mt-2" x-show="s.note" x-text="s.note"></p>
               </div>
             </template>
           </details>
+          <!-- Shown after the domain is verified too: a publisher who keeps
+               their bot protection on adds this rule only then. -->
+          <template x-for="s in edgeSteps" :key="s.id">
+            <div>
+              <template x-if="s.zone_security">
+                <details class="steps">
+                  <summary x-text="s.zone_security.title"></summary>
+                  <p class="text-secondary small mb-0 mt-2" x-text="s.zone_security.summary"></p>
+                  <template x-for="cmd in (s.zone_security.commands || [])" :key="cmd.label">
+                    {{template "edge-command"}}
+                  </template>
+                </details>
+              </template>
+            </div>
+          </template>
           <p class="task-status" :class="packageDone && 'done'" x-show="checkedAt && connection.package.status"
              x-text="'Checked at ' + checkedAt + '. ' + connection.package.status"></p>
           <!-- Once the package answers, the two things it does; until then,
@@ -326,3 +337,15 @@
 <script src="/static/wizard-connect.js"></script>
 <script src="/static/wizard.js"></script>
 {{end}}
+
+{{define "edge-command"}}
+{{- /* One command as the last step draws it, inside a loop that names it
+       cmd: its label, the code to paste when there is one, and what to
+       expect. The deploy commands and the zone-security part both draw
+       their commands with it. */ -}}
+<div class="cmd">
+  <span class="cmd-label" x-text="cmd.label"></span>
+  <pre class="codebox" x-show="cmd.run"><code x-text="cmd.run"></code></pre>
+  <span class="cmd-expect" x-show="cmd.expect" x-text="cmd.expect"></span>
+</div>
+{{- end}}

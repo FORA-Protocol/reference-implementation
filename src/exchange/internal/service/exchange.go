@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"math/big"
 	"time"
@@ -21,11 +22,12 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // ExchangeConfig bundles wiring knobs for the service.
 type ExchangeConfig struct {
-	Exchange     string        // canonical exchange domain (echoed in ResourceResponse)
 	OfferTTL     time.Duration // default DefaultOfferTTL
 	URLTTL       time.Duration // default DefaultURLTTL
 	ReportWindow time.Duration // default 24h
@@ -33,14 +35,6 @@ type ExchangeConfig struct {
 	// same list published in WellKnownManifest.supported_profiles). It gates
 	// which profiles DiscoverResources will project (ADR-014).
 	SupportedProfiles []string
-	// DefaultTenantDomain names the single tenant a Register call reads its
-	// activate_new_agents_by_default policy from (ADR-021 §5 decision 1). The
-	// RegisterRequest carries no tenant field and billing_ref is per-Exchange, so
-	// v1 resolves one default tenant by domain at construction time rather than
-	// from the request. Populated in cmd/server from EXCHANGE_DEFAULT_TENANT
-	// (falling back to EXCHANGE_DOMAIN); handling per-publisher activation defaults
-	// is deferred past v1.
-	DefaultTenantDomain string
 	// LedgerCurrencies are the currencies this deployment bills in (ISO 4217
 	// alpha), in configuration order. There is deliberately NO default:
 	// cmd/server threads the selected billing backend's currencies here, and the
@@ -60,17 +54,20 @@ type ExchangeConfig struct {
 	// process. A currency absent from the map, and an entry of zero, both mean
 	// no grant in that currency; nil or empty disables the grant entirely.
 	//
-	// It is configuration, not seat state, so it applies from the first
-	// Register whenever the default seat was created: a seat inserted after the
+	// It is the environment's value. A seat whose default_agent_credits column
+	// is set grants that instead (TenantSettings); a seat whose column is NULL
+	// grants this one, whenever the seat was created: a seat inserted after the
 	// process started grants it exactly like one that existed at boot.
 	// Server-side commercial term, never on the wire.
 	DefaultAgentCredits map[string]*big.Rat
-	// TermsDigest is the digest of the licensing terms this Exchange currently
-	// publishes — the SAME value the manifest serves as
+	// TermsDigest is the environment's digest of the licensing terms — the SAME
+	// value a seat whose terms_digest column is NULL serves as
 	// WellKnownManifest.terms_digest, threaded from the one place the operator's
-	// registration settings are read. Publishing a digest is what switches the
-	// Register terms gate on: a registration must then name this exact digest, and
-	// one that names a different digest or none is refused as stale. Empty means
+	// registration settings are read. A seat whose column is set publishes and
+	// enforces its own digest instead (TenantSettings). Publishing a digest is
+	// what switches the Register terms gate on: a registration must then name
+	// this exact digest, and one that names a different digest or none is
+	// refused as stale. Empty means
 	// no terms are versioned, so a submitted digest is ignored and none is
 	// recorded — the behaviour every deployment had before terms versioning
 	// existed.
@@ -124,7 +121,7 @@ type ExchangeService struct {
 	// chain must be rooted in; see delegation_gate.go.
 	subscriptions repo.SubscriptionTrustRepo
 	billing       billing.Adapter
-	offerSigner   *signing.Ed25519Signer
+	keys          tenantkeys.Resolver
 	keyStore      signing.KeyStore
 	clk           clock.Clock
 	cfg           ExchangeConfig
@@ -189,8 +186,13 @@ type ExchangeDeps struct {
 	// gates any term; nil hides every gated term.
 	Subscriptions repo.SubscriptionTrustRepo
 	Billing       billing.Adapter
-	OfferSigner   *signing.Ed25519Signer
-	KeyStore      signing.KeyStore
+	// Keys are every seat's Ed25519 keys: the one that signs its offers and
+	// delivery URLs, and every key a presented offer may carry.
+	Keys tenantkeys.Resolver
+	// KeyStore resolves the RSA key a seat's AWS_CLOUDFRONT_RSA sites are
+	// signed with, by the seat's rsa_key_ref. The service reads no Ed25519 key
+	// from it: those come from Keys.
+	KeyStore signing.KeyStore
 	// SoR is the account System of Record the Register flow and the paid charge
 	// path's active-flag gate depend on (ADR-021 D2/D4). The boot path
 	// (cmd/server) threads the selected adapter here — in production wrapped in
@@ -257,7 +259,7 @@ func NewExchangeService(d ExchangeDeps) *ExchangeService {
 		feeOverrides:  d.FeeOverrides,
 		subscriptions: d.Subscriptions,
 		billing:       d.Billing,
-		offerSigner:   d.OfferSigner,
+		keys:          d.Keys,
 		keyStore:      d.KeyStore,
 		clk:           clk,
 		cfg:           d.Config.withDefaults(),
@@ -268,14 +270,6 @@ func NewExchangeService(d ExchangeDeps) *ExchangeService {
 		audit:         d.Audit,
 	}
 }
-
-// ExchangeDomain reports this Exchange's published identity — the domain it
-// stamps into the offers it issues and serves its manifest under. It exists so
-// the transport can name the refusing Exchange on a transaction denial without
-// reading the environment a second time or being wired with the value
-// separately: a denial that named a different domain than the offers it refuses
-// would be worse than one that named none.
-func (s *ExchangeService) ExchangeDomain() string { return s.cfg.Exchange }
 
 // DiscoverResources resolves URIs against the catalog, signs offers, returns
 // them grouped per URI:
@@ -302,18 +296,35 @@ func (s *ExchangeService) DiscoverResources(
 	if len(uris) == 0 {
 		return nil, exchange.Newf(exchange.KindInvalidRequest, "at least one uri required")
 	}
+	tenant, serr := selectedTenant(ctx)
+	if serr != nil {
+		return nil, serr
+	}
+	// Discovery issues offers, so it is new business.
+	if err := tenantmap.AdmitNewBusiness(ctx); err != nil {
+		return nil, err
+	}
 	snap := s.catalog.Snapshot()
-	// Only project profiles the Exchange advertises (single source of truth =
-	// cfg.SupportedProfiles == WellKnownManifest.supported_profiles).
-	profiles := effectiveProfiles(req.GetSupportedProfiles(), s.cfg.SupportedProfiles)
 	// What this request proved for subscription-gated terms, decided once from
-	// the verified transport identity; see delegation_gate.go.
+	// the verified transport identity; see delegation_gate.go. The gate also
+	// carries the selected seat's domain, which every offer names, and the
+	// profiles to project: only those the Exchange advertises (single source of
+	// truth = cfg.SupportedProfiles == WellKnownManifest.supported_profiles).
+	keys, kerr := s.selectedKeys(ctx)
+	if kerr != nil {
+		return nil, kerr
+	}
 	gate := s.newDiscoveryGate(ctx, req.GetRequester())
+	gate.exchange = tenant.Domain
+	gate.signer = keys.Signer()
+	gate.profiles = effectiveProfiles(req.GetSupportedProfiles(), s.cfg.SupportedProfiles)
 	flatOffers := make([]*forav1.Offer, 0, len(uris))
 	groups := make([]*forav1.OfferGroup, 0, len(uris))
 	for _, uri := range uris {
-		entry, verdict := snap.Lookup(uri)
-		group, groupOffers, err := s.groupFor(uri, entry, verdict, req.GetRequester(), gate, profiles)
+		// Another seat's resource is not in this seat's index, so it is answered
+		// as a miss, the same answer an unknown URI gets.
+		entry, verdict := snap.Lookup(tenant.ID, uri)
+		group, groupOffers, err := s.groupFor(uri, entry, verdict, req.GetRequester(), gate)
 		if err != nil {
 			return nil, err
 		}
@@ -322,7 +333,7 @@ func (s *ExchangeService) DiscoverResources(
 	}
 	resp := &forav1.ResourceResponse{
 		Ver:         helpers.ProtocolVersion,
-		Exchange:    s.cfg.Exchange,
+		Exchange:    tenant.Domain,
 		Offers:      flatOffers,
 		OfferGroups: groups,
 	}
@@ -369,12 +380,15 @@ func (s *ExchangeService) logBillingRecordFailed(ctx context.Context, txID, bill
 // request again. ErrUnknownBillingID is treated as a successful no-op
 // (idempotent — Release was already called or the reservation was already
 // consumed by Record). An empty billingID means no reservation was ever taken
-// (the price-zero free path, ADR-009 D2), so there is nothing to release.
-func (s *ExchangeService) releaseHold(ctx context.Context, billingID, idempotencyKey, reason string) {
+// (the price-zero free path, ADR-009 D2), so there is nothing to release. seat
+// is the seat that took the hold.
+func (s *ExchangeService) releaseHold(
+	ctx context.Context, seat billing.Seat, billingID, idempotencyKey, reason string,
+) {
 	if hasNoReservation(billingID) {
 		return
 	}
-	err := s.billing.Release(ctx, billingID, idempotencyKey)
+	err := s.billing.Release(ctx, seat, billingID, idempotencyKey)
 	if err != nil && !errors.Is(err, billing.ErrUnknownBillingID) {
 		// Through the request-scoped logger so the line carries request_id
 		// for correlation, same rationale as logOutcome. The message
@@ -399,6 +413,8 @@ type resolvedOffer struct {
 	entry               repo.CatalogEntry
 	pricing             PricingDoc
 	offerCanonicalBytes []byte
+	// offerKey is the seat key that verified the offer's signature.
+	offerKey ed25519.PublicKey
 }
 
 // resolveOfferForTx verifies the PRESENTED reflected Offer statelessly, then
@@ -419,14 +435,24 @@ type resolvedOffer struct {
 //     what it signed; catalog price drift between discover and execute is the
 //     publisher's problem). The catalog entry is used only for delivery/resource
 //     binding (entry.URI → SignURL, tenant, tx_log keys).
-func (s *ExchangeService) resolveOfferForTx(req *forav1.TransactionRequest) (resolvedOffer, error) {
+func (s *ExchangeService) resolveOfferForTx(
+	ctx context.Context, req *forav1.TransactionRequest,
+) (resolvedOffer, error) {
+	tenant, serr := selectedTenant(ctx)
+	if serr != nil {
+		return resolvedOffer{}, serr
+	}
 	// Items-only: the offer is presented in items[0] (executeBatchItem
 	// re-projects each item onto a 1-item synthetic request).
 	presented := req.GetItems()[0].GetOffer()
 	// Verify the presented offer (signature over presented bytes + signed expiry)
 	// BEFORE trusting any of its fields for binding or billing. The canonical
 	// bytes it checked ride along to persistence.
-	canonical, err := s.verifyPresentedOffer(presented)
+	keys, kerr := s.selectedKeys(ctx)
+	if kerr != nil {
+		return resolvedOffer{}, kerr
+	}
+	canonical, offerKey, err := s.verifyPresentedOffer(keys, presented)
 	if err != nil {
 		return resolvedOffer{}, err
 	}
@@ -435,8 +461,9 @@ func (s *ExchangeService) resolveOfferForTx(req *forav1.TransactionRequest) (res
 	// request claims its idempotency key, so a malformed offer cannot consume the
 	// key and leave the agent unable to retry with a corrected one.
 	canonicalURL := presented.GetIdentity().GetCanonicalUrl()
-	snap := s.catalog.Snapshot()
-	entry, ok := snap.EntryByURI(canonicalURL)
+	// Only the selected seat's entries bind; a resource of another seat is not
+	// in this one's catalog, whatever offer names it.
+	entry, ok := s.catalog.Snapshot().ByURI(tenant.ID, canonicalURL)
 	if !ok {
 		// The offer is authentic but the resource behind it is gone from the
 		// catalog. That is a per-item DENIAL (DENIAL_REASON_CONTENT_UNAVAILABLE),
@@ -453,5 +480,5 @@ func (s *ExchangeService) resolveOfferForTx(req *forav1.TransactionRequest) (res
 	if err != nil {
 		return resolvedOffer{}, exchange.Wrap(exchange.KindInvalidRequest, err, "parse signed offer pricing")
 	}
-	return resolvedOffer{entry: entry, pricing: pricing, offerCanonicalBytes: canonical}, nil
+	return resolvedOffer{entry: entry, pricing: pricing, offerCanonicalBytes: canonical, offerKey: offerKey}, nil
 }

@@ -13,18 +13,15 @@ package signing
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 )
 
 // CoSigner holds the Broker's identity key and the domain it publishes it under.
@@ -76,64 +73,27 @@ func (c *CoSigner) DirectorySigner() (helpers.Signer, error) {
 	return helpers.NewEd25519Signer(keyID, c.priv)
 }
 
-// AllowEphemeralKeyEnv opts the Broker out of the persistent-identity
-// requirement, minting a throwaway key at startup instead. Development and CI
-// only: the key it produces is the identity the Broker publishes in its own WBA
-// directory, so a restart under this flag invalidates every cached copy of it.
-const AllowEphemeralKeyEnv = "BROKER_ALLOW_EPHEMERAL_KEY"
-
-// LoadFromEnv reads a base64-encoded ed25519 seed from BROKER_ED25519_SEED
-// or, if absent, a PEM file path from BROKER_ED25519_KEY_FILE.
-//
-// With neither set the Broker refuses to start, mirroring the Exchange's
-// signing-key contract: an unset key is a hard error so the binary fails closed
-// instead of minting one that invalidates every previously-published copy of the
-// Broker's identity on the next restart. Setting AllowEphemeralKeyEnv opts out
-// and restores the throwaway-key behaviour for development and CI.
-//
-// clk is the time source the signer's Now reports; pass clock.System{} in
-// production wiring.
-func LoadFromEnv(domain string, clk clock.Clock) (*CoSigner, error) {
-	if seed := os.Getenv("BROKER_ED25519_SEED"); seed != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(seed)
-		if err != nil {
-			return nil, fmt.Errorf("decode BROKER_ED25519_SEED: %w", err)
-		}
-		if len(raw) != ed25519.SeedSize {
-			return nil, fmt.Errorf("BROKER_ED25519_SEED must decode to %d bytes",
-				ed25519.SeedSize)
-		}
-		priv := ed25519.NewKeyFromSeed(raw)
-		return NewCoSigner(domain, priv, clk)
-	}
-	if path := os.Getenv("BROKER_ED25519_KEY_FILE"); path != "" {
-		priv, err := loadPEM(path)
-		if err != nil {
-			return nil, err
-		}
-		return NewCoSigner(domain, priv, clk)
-	}
-	if !runhttp.EnvOptIn(AllowEphemeralKeyEnv) {
-		return nil, fmt.Errorf(
-			"no Broker identity key: set BROKER_ED25519_SEED or BROKER_ED25519_KEY_FILE "+
-				"(or %s=true for development and CI, which mints a throwaway key that "+
-				"changes on every restart)", AllowEphemeralKeyEnv)
-	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+// KeyFromSeed returns the identity key a base64url seed (no padding) holds. A
+// refusal is the reason alone and names no setting: the caller names the
+// setting that holds seed, once, in front of it.
+func KeyFromSeed(seed string) (ed25519.PrivateKey, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(seed)
 	if err != nil {
-		return nil, fmt.Errorf("generate ephemeral key: %w", err)
+		return nil, fmt.Errorf("decode: %w", err)
 	}
-	return NewCoSigner(domain, priv, clk)
+	if len(raw) != ed25519.SeedSize {
+		return nil, fmt.Errorf("must decode to %d bytes", ed25519.SeedSize)
+	}
+	return ed25519.NewKeyFromSeed(raw), nil
 }
 
-func loadPEM(path string) (ed25519.PrivateKey, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // operator-controlled path
-	if err != nil {
-		return nil, fmt.Errorf("read key file: %w", err)
-	}
+// KeyFromPEM returns the identity key in the first PEM block of data, whose
+// payload is the 64-byte Ed25519 private key. A refusal is the reason alone
+// and names no setting, as KeyFromSeed's is.
+func KeyFromPEM(data []byte) (ed25519.PrivateKey, error) {
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return nil, errors.New("no PEM block in key file")
+		return nil, errors.New("no PEM block")
 	}
 	if len(block.Bytes) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("PEM payload must be %d bytes for ed25519 private key",

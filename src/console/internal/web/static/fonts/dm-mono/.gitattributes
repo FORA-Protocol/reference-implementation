@@ -1,0 +1,4 @@
+# The licence is copied byte for byte from google/fonts, where it has Windows
+# line endings. -text stops git converting them, so the copy keeps its source's
+# blob id (see ASSETS.md beside the static directory).
+OFL.txt -text

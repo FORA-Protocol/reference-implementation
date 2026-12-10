@@ -2,6 +2,7 @@ package forawellknown_test
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"filippo.io/edwards25519"
+	"github.com/FORA-Protocol/protocol/sdk/go/resolvers"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/agentid"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
@@ -156,19 +158,20 @@ func TestTemplateDirectoryParsesAndCarriesOneActiveKey(t *testing.T) {
 	}
 	// The template's window is [2026-01-01, 2027-01-01). The three instants below
 	// are fixed, so this says something about the template rather than about the
-	// day the suite runs: active inside, inactive before, and inactive AT the
-	// upper bound, which is excluded.
+	// day the suite runs. The SDK's selector picks the key inside the window.
+	// Before the window and AT the upper bound, which is excluded, it finds a
+	// well-formed key it cannot select, which it reports as ErrKeyExpired.
 	inside := time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC)
-	if got := len(forawellknown.ActiveKeys(f, inside)); got != 1 {
-		t.Errorf("active keys at %s = %d, want 1", inside, got)
+	if _, err := resolvers.ActiveEd25519Key(f, inside); err != nil {
+		t.Errorf("at %s the SDK selects no key: %v", inside, err)
 	}
 	before := time.Date(2025, time.December, 31, 23, 59, 59, 0, time.UTC)
-	if got := len(forawellknown.ActiveKeys(f, before)); got != 0 {
-		t.Errorf("active keys at %s = %d, want 0", before, got)
+	if _, err := resolvers.ActiveEd25519Key(f, before); !errors.Is(err, resolvers.ErrKeyExpired) {
+		t.Errorf("at %s err = %v, want ErrKeyExpired", before, err)
 	}
 	atUpperBound := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
-	if got := len(forawellknown.ActiveKeys(f, atUpperBound)); got != 0 {
-		t.Errorf("active keys at the excluded upper bound %s = %d, want 0", atUpperBound, got)
+	if _, err := resolvers.ActiveEd25519Key(f, atUpperBound); !errors.Is(err, resolvers.ErrKeyExpired) {
+		t.Errorf("at the excluded upper bound %s err = %v, want ErrKeyExpired", atUpperBound, err)
 	}
 }
 

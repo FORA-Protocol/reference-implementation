@@ -20,14 +20,14 @@ import (
 )
 
 // ReportUsage validates and records a usage report against the obligation
-// created at ExecuteTransaction time. The four FORA §3.2 #4 checks (required
-// fields, quantity tolerance, billing_id, timestamp) run inside the same
-// transaction as the persist so audit and state stay consistent. A report filed
-// after its deadline is accepted like any other — see ValidateUsageReport for
-// why the window is not a check. Whether the report is addressed to this
-// Exchange is decided earlier and elsewhere, by the recipient interceptor on the
-// Connect surface, so a report meant for somebody else never opens a transaction
-// at all.
+// created at ExecuteTransaction time. The report checks (required fields,
+// billing_id, timestamp) run inside the same transaction as the persist so
+// audit and state stay consistent. A report filed after its deadline, or
+// stating any quantity, is accepted like any other — see ValidateUsageReport
+// for why neither the window nor the quantity is a check. Whether the report is
+// addressed to this Exchange is decided earlier and elsewhere, by the recipient
+// interceptor on the Connect surface, so a report meant for somebody else never
+// opens a transaction at all.
 //
 // Idempotency: UsageReport.id is the caller-supplied idempotency anchor. A
 // replay of an ACCEPTED report returns the original
@@ -41,6 +41,12 @@ import (
 // Authz: the verified httpsig keyID must equal the obligation's agent_id
 // (or be a registered BROKER caller against a tenant with allow_broker_relay
 // set). Mismatch → PermissionDenied without writing an audit row.
+//
+// Tenant scope: the tenant is the one selected for this request, resolved once
+// here. Both obligation reads, the accepted-report probe and the locked load,
+// filter by it through the transaction row. A report for another tenant's
+// transaction is answered not found, the same as for a transaction that does
+// not exist, and nothing of the other tenant is read or written.
 func (s *ExchangeService) ReportUsage(
 	ctx context.Context,
 	req *forav1.UsageReport,
@@ -58,6 +64,10 @@ func (s *ExchangeService) ReportUsage(
 		return nil, exchange.Newf(exchange.KindInvalidRequest, "report id required")
 	}
 
+	tenant, tenantErr := selectedTenant(ctx)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	caller, err := s.resolveCaller(ctx)
 	if err != nil {
 		return nil, err
@@ -70,7 +80,7 @@ func (s *ExchangeService) ReportUsage(
 	// reuse the key when retrying, so a retry correcting a rejected report
 	// arrives under the original key and has to be re-validated.
 	if existing, lookupErr := s.obligations.FindAcceptedBySourceReportID(
-		ctx, req.GetTransactionId(), req.GetIdempotencyKey(),
+		ctx, tenant.ID, req.GetTransactionId(), req.GetIdempotencyKey(),
 	); lookupErr == nil {
 		return s.buildReplayResponse(ctx, caller, existing), nil
 	} else if !errors.Is(lookupErr, repo.ErrObligationNotFound) {
@@ -90,7 +100,7 @@ func (s *ExchangeService) ReportUsage(
 		validationErr *exchange.Error
 	)
 	txErr := s.tx.WithTx(ctx, func(tx pgx.Tx) error {
-		return s.runReportUsageTx(ctx, tx, caller, req, &out, &validationErr)
+		return s.runReportUsageTx(ctx, tx, reportCall{tenantID: tenant.ID, caller: caller, req: req}, &out, &validationErr)
 	})
 	if txErr != nil {
 		return nil, txErr
@@ -101,16 +111,25 @@ func (s *ExchangeService) ReportUsage(
 	return out, nil
 }
 
+// reportCall is one ReportUsage request: the selected tenant, the verified
+// caller and the report. They travel together into the transaction body.
+type reportCall struct {
+	tenantID string
+	caller   Caller
+	req      *forav1.UsageReport
+}
+
 // runReportUsageTx executes the load/authz/validate/persist sequence inside
 // the caller's transaction. Extracted from ReportUsage so the cognitive
 // complexity budget stays under the per-function cap; out and validationErr
 // are filled in by the success / rejection paths and consumed once the tx
 // commits in ReportUsage.
 func (s *ExchangeService) runReportUsageTx(
-	ctx context.Context, tx pgx.Tx, caller Caller, req *forav1.UsageReport,
+	ctx context.Context, tx pgx.Tx, call reportCall,
 	out **forav1.UsageReportResponse, validationErr **exchange.Error,
 ) error {
-	rc, loadErr := s.obligations.LoadForReportTx(ctx, tx, req.GetTransactionId())
+	caller, req := call.caller, call.req
+	rc, loadErr := s.obligations.LoadForReportTx(ctx, tx, call.tenantID, req.GetTransactionId())
 	if loadErr != nil {
 		if errors.Is(loadErr, repo.ErrObligationNotFound) {
 			return exchange.Newf(exchange.KindNotFound, "no obligation for transaction")

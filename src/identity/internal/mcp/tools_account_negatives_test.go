@@ -348,34 +348,6 @@ func TestRegister_NeverLogsTheSubmittedFields(t *testing.T) {
 	assertUnlogged(t, f, sentinel, "a refused registration")
 }
 
-// TestStatus_HintsCarryNothingFromTheSubmittedFields is the persistence half of
-// the same rule, observed through the public read surface.
-//
-// A persistence round-trip, not a protocol one: the write goes tool → adapter →
-// repository → database, and the read comes back through the tool that is the
-// only public reader of that record. Nothing here reaches past a layer.
-func TestStatus_HintsCarryNothingFromTheSubmittedFields(t *testing.T) {
-	const sentinel = "Zolvath-Kreznik-Partnership-8817"
-	f := newFixture(t)
-	a := f.provision(t, "dev-one")
-	session := f.connect(t, a.Token)
-
-	callTool[registerResult](t, session, "fora_register", map[string]any{
-		"exchange": f.exchange.Domain(t),
-		"fields":   map[string]any{"company_name": sentinel},
-	})
-
-	hints := callTool[looseStatus](t, session, "fora_status", nil)
-	if len(hints.Accounts) != 1 {
-		t.Fatalf("the registration left %d hints, want 1", len(hints.Accounts))
-	}
-	for member, value := range hints.Accounts[0] {
-		if text, ok := value.(string); ok && strings.Contains(text, sentinel) {
-			t.Errorf("hint member %q carries the submitted registration data: %q", member, text)
-		}
-	}
-}
-
 // TestRegister_BoundsAnExchangeThatEchoesThePayloadBack drives the case the
 // peer-text bound exists for, which no other test in this package reaches.
 //

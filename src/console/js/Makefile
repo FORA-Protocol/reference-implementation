@@ -1,13 +1,10 @@
-.PHONY: deps fmt fmt-check lint test test-fast
+.PHONY: deps lint test test-fast
+
+# Biome formats and lints these scripts from the repository root, with the
+# root biome.jsonc.
 
 deps:
 	npm ci
-
-fmt:
-	npm run fmt
-
-fmt-check:
-	npm run fmt:check
 
 lint:
 	npm run lint

@@ -19,6 +19,7 @@ This is also the check that keeps the add-a-currency procedure honest: that
 procedure lists exactly these edits, and it was wrong once, claiming the Go
 entry was sufficient.
 """
+
 import re
 import unittest
 from pathlib import Path
@@ -33,8 +34,9 @@ BALANCE_SCRIPT = ROOT / "deploy/terraform/scripts/agent-balances.sh"
 
 def go_table() -> dict[str, str]:
     """{numeric: alpha} from the Go map literal, the authoritative table."""
-    body = re.search(r"ledgerCurrencies\s*=\s*map\[uint32\]string\{(.*?)\n\}",
-                     GO_TABLE.read_text(), re.S)
+    body = re.search(
+        r"ledgerCurrencies\s*=\s*map\[uint32\]string\{(.*?)\n\}", GO_TABLE.read_text(), re.S
+    )
     if body is None:
         raise AssertionError(f"{GO_TABLE.name} no longer declares ledgerCurrencies")
     table = dict(re.findall(r'(\d+):\s*"([A-Z]{3})"', body.group(1)))
@@ -45,14 +47,14 @@ def go_table() -> dict[str, str]:
 
 def terraform_numerics() -> set[str]:
     """The numeric codes the billing_ledger validation accepts."""
-    block = re.search(r'variable\s+"billing_ledger"\s*\{(.*?)\n\}\n',
-                      TERRAFORM.read_text(), re.S)
+    block = re.search(r'variable\s+"billing_ledger"\s*\{(.*?)\n\}\n', TERRAFORM.read_text(), re.S)
     if block is None:
         raise AssertionError(f"{TERRAFORM.name} no longer declares billing_ledger")
     allowed = re.search(r"contains\(\[([^\]]*)\]", block.group(1))
     if allowed is None:
         raise AssertionError(
-            f"{TERRAFORM.name}: billing_ledger no longer validates against a code list")
+            f"{TERRAFORM.name}: billing_ledger no longer validates against a code list"
+        )
     codes = set(re.findall(r'"(\d+)"', allowed.group(1)))
     if not codes:
         raise AssertionError(f"{TERRAFORM.name}: the accepted code list is empty")
@@ -81,32 +83,39 @@ class CurrencyTablesAgree(unittest.TestCase):
 
     def test_the_funding_script_matches_go(self):
         self.assertEqual(
-            fund_script_table(), self.go,
+            fund_script_table(),
+            self.go,
             "fund-staging-agent.sh's currency table disagrees with the Go table: "
             "funding would derive the wrong ledger, or refuse a currency the "
-            "Exchange bills in")
+            "Exchange bills in",
+        )
 
     def test_the_balance_script_matches_go(self):
         self.assertEqual(
-            balance_script_table(), self.go,
+            balance_script_table(),
+            self.go,
             "agent-balances.sh's currency table disagrees with the Go table: the "
             "report would skip a currency the Exchange bills in, or fail on a "
-            "ledger it reports")
+            "ledger it reports",
+        )
 
     def test_the_terraform_validation_matches_go(self):
         self.assertEqual(
-            terraform_numerics(), set(self.go),
+            terraform_numerics(),
+            set(self.go),
             "the billing_ledger validation disagrees with the Go table: a "
             "currency the Exchange supports would be refused at `terraform "
             "plan`, or one it does not support would be accepted and then fail "
-            "the Exchange's boot")
+            "the Exchange's boot",
+        )
 
     def test_every_alpha_code_is_distinct(self):
         # Two numerics mapping to one alpha code would make the account-id
         # derivation ambiguous: the id carries the alpha code, not the numeric.
         alphas = list(self.go.values())
-        self.assertEqual(len(alphas), len(set(alphas)),
-                         f"two ledgers share an alpha code: {self.go}")
+        self.assertEqual(
+            len(alphas), len(set(alphas)), f"two ledgers share an alpha code: {self.go}"
+        )
 
 
 if __name__ == "__main__":

@@ -35,7 +35,12 @@ from .exchanges import EXCHANGE_A_DOMAIN
 from .fresh_agent import FreshAgent, new_host
 from .httpsig_signer import unpublished_signer
 from .identity_requests import SIGNATURE_INVALID, assert_auth_refusal
-from .sdk_client import no_offer_verifier, sdk_broker_client, sdk_exchange_client
+from .sdk_client import (
+    no_offer_verifier,
+    sdk_broker_client,
+    sdk_exchange_client,
+    stack_offer_verifier,
+)
 from .seed import DEMO_PHILOSOPHY_DOMAIN
 from .seed_accounts import has_account
 
@@ -46,7 +51,7 @@ pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 # An identity with no account cannot buy it (ADR-021: the identity row and the
 # billing account are different things, and Register opens the account), so the
 # purchase is denied in the body.
-_RESOURCE_URI = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
+_RESOURCE_URI = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
 
 _ACCOUNT_NOT_REGISTERED = "DENIAL_REASON_ACCOUNT_NOT_REGISTERED"
 
@@ -92,7 +97,7 @@ def test_unresolvable_agent_refused_before_execute(
 
     host = new_host()
     ghost = unpublished_signer(host)
-    broker = sdk_broker_client(compose_stack, agent_id=host, signer=ghost)
+    broker = sdk_broker_client(compose_stack, stack_offer_verifier(), agent_id=host, signer=ghost)
     with closing(broker), pytest.raises(CallError) as refused:
         resolve_offer(broker, _RESOURCE_URI)
     assert_auth_refusal(refused.value, SIGNATURE_INVALID)

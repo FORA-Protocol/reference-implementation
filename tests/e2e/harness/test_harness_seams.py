@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -50,10 +49,19 @@ from .after_signing import after_signing, append_field_line
 from .constants import requester
 from .broker_purchase import resource_query, unstamped
 from .exchanges import EXCHANGE_A_DOMAIN
+from .guard_harness import run_command
 from .httpsig_signer import unpublished_signer
 from .malformed import Alteration, Mutation, Request, SeamHTTP, malformed
 from .model_edits import with_members
-from .sdk_client import BeforeSign, no_offer_verifier, sdk_exchange_client
+from .sdk_client import (
+    BeforeSign,
+    no_offer_verifier,
+    own_http_client,
+    sdk_admin_client,
+    sdk_broker_client,
+    sdk_catalog_client,
+    sdk_exchange_client,
+)
 from .stack_urls import StackURLs
 
 pytestmark = pytest.mark.stack_isolation("isolated")
@@ -185,13 +193,26 @@ def test_a_request_rebuilt_after_signing_keeps_the_clients_timeout(stub: StackUR
     assert all(timeout and timeout.get("read") for timeout in timeouts), timeouts
 
 
+# The stub tests the harness's client builder, not a party of the stack, and it
+# listens on loopback, which the SDK's guarded client refuses: the two tests below
+# hand the SDK a client of their own.
+
+
 def test_the_strict_shape_check_refuses_an_unknown_field(stub: StackURLs) -> None:
     """The same answer passes, then fails once it carries a field the protocol does not define."""
-    with closing(
-        sdk_exchange_client(
-            stub, EXCHANGE_A_DOMAIN, no_offer_verifier(), agent_id=_AGENT, signer=_SIGNER
-        )
-    ) as c:
+    with (
+        own_http_client() as http,
+        closing(
+            sdk_exchange_client(
+                stub,
+                EXCHANGE_A_DOMAIN,
+                no_offer_verifier(),
+                agent_id=_AGENT,
+                signer=_SIGNER,
+                http=http,
+            )
+        ) as c,
+    ):
         assert c.discover(_QUERY).groups == []
 
         _Stub.extra = {"surprise": True}
@@ -223,11 +244,19 @@ def test_a_message_that_is_not_the_verbs_model_never_leaves_the_sdk(
     stub: StackURLs, message: dict[str, Any] | BaseModel, given: str
 ) -> None:
     """strict_requests refuses anything but the verb's own model before it signs or sends."""
-    with closing(
-        sdk_exchange_client(
-            stub, EXCHANGE_A_DOMAIN, no_offer_verifier(), agent_id=_AGENT, signer=_SIGNER
-        )
-    ) as c:
+    with (
+        own_http_client() as http,
+        closing(
+            sdk_exchange_client(
+                stub,
+                EXCHANGE_A_DOMAIN,
+                no_offer_verifier(),
+                agent_id=_AGENT,
+                signer=_SIGNER,
+                http=http,
+            )
+        ) as c,
+    ):
         with pytest.raises(CallError) as refused:
             c.discover(message)
     assert refused.value.kind is CallErrorKind.MALFORMED, refused.value
@@ -339,18 +368,24 @@ def test_raw_mode_refuses_a_message_built_without_its_requester(stub: StackURLs)
 
 
 @pytest.mark.parametrize(
-    ("module", "fires"), [("harness/probe.py", True), ("harness/sdk_client.py", False)]
+    ("module", "fires"),
+    [("tests/e2e/harness/probe.py", True), ("tests/e2e/harness/sdk_client.py", False)],
 )
 def test_the_client_config_ban_fires_outside_the_seam(module: str, fires: bool) -> None:
-    """ruff refuses a ClientConfig import anywhere but harness/sdk_client.py."""
+    """ruff refuses a ClientConfig import anywhere but harness/sdk_client.py.
+
+    It runs as the Makefile runs it: from the repository root, with --config ruff.toml.
+    """
     pytest.importorskip("ruff", reason="ruff is a dev dependency; the runner image has none")
-    result = subprocess.run(  # noqa: S603 -- fixed argv, this interpreter's own ruff
+    result = run_command(
         [
             sys.executable,
             "-m",
             "ruff",
             "check",
             "--no-cache",
+            "--config",
+            "ruff.toml",
             "--select",
             "TID251",
             "--stdin-filename",
@@ -358,10 +393,44 @@ def test_the_client_config_ban_fires_outside_the_seam(module: str, fires: bool) 
             "-",
         ],
         input="from fora_sdk.client import ClientConfig\n",
-        capture_output=True,
-        text=True,
-        cwd=_E2E_DIR,
-        check=False,
+        cwd=_E2E_DIR.parent.parent,
     )
     assert (result.returncode != 0) is fires, result.stdout + result.stderr
     assert ("TID251" in result.stdout) is fires, result.stdout
+
+
+def _faces_built_without_http(stub: StackURLs) -> list[Any]:
+    """One of each SDK face the harness builds, each given no ``http`` of the caller's."""
+    return [
+        sdk_exchange_client(
+            stub, EXCHANGE_A_DOMAIN, no_offer_verifier(), agent_id=_AGENT, signer=_SIGNER
+        ),
+        sdk_broker_client(
+            stub, no_offer_verifier(), agent_id=_AGENT, signer=_SIGNER, broker_url=stub.exchange
+        ),
+        sdk_catalog_client(stub.exchange, _SIGNER, call_timeout_sec=5.0),
+        sdk_admin_client(stub.exchange),
+    ]
+
+
+def test_a_face_built_on_the_harness_pool_closes_that_pool(stub: StackURLs) -> None:
+    """Closing each face closes the guarded pool the harness built for it.
+
+    The SDK leaves an injected client open, so without the harness closing it, every
+    face would leave its pool and keep-alive sockets open for the whole session.
+    """
+    for face in _faces_built_without_http(stub):
+        pool = face._harness_pool
+        assert not pool.is_closed, type(face).__name__
+        face.close()
+        assert pool.is_closed, f"{type(face).__name__} left its pool open when closed"
+
+
+def test_a_callers_own_client_is_left_open(stub: StackURLs) -> None:
+    """A client the caller passed stays the caller's: closing the face leaves it open."""
+    with own_http_client() as http:
+        face = sdk_exchange_client(
+            stub, EXCHANGE_A_DOMAIN, no_offer_verifier(), agent_id=_AGENT, signer=_SIGNER, http=http
+        )
+        face.close()
+        assert not http.is_closed, "closing the face closed the caller's client"

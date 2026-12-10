@@ -19,6 +19,8 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/agentid/agentidtest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/agentreg"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/transport"
 )
 
@@ -166,10 +168,15 @@ func runRegisterCall(t *testing.T, call registerCall) registerResult {
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 
-	var handler http.Handler = mux
+	// These tests drive the handler with no seat map, so each request is served
+	// as one active seat, which the Host middleware would select in production.
+	active := repo.Tenant{ID: "t_register", Domain: "exchange.example", Status: repo.TenantStatusActive}
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(tenantmap.WithTenant(r.Context(), active)))
+	})
 	buf := &safeBuffer{}
 	if call.requestID != "" {
-		handler = transport.RequestIDMiddleware(slog.New(slog.NewJSONHandler(buf, nil)), mux)
+		handler = transport.RequestIDMiddleware(slog.New(slog.NewJSONHandler(buf, nil)), handler)
 	}
 	srv := httptest.NewServer(handler)
 	defer srv.Close()

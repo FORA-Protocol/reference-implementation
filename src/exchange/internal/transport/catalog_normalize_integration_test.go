@@ -25,7 +25,13 @@ func TestPushResources_NormalizeRoundTrip(t *testing.T) {
 
 	// Every pushed term carries valid Pricing so it clears Validate
 	// and reaches the catalog; the assertion is purely about token form.
-	priced := &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.02", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)}
+	priced := &forav1.Pricing{
+		Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+		Rate:              "0.02",
+		Currency:          "USD",
+		Unit:              proto.String("accesses"),
+		EstimatedQuantity: proto.Int32(1),
+	}
 
 	cases := []struct {
 		name           string
@@ -119,7 +125,13 @@ func TestPushResources_NormalizeIdempotentRepush(t *testing.T) {
 
 	const path = "/normalize/repush"
 	uri := "https://" + h.publisherDom + path
-	priced := &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.02", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)}
+	priced := &forav1.Pricing{
+		Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+		Rate:              "0.02",
+		Currency:          "USD",
+		Unit:              proto.String("accesses"),
+		EstimatedQuantity: proto.Int32(1),
+	}
 	mkTerm := func(permitted []string) *forav1.LicenseTerm {
 		return &forav1.LicenseTerm{
 			Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
@@ -144,13 +156,22 @@ func TestPushResources_NormalizeIdempotentRepush(t *testing.T) {
 
 // pushOneTerm pushes a single entry carrying one term and asserts it was
 // accepted — the shared arrange step for the normalize scenarios.
-func pushOneTerm(t *testing.T, h *pushHarness, client foraconnect.CatalogServiceClient, callerID, path string, term *forav1.LicenseTerm) {
+func pushOneTerm(
+	t *testing.T,
+	h *pushHarness,
+	client foraconnect.CatalogServiceClient,
+	callerID, path string,
+	term *forav1.LicenseTerm,
+) {
 	t.Helper()
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-		Domain: h.publisherDom,
-		Path:   path,
-		Terms:  []*forav1.LicenseTerm{term},
-	}})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+			Domain: h.publisherDom,
+			Path:   path,
+			Terms:  []*forav1.LicenseTerm{term},
+		}})),
+	)
 	if err != nil {
 		t.Fatalf("push %s: %v", path, err)
 	}

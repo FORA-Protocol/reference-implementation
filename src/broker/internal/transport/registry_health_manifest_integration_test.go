@@ -41,7 +41,7 @@ import (
 // relative value.
 func manifestNamingHealth(health func(host string) string) func(host string) []byte {
 	return func(host string) []byte {
-		return rwtestutil.ExchangeManifestWithHealth(host, "http://"+host, health(host))
+		return rwtestutil.ExchangeManifestWithHealth(host, "https://"+host, health(host))
 	}
 }
 
@@ -141,7 +141,7 @@ func TestRefresher_ManifestWithoutHealthEndpointIsJudgedByTheFetch(t *testing.T)
 func TestRefresher_NamedHealthEndpointAnswering500KeepsTheExchangeOutOfRotation(t *testing.T) {
 	const statusPath = "/status/health"
 	ex := startWireExchange(t, manifestNamingHealth(func(host string) string {
-		return "http://" + host + statusPath
+		return "https://" + host + statusPath
 	}), answerUnavailable)
 	ex.setHealth(statusPath, http.StatusInternalServerError)
 	env := newHealthTestEnv(t, ex)
@@ -197,13 +197,18 @@ func TestRefresher_NamedHealthEndpointAnswering200PutsTheExchangeInRotation(t *t
 }
 
 // TestRefresher_UndialableHealthEndpointIsARefusal is a manifest naming a
-// health endpoint no pass may dial: a scheme that is not http or https. That is
-// a fact about the document, repeated identically on every pass until the
-// Exchange republishes, so the row is REFUSED, not DOWN. Reporting it as an
-// outage would tell agents to retry something that will not change.
+// health endpoint no pass may dial: a scheme that is not https, plaintext http
+// included. That is a fact about the document, repeated identically on every
+// pass until the Exchange republishes, so the row is REFUSED, not DOWN.
+// Reporting it as an outage would tell agents to retry something that will not
+// change.
 //
 // The pass must not fall back to /healthz, which answers 200 here: the manifest
 // said where to ask, and a guess is not that.
+//
+// The manifest names ftp here. That plaintext http is refused the same way is
+// TestResolveHealthEndpointRefusals in the registry package, the rule the pass
+// applies.
 func TestRefresher_UndialableHealthEndpointIsARefusal(t *testing.T) {
 	ex := startWireExchange(t, manifestNamingHealth(func(host string) string {
 		return "ftp://" + host + "/healthz"

@@ -48,7 +48,12 @@ func postHolds(t *testing.T, c *tigerbeetle.Client, n int) postedHolds {
 
 // scanPosts reads every post in [minTS, maxTS] and counts the pages it came
 // in.
-func scanPosts(t *testing.T, q *tigerbeetle.Query, account tigerbeetle.ID, minTS, maxTS uint64) ([]tigerbeetle.PostedCredit, int) {
+func scanPosts(
+	t *testing.T,
+	q *tigerbeetle.Query,
+	account tigerbeetle.ID,
+	minTS, maxTS uint64,
+) ([]tigerbeetle.PostedCredit, int) {
 	t.Helper()
 	var posts []tigerbeetle.PostedCredit
 	pages := 0

@@ -107,14 +107,13 @@ func faultEnvelope(err error, domain string) error {
 //
 // ExecuteTransaction has one pipeline: every request, including a single-offer
 // one, is handled as a batch, and the batch loop folds each denial kind into an
-// in-body TransactionResultItem instead of returning it. The one denial that
-// reaches this function is raised BEFORE the loop: the relay gate at admission
-// refuses a Broker-relayed request whose tenant does not accept relayed
-// purchases, as KindRelayNotAccepted, so the whole request is PERMISSION_DENIED
-// with a transaction_denial carrying DENIAL_REASON_RELAY_NOT_ACCEPTED and this
-// Exchange's host. The Broker carries that detail to the agent inside the
-// UpstreamRefusal on each refused item. Every other error is a non-denial and
-// takes the generic path.
+// in-body TransactionResultItem instead of returning it. A denial reaches this
+// function only when admission refuses the whole request before any item is
+// decided, for example an agent_request_acceptance that does not verify
+// (SIGNATURE_INVALID). DENIAL_REASON_RELAY_NOT_ACCEPTED never does: a seat's
+// relay opt-out is decided per item and answered in the body. Through a Broker,
+// a whole-request refusal reaches the agent inside the UpstreamRefusal on each
+// refused item. Every other error is a non-denial and takes the generic path.
 func executeTxError(err error, exchangeHost string) error {
 	reason, ok := txDenialReason(err)
 	if !ok {
@@ -135,9 +134,9 @@ func executeTxError(err error, exchangeHost string) error {
 //
 // Every OTHER Register failure carries no reason and must still attribute via
 // ErrorDetail.Domain (ADR-019), so it routes through genericFaultError: the
-// registration_data bounds check (a malformed request, not a schema failure), an
-// unseeded default tenant, a non-agent caller, and every SoR, ledger and internal
-// fault.
+// registration_data bounds check (a malformed request, not a schema failure), a
+// seat that may not take new business, a non-agent caller, and every SoR, ledger
+// and internal fault.
 func registerError(err error) error {
 	reason, fields, ok := service.RegistrationFailureForError(err)
 	if !ok {

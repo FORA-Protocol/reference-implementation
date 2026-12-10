@@ -19,13 +19,16 @@ func TestHelperMain(t *testing.T) { testutil.RunMainAsHelper(t, main) }
 func TestLogLevelSetting(t *testing.T) {
 	t.Parallel()
 	testutil.AssertLogLevelContract(t, testutil.LogLevelContract{
-		Command: func(ctx context.Context) *exec.Cmd {
-			return exec.CommandContext(ctx, os.Args[0])
+		Boot: testutil.Boot{
+			Command: func(ctx context.Context) *exec.Cmd {
+				return exec.CommandContext(ctx, os.Args[0])
+			},
+			Helper:    "TestHelperMain",
+			ExitEvent: "exchange.exit",
+			DSNVar:    "EXCHANGE_DSN",
+			Required:  []string{"EXCHANGE_BROKER_WELLKNOWN_URL=" + requiredBrokerURL},
 		},
-		Helper:    "TestHelperMain",
-		Var:       "EXCHANGE_LOG_LEVEL",
-		ExitEvent: "exchange.exit",
-		DSNVar:    "EXCHANGE_DSN",
+		Var: "EXCHANGE_LOG_LEVEL",
 		// The boot's one INFO line before it stops at the missing database.
 		BootInfoEvent: "registration settings resolved",
 	})

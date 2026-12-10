@@ -34,9 +34,9 @@ import (
 func loadFreePathTx(t *testing.T, h *testHarness, offer *forav1.Offer, idem string) repo.TransactionRecord {
 	t.Helper()
 	key := derivedTxKey(idem, offer)
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, key)
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(h.ctx, h.tenantID, key)
 	if err != nil {
-		t.Fatalf("TransactionRepo.ByIdempotencyKey(%q): %v", key, err)
+		t.Fatalf("TransactionRepo.ByTenantAndIdempotencyKey(%q): %v", key, err)
 	}
 	return rec
 }

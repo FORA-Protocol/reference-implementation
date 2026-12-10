@@ -27,6 +27,7 @@ from __future__ import annotations
 from functools import lru_cache
 from urllib.parse import SplitResult, urlsplit
 
+from ._compose import running_service_env
 from .stack_urls import StackURLs
 
 # Per-exchange identity domains. These MUST equal the EXCHANGE_DOMAIN values in
@@ -50,10 +51,10 @@ EXCHANGE_D_DOMAIN = "exchange-d:8081"
 # cannot come apart: a service renamed in compose changes one constant above and
 # both the identity and the URL follow. A host run reaches the same exchanges
 # through ephemeral 127.0.0.1 ports instead — ``StackURLs`` carries those.
-EXCHANGE_A_INTERNAL_URL = f"http://{EXCHANGE_A_DOMAIN}"
-EXCHANGE_B_INTERNAL_URL = f"http://{EXCHANGE_B_DOMAIN}"
-EXCHANGE_C_INTERNAL_URL = f"http://{EXCHANGE_C_DOMAIN}"
-EXCHANGE_D_INTERNAL_URL = f"http://{EXCHANGE_D_DOMAIN}"
+EXCHANGE_A_INTERNAL_URL = f"https://{EXCHANGE_A_DOMAIN}"
+EXCHANGE_B_INTERNAL_URL = f"https://{EXCHANGE_B_DOMAIN}"
+EXCHANGE_C_INTERNAL_URL = f"https://{EXCHANGE_C_DOMAIN}"
+EXCHANGE_D_INTERNAL_URL = f"https://{EXCHANGE_D_DOMAIN}"
 
 
 def exchange_url(stack: StackURLs, domain: str) -> str:
@@ -93,6 +94,23 @@ SERVICE_IDENTITIES = {
 # one (test_guards_exchange_boot_fixtures.py).
 RELAY_REFUSING_EXCHANGES = frozenset({EXCHANGE_D_DOMAIN})
 
+# Two hosted seats on exchange-a: other tenants on the same process and the same
+# database. A call that names one is a call for that tenant. Each domain resolves
+# to the capture proxy, which forwards it to exchange-a, and the Exchange selects
+# the seat by the Host. The second seat is in the Broker's registry file; the
+# third is not, and a test publishes it to the Broker at runtime.
+SECOND_SEAT_OF_EXCHANGE_A = "tenant-seat-a2"
+SECOND_SEAT_OF_EXCHANGE_A_DOMAIN = "second-seat.exchange.example"
+THIRD_SEAT_OF_EXCHANGE_A = "tenant-seat-a3"
+THIRD_SEAT_OF_EXCHANGE_A_DOMAIN = "third-seat.exchange.example"
+# A fourth seat on exchange-a, in no boot fixture and no registry file: the seat
+# setup program creates it at runtime (harness/seat_setup.py), with a console
+# hostname of its own, console-c. Not in HOSTED_SEAT_HOSTS or SEAT_TENANT_IDS,
+# because nothing but its own test may count on it existing.
+FOURTH_SEAT_OF_EXCHANGE_A = "tenant-seat-a4"
+FOURTH_SEAT_OF_EXCHANGE_A_DOMAIN = "fourth-seat.exchange.example"
+FOURTH_SEAT_CONSOLE_HOSTNAME = "console-c"
+
 # The seat each exchange runs, as a tenant id.
 #
 # A tenant row is one Exchange identity that sells on a deployment. Its
@@ -111,21 +129,43 @@ SEAT_TENANT_IDS = {
     EXCHANGE_B_DOMAIN: "tenant-seat-b",
     EXCHANGE_C_DOMAIN: "tenant-seat-c",
     EXCHANGE_D_DOMAIN: "tenant-seat-d",
+    SECOND_SEAT_OF_EXCHANGE_A_DOMAIN: SECOND_SEAT_OF_EXCHANGE_A,
+    THIRD_SEAT_OF_EXCHANGE_A_DOMAIN: THIRD_SEAT_OF_EXCHANGE_A,
 }
 
-# A second seat on exchange-a, which the tenant-isolation suite names from
-# exchange-a's own surfaces. The reference Exchange sells as exactly one seat,
-# the one whose domain is its EXCHANGE_DOMAIN (ADR-026 D1). This row is a seat
-# the Exchange holds and does not sell as, so a call that names it is a call for
-# another tenant on the same instance and the same database. Its domain is a
-# reserved name that nothing answers on, because nothing has to.
-SECOND_SEAT_OF_EXCHANGE_A = "tenant-seat-a2"
-SECOND_SEAT_OF_EXCHANGE_A_DOMAIN = "second-seat.exchange.example"
+# The Exchange each hosted seat runs on, by domain. A hosted seat is reached at
+# https://<its domain>, which the capture proxy forwards to that Exchange.
+HOSTED_SEAT_HOSTS = {
+    SECOND_SEAT_OF_EXCHANGE_A_DOMAIN: EXCHANGE_A_DOMAIN,
+    THIRD_SEAT_OF_EXCHANGE_A_DOMAIN: EXCHANGE_A_DOMAIN,
+}
 
 
 def seat_tenant_id(exchange_domain: str) -> str:
     """The tenant id of the seat ``exchange_domain`` runs."""
     return SEAT_TENANT_IDS[exchange_domain]
+
+
+#: The compose service of the stack's one console, which serves every seat's
+#: console hostname, and the setting it calls every seat's Exchange by.
+_CONSOLE_SERVICE = "console"
+_CONSOLE_EXCHANGE_URL = "CONSOLE_EXCHANGE_URL"
+
+
+def seat_exchange_url(hostname: str) -> str:
+    """Where the console calls the seat at ``hostname``: the Exchange a site's edge package names.
+
+    Derived as the console derives it (``exchangeURL`` in
+    ``src/console/internal/tenant/tenant.go``), from the CONSOLE_EXCHANGE_URL the
+    running console was started with: that URL's scheme, the seat's hostname, and
+    that URL's port when the hostname carries none. In-network only, since it reads
+    the running console's environment.
+    """
+    configured = urlsplit(running_service_env(_CONSOLE_SERVICE)[_CONSOLE_EXCHANGE_URL])
+    host = hostname
+    if urlsplit(f"//{hostname}").port is None and configured.port is not None:
+        host = f"{hostname}:{configured.port}"
+    return f"{configured.scheme}://{host}"
 
 
 @lru_cache(maxsize=None)

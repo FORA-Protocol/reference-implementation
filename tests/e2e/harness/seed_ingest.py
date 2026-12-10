@@ -1,75 +1,62 @@
 """Ingesting the e2e feeds through the production catalog-ingest binary.
 
-Split out of ``seed`` so the seed module stays under the test-file length cap.
+Split out of ``seed`` so the seed module stays under the file-length limit.
 The dependency is one-directional: ``seed`` calls ``ingest_all_feeds`` and hands
 it the publisher table; nothing here imports ``seed``.
 """
 
 from __future__ import annotations
 
-import os
+import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 from .exchanges import seat_tenant_id
-from .ingest_runner import ingest_succeeded, run_ingest
+from .ingest_runner import require_ingested, run_ingest
 
 
-def _ingest_binary_path() -> str:
-    """Locate the fora-ingest binary.
+class PublisherRow(NamedTuple):
+    """One demo site of ``seed.E2E_PUBLISHERS``."""
 
-    In the runner image the Go builder stage installs it at
-    ``/usr/local/bin/fora-ingest``; a ``FORA_INGEST_BIN`` override
-    lets a host run point at a locally-built or ``go run`` shim.
-    """
-    return os.environ.get("FORA_INGEST_BIN", "/usr/local/bin/fora-ingest")
+    #: The site's domain, the kid of its self-publish key.
+    domain: str
+    #: The identity of the exchange that sells it.
+    exchange: str
+    #: Its catalog feed.
+    feed: Path
+    #: Its self-publish key.
+    key: Path
 
 
-def _ingest_feed(
-    *,
-    exchange_url: str,
-    exchange: str,
-    tenant_id: str,
-    feed_abspath: Path,
-    binary: str,
-    key_path: Path,
-) -> None:
-    """Shell out to the production fora-ingest binary for one feed.
+def ingest_publisher(row: PublisherRow, exchange_url: str) -> subprocess.CompletedProcess[str]:
+    """Push one publisher's feed to the exchange that sells it, through the
+    production fora-ingest binary, and return the finished process.
 
-    The binary signs (RFC 9421) and sends ``PushResources`` RPCs — one per
-    submission of at most the wire bound; every e2e feed fits in one — the only
-    catalog write. ``key_path`` is the publisher's SELF-PUBLISH key (kid ==
+    What the binary sends is in ``ingest_runner``. The row's key is the
+    publisher's SELF-PUBLISH key (kid ==
     domain); the binary's caller_id is that kid, so Gate-1 self-signup resolves
     it from the publisher's edge well-known and Gate-2 passes caller==domain — no
-    DB pre-seed. A non-zero exit fails the seed: the Exchange stores or refuses
-    a submission whole and the binary exits non-zero on the first submission
-    that did not store — refused, or never answered — so the exit code is the
-    whole verdict.
+    DB pre-seed. The tenant on the wire is the selling exchange's seat. A feed
+    that did not store whole raises (:func:`require_ingested`).
 
-    ``exchange`` overrides the recipient the binary would otherwise take from
-    ``exchange_url``'s host. The harness needs the override because a host run
-    reaches the exchange through a mapped 127.0.0.1 port, which names no
-    exchange at all; a deployment dialling the exchange's own origin needs
-    nothing here.
+    The push is addressed to the row's exchange (``run_ingest`` says why it
+    names one).
     """
+    tenant_id = seat_tenant_id(row.exchange)
     proc = run_ingest(
-        argv_prefix=[binary],
         exchange_url=exchange_url,
-        exchange=exchange,
+        exchange=row.exchange,
         tenant_id=tenant_id,
-        key_path=key_path,
-        feed=feed_abspath,
+        key_path=row.key,
+        feed=row.feed,
     )
-    if not ingest_succeeded(proc):
-        msg = (
-            f"fora-ingest failed for {feed_abspath} (tenant={tenant_id}): "
-            f"rc={proc.returncode}\nSTDERR:\n{proc.stderr}\nSTDOUT:\n{proc.stdout}"
-        )
-        raise RuntimeError(msg)
+    require_ingested(proc, row.feed, tenant_id)
+    return proc
 
 
 def ingest_all_feeds(
     url_by_exchange: dict[str, str],
-    publishers: tuple[tuple[str, str, Path, Path], ...],
+    publishers: tuple[PublisherRow, ...],
 ) -> None:
     """Ingest each e2e feed into the catalog DB of the exchange that sells it.
 
@@ -82,13 +69,5 @@ def ingest_all_feeds(
     Exchange resolves its own seat from EXCHANGE_DOMAIN and refuses a push that
     names a different one.
     """
-    binary = _ingest_binary_path()
-    for _domain, exchange, feed_abspath, key_path in publishers:
-        _ingest_feed(
-            exchange_url=url_by_exchange[exchange],
-            exchange=exchange,
-            tenant_id=seat_tenant_id(exchange),
-            feed_abspath=feed_abspath,
-            binary=binary,
-            key_path=key_path,
-        )
+    for row in publishers:
+        ingest_publisher(row, url_by_exchange[row.exchange])

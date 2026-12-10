@@ -33,12 +33,17 @@ import (
 // absent, which is the answer a caller that gates on it needs: a provider that
 // says nothing has not verified anything. A caller that does not gate on it can
 // ignore it.
+//
+// AuthorizedParty is the azp claim: the client the provider issued the token
+// to. It is empty when the token carries no azp. A service with one login
+// client per hostname compares it with that hostname's client.
 type Claims struct {
-	Issuer        string
-	Subject       string
-	Email         string
-	EmailVerified bool
-	Name          string
+	Issuer          string
+	Subject         string
+	Email           string
+	EmailVerified   bool
+	Name            string
+	AuthorizedParty string
 }
 
 // Authenticator is the upstream port the auth-server handlers depend on.
@@ -206,18 +211,20 @@ func (z *Zitadel) Exchange(ctx context.Context, code, verifier, nonce string) (C
 // reads as false, which is what an unanswered question means here.
 func claimsFrom(idt *oidc.IDToken) (Claims, error) {
 	var profile struct {
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		Name          string `json:"name"`
+		Email           string `json:"email"`
+		EmailVerified   bool   `json:"email_verified"`
+		Name            string `json:"name"`
+		AuthorizedParty string `json:"azp"`
 	}
 	if err := idt.Claims(&profile); err != nil {
 		return Claims{}, fmt.Errorf("%w: decode claims: %w", ErrExchange, err)
 	}
 	return Claims{
-		Issuer:        idt.Issuer,
-		Subject:       idt.Subject,
-		Email:         profile.Email,
-		EmailVerified: profile.EmailVerified,
-		Name:          profile.Name,
+		Issuer:          idt.Issuer,
+		Subject:         idt.Subject,
+		Email:           profile.Email,
+		EmailVerified:   profile.EmailVerified,
+		Name:            profile.Name,
+		AuthorizedParty: profile.AuthorizedParty,
 	}, nil
 }

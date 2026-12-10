@@ -130,7 +130,7 @@ func TestExecuteTransaction_MixedBatchRetryReplaysOriginal(t *testing.T) {
 	}
 	// Exactly the successful item persisted; the denied one never grew a row.
 	txRepo := repo.NewTransactionRepo(h.queries)
-	if _, err := txRepo.ByIdempotencyKey(h.ctx, derivedTxKey(reqKey, cheap)); err != nil {
+	if _, err := txRepo.ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(reqKey, cheap)); err != nil {
 		t.Fatalf("successful item's row must survive the retry: %v", err)
 	}
 	assertNoTransaction(t, h, derivedTxKey(reqKey, dire))
@@ -193,10 +193,11 @@ func TestExecuteTransaction_ConcurrentDuplicateBothReceiveOriginal(t *testing.T)
 	if got := rec.releaseCallCount(); got != 0 {
 		t.Errorf("Release calls = %d, want 0 (the shared hold must never be released)", got)
 	}
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(idem, offer)); err != nil {
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(idem, offer)); err != nil {
 		t.Fatalf("exactly one persisted transaction expected: %v", err)
 	}
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}
@@ -297,10 +298,11 @@ func TestExecuteTransaction_ConcurrentDuplicateLoserKeepsSharedHold(t *testing.T
 	if got := rec.releaseCallCount(); got != 0 {
 		t.Errorf("Release calls = %d, want 0 (the winner must keep the hold the loser committed against)", got)
 	}
-	if _, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, derivedTxKey(idem, offer)); err != nil {
+	if _, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, derivedTxKey(idem, offer)); err != nil {
 		t.Fatalf("exactly one persisted transaction expected: %v", err)
 	}
-	bal, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}
@@ -329,10 +331,15 @@ func TestExecuteTransaction_AllDeniedReplayAfterRestart(t *testing.T) {
 	// Top up the balance so a RE-EXECUTION of the same request would now succeed
 	// (50.00 charge against 10.00+100.00). A durable replay must ignore this and
 	// return the original denial; only a re-execution would produce a signed URL.
-	if err := h.billing.Credit(h.ctx, h.billingRef, mustBillingAmount(t, "100.00", "USD"), "topup-denied-restart"); err != nil {
+	if err := h.billing.Credit(
+		h.ctx,
+		h.seatAccount(),
+		mustBillingAmount(t, "100.00", "USD"),
+		"topup-denied-restart",
+	); err != nil {
 		t.Fatalf("credit top-up: %v", err)
 	}
-	balBeforeReplay, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	balBeforeReplay, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after top-up: %v", err)
 	}
@@ -365,7 +372,7 @@ func TestExecuteTransaction_AllDeniedReplayAfterRestart(t *testing.T) {
 		t.Fatalf("restart retry minted a retrieval endpoint %q — it re-executed against the "+
 			"topped-up balance instead of replaying the denial", replayed.GetRetrievalEndpoint())
 	}
-	balAfterReplay, err := h.billing.GetBalance(h.ctx, h.billingRef, harnessCurrency)
+	balAfterReplay, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after replay: %v", err)
 	}

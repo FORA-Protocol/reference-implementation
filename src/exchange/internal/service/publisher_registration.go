@@ -13,6 +13,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/termspreset"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // RegistrationService is the publisher-registration write plane: the four
@@ -47,7 +48,7 @@ type RegistrationDeps struct {
 	Grants         repo.PublisherGrantWriteRepo
 	SitesRead      repo.PublisherDomainReadRepo
 	Sites          repo.PublisherDomainWriteRepo
-	// Gate resolves this deployment's single seat and checks a person's grant.
+	// Gate reads the seat the request selected and checks a person's grant.
 	// The composition root builds one and hands the same instance to the
 	// publisher read service, so both decide who may see a publisher from one
 	// seat and one set of grants.
@@ -60,13 +61,10 @@ type RegistrationDeps struct {
 	Config       RegistrationConfig
 }
 
-// RegistrationConfig carries the two deployment values every registration
-// decision reads: which seat this Exchange is, and which catalog contributor a
-// site's manifest has to authorize.
+// RegistrationConfig carries the deployment values every registration decision
+// reads. The seat is not one of them: it is the one the request selected, and a
+// site's manifest must name that seat's domain in its exchanges[] entry.
 type RegistrationConfig struct {
-	// ExchangeDomain is the hostname a site's manifest must name in its
-	// exchanges[] entry for this seat to be the one it authorizes.
-	ExchangeDomain string
 	// ContributorHost is the operator's catalog contributor: the host whose Web
 	// Bot Auth directory signs catalog pushes for every publisher on this
 	// deployment. A site's manifest must list it, or the operator cannot import
@@ -168,6 +166,10 @@ func (a Actor) auditActor() *string {
 func (s *RegistrationService) RegisterPublisher(
 	ctx context.Context, caller ConsoleCaller, displayName string,
 ) (repo.Publisher, error) {
+	// A console write is new business.
+	if err := tenantmap.AdmitNewBusiness(ctx); err != nil {
+		return repo.Publisher{}, err
+	}
 	if err := caller.Actor.Validate(); err != nil {
 		return repo.Publisher{}, err
 	}

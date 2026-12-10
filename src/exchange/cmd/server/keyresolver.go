@@ -7,20 +7,18 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 	"github.com/FORA-Protocol/protocol/sdk/go/resolvers"
 	"github.com/redis/go-redis/v9"
 
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/agentid"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/agentkeys"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/keypolicy"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/replay"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/transport"
 )
 
 // buildHTTPSigDeps constructs the RFC 9421 KeyResolver + ReplayStore used by
@@ -32,20 +30,11 @@ import (
 // agent's own directory carries that agent's keys. Redis, when REDIS_URL is
 // set, backs the replay store; otherwise an in-memory store is used.
 func buildHTTPSigDeps(
-	ctx context.Context, logger *slog.Logger, fetchClient *http.Client,
+	ctx context.Context, logger *slog.Logger, fetchClient *http.Client, broker brokerDirectory,
 ) (helpers.KeyResolver, *replay.CoreAdapter, replay.Store, error) {
-	// The fail-closed guard runs FIRST, before anything opens a connection or
-	// starts a goroutine: a boot this guard is about to refuse must not dial
-	// Redis, and must not start the per-agent revocation poller
-	// (agentkeys.NewService starts it on ctx — the boot-guard test verifies
-	// the refused boot leaks no goroutine). The URL is read through
-	// requireBrokerWellKnownURL, which is also what brokerDirectoryHost reads it
-	// through, so the resolver and the service's relay check cannot be bound to
-	// two different Brokers.
-	brokerOrigin, err := brokerDirectoryOrigin()
-	if err != nil {
-		return nil, nil, nil, err
-	}
+	// broker is the one value the service's relay check reads too, so the two
+	// cannot be bound to different Brokers.
+	brokerOrigin := broker.origin
 	var redisCli *redis.Client
 	if dsn := runhttp.EnvOr("REDIS_URL", ""); dsn != "" {
 		opts, err := redis.ParseURL(dsn)
@@ -76,75 +65,6 @@ func buildHTTPSigDeps(
 		replay.NewCoreAdapter(store), store, nil
 }
 
-// brokerDirectoryOrigin is the https origin of the Broker's key directory: the
-// scheme and host of EXCHANGE_BROKER_WELLKNOWN_URL. A signature whose
-// Signature-Agent member is exactly this origin is the Broker's, and its key is
-// resolved in the Broker's directory under the Broker's revocation list.
-//
-// The boot is refused when the URL is not https or names no origin. A key
-// directory is only ever fetched over https, and a Broker named by an http URL
-// could never match a Signature-Agent member, which the profile admits only as
-// an https origin — every relay would be refused while the Exchange looked
-// healthy.
-func brokerDirectoryOrigin() (string, error) {
-	raw, err := requireBrokerWellKnownURL()
-	if err != nil {
-		return "", err
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", fmt.Errorf("EXCHANGE_BROKER_WELLKNOWN_URL %q is not a URL: %w", raw, err)
-	}
-	origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
-	if err := helpers.CheckHTTPSOrigin(origin); err != nil {
-		return "", fmt.Errorf("EXCHANGE_BROKER_WELLKNOWN_URL %q does not name an https origin: %w", raw, err)
-	}
-	return origin, nil
-}
-
-// requireBrokerWellKnownURL reads EXCHANGE_BROKER_WELLKNOWN_URL and refuses an
-// empty value. The URL is mandatory by design: without a revocation authority
-// ahead of the per-agent path, a key the Broker revoked would keep verifying
-// for as long as some later delegate still resolves it. Rather than log a
-// warning and boot fail-open, an unset URL refuses the boot — the caller
-// propagates the error.
-func requireBrokerWellKnownURL() (string, error) {
-	url := runhttp.EnvOr("EXCHANGE_BROKER_WELLKNOWN_URL", "")
-	if url == "" {
-		return "", errors.New("EXCHANGE_BROKER_WELLKNOWN_URL is required: refusing to boot " +
-			"without a revocation authority ahead of the per-agent well-known path " +
-			"(a revoked key would otherwise keep verifying)")
-	}
-	return url, nil
-}
-
-// brokerDirectoryHost is the canonical host of the Broker's key directory: what
-// the service compares a verified Signature-Agent against to recognise a relayed
-// ExecuteTransaction (service.ExchangeConfig.BrokerHost).
-//
-// It is derived from the SAME environment variable the revocation resolver above
-// is bound to, so the Broker whose revocation list the transport trusts and the
-// Broker whose relays the service authorizes are one party. Deriving it a second
-// way — a separate variable, or a seeded fora.agents row — is how the two would
-// come to name different hosts, and a relay would then be authenticated by one
-// and unrecognised by the other.
-//
-// The refusal is requireBrokerWellKnownURL's, so a boot with no Broker
-// configured stops here rather than silently treating every relay as a direct
-// request. A URL that names no host is refused too: it cannot be compared
-// against a caller's directory, so it would match nothing.
-func brokerDirectoryHost() (string, error) {
-	url, err := requireBrokerWellKnownURL()
-	if err != nil {
-		return "", err
-	}
-	host, err := agentid.FromDirectory(url)
-	if err != nil {
-		return "", fmt.Errorf("EXCHANGE_BROKER_WELLKNOWN_URL %q does not name a host: %w", url, err)
-	}
-	return host, nil
-}
-
 // wellKnownAwareResolver composes the Exchange's verification-key resolver.
 // Each signature is resolved on its own, in the directory its own covered
 // Signature-Agent member names, and against no other party's:
@@ -164,8 +84,8 @@ func brokerDirectoryHost() (string, error) {
 // signature: a request the agent signed alone does not depend on the Broker's
 // directory being reachable, and the Broker's list cannot revoke an agent's key.
 //
-// brokerOrigin is read and validated once by the caller's boot guard
-// (brokerDirectoryOrigin holds the rationale and the refusal) and bound here.
+// brokerOrigin is read and validated once, by brokerDirectoryFromEnv in
+// loadBootSettings, and bound here.
 //
 // What retires a rotated Broker relay key — both mechanisms, in different
 // roles. Routine rotation: the Broker's next boot publishes only the new key,
@@ -238,7 +158,7 @@ func brokerRevocationResolver(
 	resolver := keypolicy.RunningWBAResolver(ctx, resolvers.WBAKeyResolverOptions{
 		HTTP:         fetchClient,
 		PollInterval: poll,
-		TTL:          runhttp.EnvDuration("EXCHANGE_DIRECTORY_TTL", 0),
+		TTL:          directoryTTL(),
 		Logger:       logger,
 	})
 	logger.Info("exchange.httpsig.wellknown_enabled",
@@ -302,21 +222,18 @@ type admissionDeps struct {
 
 // buildAdmissionDeps wires them from the environment.
 //
-// The recipient interceptor is built HERE, at boot, rather than per request: a
-// misconfigured EXCHANGE_DOMAIN then stops the process, instead of refusing
-// honest callers with an internal error that names nothing an operator can act
-// on.
+// The recipient interceptor compares each request with the domain of the seat
+// the request selected by its Host, so a request to seat A that names seat B is
+// refused. A seat whose domain is not a bare domain is unusable in the seat map,
+// so it never reaches this check.
 func buildAdmissionDeps(
-	ctx context.Context, logger *slog.Logger, fetchClient *http.Client,
+	ctx context.Context, logger *slog.Logger, fetchClient *http.Client, broker brokerDirectory,
 ) (admissionDeps, error) {
-	resolver, replayAdapter, replayStore, err := buildHTTPSigDeps(ctx, logger, fetchClient)
+	resolver, replayAdapter, replayStore, err := buildHTTPSigDeps(ctx, logger, fetchClient, broker)
 	if err != nil {
 		return admissionDeps{}, err
 	}
-	audience, err := foraaudience.NewInterceptor(exchangeDomain())
-	if err != nil {
-		return admissionDeps{}, err
-	}
+	audience := foraaudience.NewPerRequestInterceptor(transport.SelectedTenantDomain)
 	return admissionDeps{
 		resolver:      resolver,
 		replay:        replayAdapter,
@@ -324,4 +241,12 @@ func buildAdmissionDeps(
 		audience:      audience,
 		replayStore:   replayStore,
 	}, nil
+}
+
+// directoryTTL is EXCHANGE_DIRECTORY_TTL, how long a fetched key directory is
+// cached, and the one read of it: the Broker's revocation resolver and the
+// console's directory resolver both take it from here. Zero leaves the SDK's
+// built-in TTL.
+func directoryTTL() time.Duration {
+	return runhttp.EnvDuration("EXCHANGE_DIRECTORY_TTL", 0)
 }

@@ -14,12 +14,17 @@ import (
 // slow entry test the model failure paths, which never reach the matcher.
 const demoScript = "../../../../tests/e2e/harness/fixtures/bedrock_script.json"
 
+// calmVlog is the answer to the three wordings of the calm vlog request: the
+// two tracks that are calm and for vlogs first, then the ones that are one or
+// the other.
+var calmVlog = []string{"almost-bliss", "evening", "adeste-fideles-shorter", "ancient-rite", "lord-of-the-rangs"}
+
 // demoResults is the ordered result the demo catalog must give for every
 // agreed request whose answer reaches the matcher.
 var demoResults = map[string][]string{
-	"calm background music, no vocals, for my personal YouTube travel vlog": {"almost-bliss", "evening"},
-	"For my personal YouTube travel vlog, find calm music without vocals":   {"almost-bliss", "evening"},
-	"I need calm music for a travel vlog, with no singing":                  {"almost-bliss", "evening"},
+	"calm background music, no vocals, for my personal YouTube travel vlog": calmVlog,
+	"For my personal YouTube travel vlog, find calm music without vocals":   calmVlog,
+	"I need calm music for a travel vlog, with no singing":                  calmVlog,
 	"music with no vocals": {
 		"adeste-fideles-shorter", "almost-bliss", "americana", "ancient-rite", "brain-dance",
 		"evening", "hiding-your-reality", "lord-of-the-rangs", "mesmerizing-galaxy-loop",
@@ -27,19 +32,28 @@ var demoResults = map[string][]string{
 	},
 	"music at 100-120 BPM": nil,
 	"epic soundtrack for a documentary trailer": {
-		"americana", "hiding-your-reality", "strength-of-the-titans",
+		"americana", "hiding-your-reality", "strength-of-the-titans", "ancient-rite",
 	},
 	"fast electronic track for a podcast intro":        {"brain-dance", "mesmerizing-galaxy-loop"},
 	"calm music at 100-120 BPM, lasting 60-90 seconds": {"adeste-fideles-shorter", "evening"},
 	"cheerful ukulele music":                           nil,
-	"news article about interest rates":                nil,
+	// ancient-rite is both calm and mysterious, so it comes first; the e2e
+	// stack's result limit cuts the same request there, not here.
+	"calm or mysterious music": {
+		"ancient-rite", "adeste-fideles-shorter", "almost-bliss", "evening", "mesmerizing-galaxy-loop",
+	},
+	// The artist and the title of the e2e fixture's fictional tracks, which the
+	// demo catalog does not hold.
+	"music by Lantern Quartet":          nil,
+	"the track Night Ferry":             nil,
+	"news article about interest rates": nil,
 }
 
 // The demo music feed loads, and each agreed request, parsed the way the
 // Broker parses the model's answer, returns exactly the tracks the catalog
 // was chosen to give, in order. None of the ten tracks has vocals.
 func TestDemoFeedAgreedRequests(t *testing.T) {
-	ix, err := tagsearch.LoadFile("../../../../deploy/fixtures/demo/music.jsonl", "https")
+	ix, err := tagsearch.LoadFile("../../../../deploy/fixtures/demo/music.jsonl")
 	if err != nil {
 		t.Fatalf("LoadFile: %v", err)
 	}

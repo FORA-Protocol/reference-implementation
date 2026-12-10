@@ -84,19 +84,27 @@ document and of the key directory is in
 
 ## Zone protections (read before production)
 
-Cloudflare zone protections (WAF managed rules, Bot Fight Mode, security
-level) run **before** worker routes. Agent traffic presenting signed URLs
-looks exactly like the bot traffic those features block, so on a protected
-zone you must exempt the worker hostnames. Two options:
+Cloudflare zone protections (WAF managed rules, Bot Fight Mode, Super Bot
+Fight Mode, security level) run **before** worker routes. Agent traffic
+presenting signed URLs looks exactly like the bot traffic those features block,
+so on a protected zone signed requests and the two discovery documents must get
+through. The setups and their exact rules are in section 7 of
+[`src/edge/DEPLOYMENT.md`](../../../../src/edge/DEPLOYMENT.md). Two options:
 
 - Set `create_waf_skip_rule = true` with a matching `waf_skip_expression` —
   only when the zone does not already have a custom-firewall entrypoint
-  ruleset (a zone can hold exactly one; a second one conflicts).
+  ruleset (a zone can hold exactly one; a second one conflicts). The rule
+  skips the products in `waf_skip_products`. It does not skip Super Bot Fight
+  Mode: add a skip for it from section 7 of DEPLOYMENT.md wherever the zone's
+  rules are managed, the one in 7.1 for the recommended setup, or the one in
+  7.2 to keep Super Bot Fight Mode on for AI agents without a signature.
+  Section 7.2 needs the worker on the whole hostname
+  (`route_patterns = ["<host>/*"]`).
 - Add an equivalent skip rule to the zone's existing ruleset, managed
   wherever that ruleset is managed.
 
 Bot Fight Mode (the free-plan toggle) cannot be skipped by ruleset — turn it
-off for the zone or upgrade to a plan with configurable bot management.
+off for the zone or upgrade to a plan with Super Bot Fight Mode.
 
 ## Provider version note
 

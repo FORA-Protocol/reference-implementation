@@ -1,7 +1,7 @@
 # Rendering tests for the automatic catalog importer: the importer service in
 # the compose bundle, its key delivery, and the systemd timer that schedules
-# it. Separate from render_unit_test.tftest.hcl only because that file is at
-# the repository's test-file length cap.
+# it. Separate from render_unit_test.tftest.hcl only because that file is
+# long.
 #
 # Same properties as its siblings: `command = apply` is needed because the
 # templates interpolate random_password, and the module's only resources ARE
@@ -113,12 +113,17 @@ run "importer_service_key_and_timer" {
   assert {
     condition = (
       yamldecode(output.compose_yaml).services.importer.environment.EXCHANGE_DSN == yamldecode(output.compose_yaml).services.exchange.environment.EXCHANGE_DSN &&
-      yamldecode(output.compose_yaml).services.importer.environment.EXCHANGE_DOMAIN == "exchange.staging.example" &&
-      yamldecode(output.compose_yaml).services.importer.environment.IMPORT_EXCHANGE_URL == "https://exchange.staging.example" &&
       yamldecode(output.compose_yaml).services.importer.environment.IMPORT_KEY_FILE == "/keys/contributor-key.json" &&
       tostring(yamldecode(output.compose_yaml).services.importer.environment.IMPORT_MAX_RESOURCES) == "10000"
     )
-    error_message = "The importer must read the Exchange database, the seat's hostname, the public Exchange URL, its key file and the run limits from its environment."
+    error_message = "The importer must read the Exchange database, its key file and the run limits from its environment."
+  }
+  assert {
+    condition = length(setintersection(
+      keys(yamldecode(output.compose_yaml).services.importer.environment),
+      ["EXCHANGE_DOMAIN", "IMPORT_EXCHANGE_URL", "IMPORT_EXCHANGE_RECIPIENT"],
+    )) == 0
+    error_message = "The importer must name no Exchange address: it pushes to each active seat at https://<seat domain>."
   }
   assert {
     condition     = strcontains(output.user_data, "path: /opt/fora/keys/importer/contributor-key.json") && strcontains(output.user_data, indent(6, var.importer_key_fixture))

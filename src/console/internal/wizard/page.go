@@ -93,7 +93,7 @@ func (s *Service) PreviewTerms(
 		return Preview{}, err
 	}
 	controls = normalizeControls(controls)
-	lines, warning := offerPreview(s.exchangeDomain, page, controls, denomination)
+	lines, warning := offerPreview(exchangeDomain(ctx), page, controls, denomination)
 	return Preview{Lines: lines, Warning: warning, Summary: termsSummary(controls, denomination)}, nil
 }
 

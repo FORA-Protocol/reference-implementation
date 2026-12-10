@@ -28,9 +28,10 @@
 // returns its outcome without touching the listing's row. RunAndRecord is Run
 // followed by recording that outcome on the listing's own row: the step every
 // run of the job takes for each listing. RunAll is the whole job, the thing
-// the fora-import command runs: it builds the contributor client, holds the
-// job's advisory lock for as long as it runs, and imports every eligible
-// listing of the seat in turn through RunAndRecord (job.go).
+// the fora-import command runs: it reads the contributor key, holds the job's
+// advisory lock for as long as it runs, and imports every eligible listing of
+// every active tenant in turn through RunAndRecord, each tenant's through a
+// client addressed to that tenant's own hostname (job.go).
 package importer
 
 import (
@@ -85,13 +86,26 @@ type Deps struct {
 	ListingTimeout time.Duration
 }
 
-// Run imports one listing and returns the outcome to record on it.
+// Run imports one listing and returns the outcome to record on it. The whole
+// of runListing, walk and submission alike, runs under the one context
+// listingDeadline returns: runListing is handed no other.
 func Run(ctx context.Context, deps Deps, listing repo.ImportListing) repo.ImportOutcome {
-	if deps.ListingTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, deps.ListingTimeout)
-		defer cancel()
+	ctx, cancel := listingDeadline(ctx, deps.ListingTimeout)
+	defer cancel()
+	return runListing(ctx, deps, listing)
+}
+
+// listingDeadline is the context one listing runs under: ctx bounded by
+// timeout, or ctx alone when timeout is zero or less.
+func listingDeadline(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		return context.WithCancel(ctx)
 	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+// runListing is Run's work on one listing, every step under ctx.
+func runListing(ctx context.Context, deps Deps, listing repo.ImportListing) repo.ImportOutcome {
 	terms, err := listingTerms(listing, deps.TermsDefaults)
 	if err != nil {
 		return failed(err.Error())

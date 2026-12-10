@@ -139,7 +139,7 @@ func withUnpublishedKey(t *testing.T) option {
 			t.Fatalf("unpublished ed25519 gen: %v", err)
 		}
 		client, err := exchangeclient.New(exchangeclient.Config{
-			BaseURL: ex.URL, Directory: "https://console.example", SigningKey: priv,
+			BaseURL: ex.URL, Base: ex.Server.Client().Transport, Directory: "https://console.example", SigningKey: priv,
 		})
 		if err != nil {
 			t.Fatalf("exchange client: %v", err)

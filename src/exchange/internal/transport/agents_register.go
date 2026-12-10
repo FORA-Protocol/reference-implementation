@@ -13,6 +13,8 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/iplimit"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/agentreg"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // RegisterPath is the public path for agent self-signup.
@@ -113,6 +115,13 @@ func (h *AgentsRegisterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	req, errCode, errMsg := h.decodeRequest(r)
 	if errCode != 0 {
 		writeJSONError(w, errCode, errMsg)
+		return
+	}
+	// Registering an agent is new business: a seat that may not take it, or
+	// whose state the Exchange cannot confirm, refuses before anything is
+	// stored.
+	if err := tenantmap.AdmitNewBusiness(r.Context()); err != nil {
+		writeAdmissionRefusal(w, err)
 		return
 	}
 	if err := h.registry.RegisterFromDirectory(r.Context(), req.AgentID, req.DiscoveryURL); err != nil {
@@ -231,4 +240,15 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(errorResponse{Error: msg})
+}
+
+// writeAdmissionRefusal answers a refused admission with the status its kind
+// maps to and the refusal's own sentence, which names no seat.
+func writeAdmissionRefusal(w http.ResponseWriter, err error) {
+	var de *exchange.Error
+	if !errors.As(err, &de) {
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSONError(w, connectHTTPStatus[de.Kind.ConnectCode()], de.Message)
 }

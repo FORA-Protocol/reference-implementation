@@ -2,13 +2,15 @@ package testutil
 
 // The one table of values helpers.IsBareDomain refuses.
 //
-// Three places drive this rule and each had grown its own list: the two account
+// It replaced the lists the rule's first checks had each grown: the two account
 // tools' argument check, the usage report's, and the allowlist parser that must
-// admit exactly what the tools will accept. The lists had already diverged —
+// admit exactly what the tools will accept. Those lists had already diverged —
 // one carried a fragment case the others did not, another carried a leading
 // underscore label, and a third carried a bracketed IPv6 literal — so a change
 // that started admitting one of those would have been caught by one list and
-// passed by two.
+// passed by two. Suites that test a value held to this rule draw their cases
+// from here, the catalog push's ResourceEntry.domain suite among them: that
+// field carries the same wire pattern as the addressed exchange fields.
 //
 // The shapes matter beyond the values. Five entries separate the rule these
 // checks actually apply, helpers.IsBareDomain, from the weaker question of
@@ -25,8 +27,9 @@ package testutil
 // port gets five separators and one whose peer has a real name gets six. That is
 // why the count is written out here rather than asserted per suite.
 
-// NonBareDomain is one way an exchange argument can fail the wire's own shape
-// rule, rendered against a host that would otherwise have answered.
+// NonBareDomain is one way a domain-valued argument or field — an exchange
+// argument, a catalog entry's domain — can fail the wire's own shape rule,
+// rendered against a host that would otherwise have answered.
 type NonBareDomain struct {
 	// Name says which shape this is, for the subtest.
 	Name string

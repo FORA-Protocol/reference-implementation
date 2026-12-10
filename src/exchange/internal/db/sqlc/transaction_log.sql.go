@@ -82,40 +82,11 @@ SELECT transaction_id, idempotency_key, tenant_id, agent_id, resource_id, offer_
 `
 
 // Read a transaction by its public transaction_id (the value the resolve /
-// ExecuteTransaction response returns). Unique-key audit read: like
-// GetTransactionByIdempotencyKey it is keyed on a globally-unique id and is not
-// tenant-filtered; the returned row carries tenant_id so callers scope/assert
+// ExecuteTransaction response returns). Unique-key audit read: it is keyed on
+// a globally-unique id and is not tenant-filtered; the returned row carries tenant_id so callers scope/assert
 // the tenant binding themselves.
 func (q *Queries) GetTransactionByID(ctx context.Context, transactionID string) (ForaTransactionLog, error) {
 	row := q.db.QueryRow(ctx, getTransactionByID, transactionID)
-	var i ForaTransactionLog
-	err := row.Scan(
-		&i.TransactionID,
-		&i.IdempotencyKey,
-		&i.TenantID,
-		&i.AgentID,
-		&i.ResourceID,
-		&i.OfferID,
-		&i.AgentIdentityHash,
-		&i.SignedUrlHash,
-		&i.Expiry,
-		&i.BillingID,
-		&i.UnitCost,
-		&i.Currency,
-		&i.ConsumedUnit,
-		&i.CreatedAt,
-		&i.ResultPayload,
-	)
-	return i, err
-}
-
-const getTransactionByIdempotencyKey = `-- name: GetTransactionByIdempotencyKey :one
-SELECT transaction_id, idempotency_key, tenant_id, agent_id, resource_id, offer_id, agent_identity_hash, signed_url_hash, expiry, billing_id, unit_cost, currency, consumed_unit, created_at, result_payload FROM fora.transaction_log WHERE idempotency_key = $1
-`
-
-// Idempotency lookup: return a prior transaction for the same idempotency_key.
-func (q *Queries) GetTransactionByIdempotencyKey(ctx context.Context, idempotencyKey string) (ForaTransactionLog, error) {
-	row := q.db.QueryRow(ctx, getTransactionByIdempotencyKey, idempotencyKey)
 	var i ForaTransactionLog
 	err := row.Scan(
 		&i.TransactionID,
@@ -151,6 +122,41 @@ type GetTransactionByTenantAndIDParams struct {
 // the query and not a check every such caller has to remember.
 func (q *Queries) GetTransactionByTenantAndID(ctx context.Context, arg GetTransactionByTenantAndIDParams) (ForaTransactionLog, error) {
 	row := q.db.QueryRow(ctx, getTransactionByTenantAndID, arg.TenantID, arg.TransactionID)
+	var i ForaTransactionLog
+	err := row.Scan(
+		&i.TransactionID,
+		&i.IdempotencyKey,
+		&i.TenantID,
+		&i.AgentID,
+		&i.ResourceID,
+		&i.OfferID,
+		&i.AgentIdentityHash,
+		&i.SignedUrlHash,
+		&i.Expiry,
+		&i.BillingID,
+		&i.UnitCost,
+		&i.Currency,
+		&i.ConsumedUnit,
+		&i.CreatedAt,
+		&i.ResultPayload,
+	)
+	return i, err
+}
+
+const getTransactionByTenantAndIdempotencyKey = `-- name: GetTransactionByTenantAndIdempotencyKey :one
+SELECT transaction_id, idempotency_key, tenant_id, agent_id, resource_id, offer_id, agent_identity_hash, signed_url_hash, expiry, billing_id, unit_cost, currency, consumed_unit, created_at, result_payload FROM fora.transaction_log WHERE tenant_id = $1 AND idempotency_key = $2
+`
+
+type GetTransactionByTenantAndIdempotencyKeyParams struct {
+	TenantID       string `json:"tenant_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+// Idempotency lookup: return the tenant's prior transaction for the same
+// derived idempotency_key. The replay probe reads through this, so a retry at
+// one tenant is never answered from another tenant's row.
+func (q *Queries) GetTransactionByTenantAndIdempotencyKey(ctx context.Context, arg GetTransactionByTenantAndIdempotencyKeyParams) (ForaTransactionLog, error) {
+	row := q.db.QueryRow(ctx, getTransactionByTenantAndIdempotencyKey, arg.TenantID, arg.IdempotencyKey)
 	var i ForaTransactionLog
 	err := row.Scan(
 		&i.TransactionID,

@@ -108,7 +108,9 @@ file next to it), and secrets go into a separate gitignored
   Goes into: `exa_api_key` in `secrets.auto.tfvars`. Without it the Broker
   still runs; only that discovery source is off.
 - **Catalog search (optional)** — the Broker runs at most one. Either
-  `query_discovery_enabled = true` (the model and the catalog feed), or
+  `query_discovery_enabled = true` (the model and the catalog feeds; one
+  search returns at most `query_discovery_result_limit` tracks, 20 by
+  default), or
   `elasticsearch_search` in `secrets.auto.tfvars` (an index someone else
   maintains, searched through the index owner's search template). The plan
   fails when both are set. An Elasticsearch search with a filter schema
@@ -124,11 +126,12 @@ id IS the hostname its public key directory is served at (derived from the
 `smoke_agent_subdomain` / `catalog_contributor_subdomain` labels), so the
 stack, the key files, and the seed scripts cannot disagree on it.
 
-### Hostname layout — everything under one label
+### Hostname layout — everything under two labels
 
 Unlike staging (which spreads `exchange.`, `broker.`, `mcp.` directly under
-the domain), the demo nests EVERYTHING under the publisher label so the whole
-deployment can live in a shared zone without touching anything else in it:
+the domain), the demo nests everything under two labels, the publisher label
+and the music sample catalog's label, so the whole deployment can live in a
+shared zone without touching anything else in it:
 
 | Name | Serves |
 |------|--------|
@@ -141,9 +144,18 @@ deployment can live in a shared zone without touching anything else in it:
 | `origin.demo.<domain>` | Demo origin — what CloudFront fetches verified content from |
 | `smoke-agent.demo.<domain>` | The smoke agent's public key directory (the hostname IS the agent's identity id) |
 | `catalog-contributor.demo.<domain>` | The catalog contributor's public key directory (same contract) |
+| `evidence.demo.<domain>` | The public evidence page (on the VM): a buyer pastes a transaction id and reads its evidence chain |
+| `demo-music.<domain>` | The music sample catalog, a second publisher site: its own CloudFront distribution and Lambda@Edge function |
+| `origin.demo-music.<domain>` | The music site's origin: the same VM and demo origin container, with its own `/.well-known/fora.json` |
 
-The labels are variables (`publisher_subdomain` and friends) — override one
-only if it collides with a record you already have.
+The labels are variables (`publisher_subdomain`, `music_publisher_subdomain`
+and friends) — override one only if it collides with a record you already have.
+
+The music site is a separate publisher: its own discovery document names the
+same Exchange and its own payee (`music_resource_owner_id`), and the seed
+registers it as a second site on the same seat. It has its own distribution
+because CloudFront does not forward the viewer's hostname to the origin, so
+one distribution cannot tell the origin which site was asked for.
 
 ## Step 1 — generate keys
 
@@ -197,22 +209,32 @@ until DNS and certificates settle; a crash-looping Identity Service until
 step 5) is the same as the staging guide's step 4, including the SSH
 commands to watch it.
 
-## Step 4 — render the Lambda config and build the bundle
+## Step 4 — render the Lambda configs and build the two bundles
 
 ```bash
 # still in deploy/terraform/stacks/demo-aws:
+# The music site's bundle first. The build always writes
+# src/edge/dist/lambda-edge.zip, so copy it to the path the stack deploys
+# the music bundle from before the second build overwrites it.
+terraform output -raw music_lambda_edge_config > lambda-edge-music-config.json
+../../scripts/build-lambda-edge.sh lambda-edge-music-config.json "$(terraform output -raw music_lambda_edge_domain)"
+cp ../../../../src/edge/dist/lambda-edge.zip ../../../../src/edge/dist/lambda-edge-music.zip
+
+# Then the demo site's bundle, which stays where the build writes it.
 terraform output -raw lambda_edge_config > lambda-edge-config.json
 ../../scripts/build-lambda-edge.sh lambda-edge-config.json "$(terraform output -raw lambda_edge_domain)"
 ```
 
-Both outputs are derived only from variables, so they are available right
+All four outputs are derived only from variables, so they are available right
 after step 3's apply. The build writes the config into the `index.mjs` that
 sits beside the release bundle in `src/edge/dist/lambda-edge.zip`, and
 smoke-invokes the pair locally before zipping — a config the worker rejects fails here, not at the edge.
+The two bundles differ in their config and in the publisher hostname their
+`index.mjs` names.
 
-Re-run BOTH commands (render, then build) after changing any hostname
-variable, `fora_enforce_binding` or `licensed_paths`, then apply again — the
-running edge only picks up what is in the zip.
+Re-run all of these commands after changing any hostname variable,
+`fora_enforce_binding`, `licensed_paths` or `music_licensed_paths`, then
+apply again — the running edges only pick up what is in their zips.
 
 ### Which paths the edge sells
 
@@ -223,6 +245,9 @@ origin: the landing page, and the license documents under `/licensing/`,
 which an agent must be able to read before it buys. All three demo
 publishers share this one edge, so a new prefix that is for sale must be
 added to the list.
+
+The music site's edge has its own list, `music_licensed_paths`, which is
+`/tracks/` by default.
 
 ### This deployment runs with agent binding OFF
 
@@ -268,9 +293,10 @@ first two say `false` and a bare fetch still returns 403 with
 terraform apply
 ```
 
-Creates the ACM certificate (DNS-validated in the zone, usually a couple of
-minutes), the Lambda@Edge function in us-east-1, the CloudFront
-distribution, and the `demo.<domain>` alias record pointing at it.
+Creates, for each of the two sites, the ACM certificate (DNS-validated in
+the zone, usually a couple of minutes), the Lambda@Edge function in
+us-east-1, the CloudFront distribution, and the alias record pointing at it:
+`demo.<domain>` and `demo-music.<domain>`.
 
 **Expected waits**: the distribution shows `InProgress` for a few minutes
 after every apply that touches it — CloudFront is copying the new
@@ -298,6 +324,57 @@ discovery route the Lambda answers itself, and it answers 404 (normal here —
 agent and exchange keys are published by the Identity Service and the
 Exchange, not by the publisher hostname).
 
+## The music catalog — fill its bucket before the first seed
+
+The music site sells a catalog of 30-second clips, too many to bake into the
+origin image. They are kept in a private S3 bucket, the stack's
+`music_audio_bucket` output. The music site's distribution reads `/tracks/*`
+from it through an origin access control, behind the same Lambda@Edge
+function as every other path, so a clip needs a signed URL like any other
+licensed content. The bucket also holds the catalog's feed, at
+`feed/feed.jsonl`, which the seed pushes, and the index the music site's
+search page loads, at `feed/index.json`. The distribution also serves both,
+under `/feed/` on the music hostname, outside the licensed paths, so they need
+no signed URL. With catalog search on, the Broker fetches the feed there when
+it starts and searches it together with the demo feed. The redeploy replaces
+the VM, so the Broker reads a new feed on the next redeploy.
+
+You need three things that are not in this repository: the feed, the index
+and the clip directory. The feed has one FORA JSON-L record per clip.
+The catalog build writes the index in the same run as the feed, beside it,
+as `index.json.gz`; the upload takes the index from there. A record's path without its
+leading slash is its clip's key in the bucket, and its `content_hash` is the
+clip's SHA-256. Each record's license points at
+`/licensing/demo-music/music-v0.1.txt` on the music site, which the origin
+image serves.
+
+```bash
+# from the repository root.
+# Only on a stack applied before the bucket existed: create the bucket alone.
+# A stack whose first apply already ran with this configuration has it.
+terraform -chdir="${STACK_DIR}" apply \
+    -target=aws_s3_bucket.music_audio -target=aws_s3_bucket_public_access_block.music_audio
+
+# Upload what is missing or differs, then verify. Safe to run again: a second
+# run uploads nothing.
+deploy/terraform/scripts/music-catalog-bucket.py upload \
+    --bucket "$(terraform -chdir="${STACK_DIR}" output -raw music_audio_bucket)" \
+    --feed <feed.jsonl> --clips <clips dir>
+```
+
+Every object goes up in one PutObject carrying its SHA-256, which S3 checks
+and stores. `music-catalog-bucket.py verify` reads the bucket only, not your
+local files: it downloads the feed and compares every clip's stored SHA-256
+with its record, then checks that the index records the SHA-256 of that feed.
+It fails when a clip is missing or has other bytes, and when the index is
+missing or was built from another feed. The index is stored gzip-compressed
+with `Content-Encoding: gzip`, so a browser receives it compressed.
+`redeploy-demo.sh` runs that verification before it builds or replaces
+anything, and stops with these instructions when it fails. The bucket outlives
+the VM, so later redeploys use the catalog that is already there. The bucket
+policy that lets the distribution read the clips needs the distribution, so
+the full apply with the edge (step 5, or the redeploy) creates it.
+
 ## Steps 6–9 — bootstrap, seed, fund, smoke
 
 All four are the staging guide's steps 5–8, run with `STACK_DIR` pointing at
@@ -319,17 +396,43 @@ GOOGLE_CLIENT_SECRET="<client secret>" \
     deploy/terraform/scripts/bootstrap-identity.sh
 
 deploy/terraform/scripts/seed-staging.sh
+# The music site: a second site and payee on the same seat, with the feed
+# from its bucket, verified on the way down. 128 entries per submission: its
+# records carry three offers each, and the protocol's 256 per submission come
+# to more than the Exchange's 1 MiB request limit.
+deploy/terraform/scripts/music-catalog-bucket.py verify \
+    --bucket "$(terraform -chdir="${STACK_DIR}" output -raw music_audio_bucket)" --out /tmp/music-feed.jsonl
+PUBLISHER_DOMAIN="$(terraform -chdir="${STACK_DIR}" output -raw music_publisher_hostname)" \
+PUBLISHER_ID="$(terraform -chdir="${STACK_DIR}" output -raw music_resource_owner_id)" \
+PUBLISHER_NAME="Music sample catalog (demo)" \
+FEED=/tmp/music-feed.jsonl INGEST_BATCH=128 \
+    deploy/terraform/scripts/seed-staging.sh
 deploy/terraform/scripts/fund-staging-agent.sh
 deploy/terraform/scripts/smoke.sh
 ```
 
-Three demo-specific notes:
+Four demo-specific notes:
 
 - Seeding loads all three demo feeds (Stoa Press, Harmonia Records,
   FoleyWorks) under the one publisher tenant and domain, `demo.<domain>`,
   in a single all-or-nothing submission. The three are brands of one
   publisher as far as the Exchange is concerned; there is no
   `music.demo.<domain>` or `sfx.demo.<domain>` host on this stack.
+- The music site, `demo-music.<domain>`, is seeded by the second call, with
+  the catalog from its bucket. The seed checks the feed first (after the
+  hostname rewrite) and prints the encoded size of its largest submission;
+  the push then goes in submissions of `INGEST_BATCH` entries, each stored or
+  refused whole, and a re-run is safe because a push of a stored entry
+  updates it. `smoke.sh` proves the demo site only, because its end-to-end
+  proof buys an article. Check the music site by hand: its
+  `/.well-known/fora.json` answers 200, and an AI-bot fetch of a track is
+  refused with 403, an `X-Content-Rules` header naming
+  `https://demo-music.<domain>/.well-known/fora.json` and an
+  `X-FORA-Exchange` header naming the Exchange:
+
+  ```bash
+  curl -s -o /dev/null -D - -A 'GPTBot/1.0' "https://demo-music.<domain>$(head -n 1 /tmp/music-feed.jsonl | jq -r .path)"
+  ```
 - The Google redirect URI from the staging guide's bootstrap section is
   `https://login.demo.<domain>/ui/login/login/externalidp/callback` here
   (print it with the same `terraform output` one-liner, swapping in this
@@ -497,10 +600,16 @@ the smoke check.
        deploy/terraform/scripts/fund-staging-agent.sh
    ```
 
+   The script finds the seat that `billing_ref` belongs to and funds the
+   account under that seat's ledger namespace, read from the database. It
+   refuses when the handle is not registered or the seat has no namespace.
+
    When several people sign up during a session, skip the per-agent step
    and credit every registered agent at once —
-   `deploy/terraform/scripts/fund-all-agents.sh` (100 EUR each). Re-running
-   the sweep does not credit anyone twice. The sweep and the per-agent
+   `deploy/terraform/scripts/fund-all-agents.sh` (100 EUR each). Each
+   registration is funded on its own seat; a registration whose seat has no
+   ledger namespace is reported and skipped, and the sweep then exits
+   non-zero. Re-running the sweep does not credit anyone twice. The sweep and the per-agent
    command above use different labels, so an agent funded by both gets both
    credits — deliberate, and harmless with test money.
 
@@ -857,14 +966,67 @@ the three `onboarding_*` lines from `terraform.tfvars` and run
 `terraform apply -target=module.dns` again to drop the record; the instance
 is untouched exactly as on the way in.
 
+### Adding the evidence page the same way
+
+The public evidence page is the `ledger` service. It runs from the Broker
+image, which carries the `fora-ledger` binary, and the demo stack always
+renders it, with its hostname `evidence.demo.<domain>` and that hostname's DNS
+record. On a running demo it is added with the procedure above and the service
+name `ledger`, after one extra step at the start: build and push the Broker
+image from the revision that carries the binary, under the tag the stack
+deploys. `image_tag` names the exchange, broker, identity and publisher images
+together, so a new tag needs all four pushed under it; pushing the broker
+under the current tag keeps the other three as they are. Step 5 then pulls the
+image and starts **only the ledger container**:
+
+```bash
+$SSH "sudo docker compose -f /opt/fora/docker-compose.yml pull ledger"
+$SSH "sudo docker compose -f /opt/fora/docker-compose.yml up -d --no-deps ledger"
+```
+
+The pull is needed when the tag is unchanged: the host already holds an older
+image under it, which has no `/fora-ledger`, and `up` would start the ledger
+from that. Pulling changes no running container.
+
+The ledger and the broker services name the same image, but the running broker
+container does not need to be recreated for that. Compose acts on the service
+it is given and nothing else, so the broker keeps running its current container
+until the next full redeploy aligns it with the pinned image. An operator who
+also wants the broker on the new image does that as a separate, deliberate
+step: `up -d --no-deps broker`, a check that `docker compose ps broker` reports
+it healthy, and acceptance that Broker calls are interrupted for those seconds.
+`identity-vault` is never touched.
+
+The page reads the edge's delivery record from both sites' CloudWatch log
+groups, with an access key of its own IAM user, `<name_prefix>-ledger-edge-logs`,
+which may only read those two groups (`evidence.tf` in the stack). The key goes
+into the ledger service's environment in the compose file. So step 2 applies
+the user, its policy and its key together with the DNS record:
+
+```bash
+terraform apply -target=module.dns -target=aws_iam_user.ledger_edge_logs \
+  -target=aws_iam_user_policy.ledger_edge_logs -target=aws_iam_access_key.ledger_edge_logs
+```
+
+The plan must list the one DNS record and those three resources, and nothing
+under `module.vm`. Step 3 takes the compose file from a plan made after that
+apply, so it carries the key.
+
+Step 6 checks `docker compose ps ledger` and `https://evidence.demo.<domain>/healthz`
+(200), then opens the page in a browser. A purchase made through the demo shows
+its delivery rows and a verified delivery check.
+
 ## After the first deployment — updating
 
 ### Redeploying from scratch, in one command
 
 `deploy/terraform/scripts/redeploy-demo.sh` rebuilds the demo from the
-checked-out commit: images, the Lambda@Edge bundle, `terraform apply` with the
-VM replaced, the identity bootstrap, seed, test money and the smoke check. It
-stops at the first step that fails. Use it when the demo's data does not need
+checked-out commit: images, both Lambda@Edge bundles, `terraform apply` with
+the VM replaced, the identity bootstrap, the seed of both sites, test money,
+the smoke check, and the music site check from steps 6–9. It stops at the
+first step that fails. Before it builds anything it verifies the music
+catalog's bucket and downloads the feed it seeds; on a stack whose bucket is
+not filled yet it stops there, with the steps of "The music catalog" above. Use it when the demo's data does not need
 to survive, which is also the simplest way to ship any change below.
 
 ```bash
@@ -883,16 +1045,17 @@ PREFIX=<group>/<project> deploy/terraform/scripts/redeploy-demo.sh
   onboarding image is rebuilt too when the service is enabled and the commit
   carries its source; otherwise the stack keeps the image `onboarding_image`
   names.
-- The Lambda@Edge config is rendered from the current configuration and
-  tfvars, so a changed hostname, `fora_enforce_binding` or `licensed_paths`
-  reaches the bundle in the same run. You do not run step 4 of this guide by hand. The bundle
-  is copied to the path the stack deploys it from, including a
-  `lambda_zip_path` set in tfvars.
+- Both Lambda@Edge configs are rendered from the current configuration and
+  tfvars, so a changed hostname, `fora_enforce_binding`, `licensed_paths` or
+  `music_licensed_paths` reaches the bundles in the same run. You do not run
+  step 4 of this guide by hand. Each bundle is copied to the path the stack
+  deploys it from, including a `lambda_zip_path` or `music_lambda_zip_path`
+  set in tfvars, before the next one is built.
 - Everything on the VM's root disk is deleted: every developer sign-up and
   every agent key the dev-mode Vault held. DNS, CloudFront, SES and the IAM
   users stay, and so do Caddy's certificates (see below).
 - `terraform apply` still asks for confirmation. Read the plan: it should
-  replace only the VM and, when the worker changed, update the edge.
+  replace only the VM and, when the worker changed, update the two edges.
   The first apply after the Caddy data volume was added also creates the
   volume and its attachment. Arguments to the script go to
   `terraform apply`, except `-var` and `-var-file`, which the script

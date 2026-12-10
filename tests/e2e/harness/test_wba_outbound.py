@@ -59,7 +59,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import os
 import secrets
 
 import pytest
@@ -69,6 +68,7 @@ from .broker_purchase import resolve_request
 from .capture_proxy import BROKER_DOMAIN, CaptureProxy, CapturedRequest
 from .e2e_catalog import SeededFixture
 from .fresh_agent import FreshAgent
+from .in_network import in_network
 from .mcp_agents import McpAgentFactory
 from .mcp_client import mcp_session
 from .stack_urls import StackURLs
@@ -91,7 +91,7 @@ from .wba_oracle_ts import TSOracle
 
 pytestmark = [
     pytest.mark.skipif(
-        os.environ.get("FORA_E2E_IN_NETWORK") != "1",
+        not in_network(),
         reason="the capture proxy and the oracle sidecar are reachable only in-network",
     ),
     pytest.mark.stack_isolation("shared-without-cleanup"),

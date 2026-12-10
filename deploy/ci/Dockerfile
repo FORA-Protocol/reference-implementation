@@ -51,8 +51,8 @@ RUN curl -fsSLo /tmp/terraform.zip \
 
 # ---- Go + npm tools (match `make install-tools`) ----
 # golangci-lint: official prebuilt binary, version-pinned (script URL + binary
-# both at the tag, same as the Makefile). sqlc/gofumpt via go install into a
-# system bin so they are on PATH without GOPATH wiring.
+# both at the tag, same as the Makefile). sqlc via go install into a system bin
+# so it is on PATH without GOPATH wiring. Go formatting is golangci-lint fmt.
 # gitleaks backs the published-secrets quality gate. Pinned to the version the
 # reviewed exemptions in .gitleaks.toml were verified against — its rule set is
 # what the gate reports, so a bump means re-checking those exemptions. Keep the
@@ -60,17 +60,16 @@ RUN curl -fsSLo /tmp/terraform.zip \
 ARG GOLANGCI_LINT_VERSION=v2.12.2
 ARG GITLEAKS_VERSION=v8.18.2
 RUN GOBIN=/usr/local/bin go install github.com/sqlc-dev/sqlc/cmd/sqlc@latest \
- && GOBIN=/usr/local/bin go install mvdan.cc/gofumpt@latest \
  && GOBIN=/usr/local/bin go install "github.com/zricethezav/gitleaks/v8@${GITLEAKS_VERSION}" \
  && curl -sSfL "https://raw.githubusercontent.com/golangci/golangci-lint/${GOLANGCI_LINT_VERSION}/install.sh" \
       | sh -s -- -b /usr/local/bin "${GOLANGCI_LINT_VERSION}" \
- && npm install -g @biomejs/biome jscpd@^3.5.10 wrangler
+ && npm install -g wrangler
 
 # ---- fail the build if any tool is missing (catches drift early) ----
 RUN go version && node --version && npm --version && python3 --version \
  && jq --version \
- && uv --version && sqlc version && gofumpt --version \
+ && uv --version && sqlc version \
  && gitleaks version \
- && golangci-lint version && biome --version && jscpd --version \
+ && golangci-lint version \
  && terraform version \
  && docker --version && docker buildx version && docker compose version

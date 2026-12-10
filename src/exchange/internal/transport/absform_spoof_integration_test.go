@@ -64,7 +64,15 @@ func captureSignedDiscover(t *testing.T, h *pushHarness, httpsBase string) *capt
 	client := foraconnect.NewExchangeServiceClient(&http.Client{Transport: signing}, httpsBase)
 	// The call is intercepted by captured before any bytes leave; the error from the
 	// dummy 200 (empty body) is irrelevant — we only need the signed request.
-	_, _ = client.DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester(h.discoverKeyID, "agent.example"), []string{"https://" + h.publisherDom + "/articles/any"})))
+	_, _ = client.DiscoverResources(
+		h.ctx,
+		connect.NewRequest(
+			newResourceQuery(
+				newRequester(h.discoverKeyID, "agent.example"),
+				[]string{"https://" + h.publisherDom + "/articles/any"},
+			),
+		),
+	)
 	if captured.req == nil {
 		t.Fatal("signing transport produced no request")
 	}
@@ -76,7 +84,7 @@ func captureSignedDiscover(t *testing.T, h *pushHarness, httpsBase string) *capt
 // socket host with 400, before verification.
 func TestExchangeRPC_AbsoluteFormRejected(t *testing.T) {
 	h := newPushHarness(t) // flag off — directly-exposed shape
-	socketHost := strings.TrimPrefix(h.server.URL, "http://")
+	socketHost := h.server.Listener.Addr().String()
 
 	captured := captureSignedDiscover(t, h, testutil.HTTPSVariant(t, h.server.URL))
 	resp := testutil.SendAbsoluteForm(t, socketHost, captured.req, captured.body)
@@ -90,7 +98,7 @@ func TestExchangeRPC_AbsoluteFormRejected(t *testing.T) {
 // the socket is refused with 400.
 func TestExchangeRPC_AbsoluteFormHostSpoofRejected(t *testing.T) {
 	h := newPushHarness(t)
-	socketHost := strings.TrimPrefix(h.server.URL, "http://")
+	socketHost := h.server.Listener.Addr().String()
 
 	captured := captureSignedDiscover(t, h, testutil.HTTPSVariant(t, h.server.URL))
 	captured.req.URL.Host = "attacker.example" // request line names a host that is not the socket

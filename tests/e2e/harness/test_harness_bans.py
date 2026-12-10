@@ -21,14 +21,13 @@ in the host's ``test-fast`` tier, which is also where ``make lint`` runs the ban
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 import pytest
 
-from .guard_harness import guard_marks, make_recipe
+from .guard_harness import guard_marks, make_recipe, run_command
 
 _E2E_DIR = Path(__file__).resolve().parents[1]
 _CONFIG = "ruff-harness.toml"
@@ -119,12 +118,9 @@ def _project(root: Path, modules: dict[str, str]) -> Path:
 def _fired(project: Path) -> list[tuple[str, str]]:
     """``(file, banned name)`` of every ban ruff reports in ``project``."""
     pytest.importorskip("ruff", reason="ruff is a dev dependency; the runner image has none")
-    result = subprocess.run(  # noqa: S603 -- fixed argv, this interpreter's own ruff
+    result = run_command(
         [sys.executable, "-m", "ruff", *_BAN_ARGS[:-1], "--no-cache", "--output-format", "json"],
         cwd=project,
-        capture_output=True,
-        text=True,
-        check=False,
     )
     assert result.returncode in (0, 1), result.stderr
     fired = []
@@ -269,8 +265,8 @@ def test_every_ban_in_the_configuration_has_a_sample() -> None:
 def test_make_lint_runs_the_bans_with_ignore_noqa() -> None:
     """The gate is ``make lint``'s command, so the arguments above must be its arguments.
 
-    The root Makefile's ``lint`` (and through it ``quality`` and ``quality-ci``)
-    descends into this directory's ``lint``, so this is the one recipe to check.
+    The root Makefile's ``lint``, ``quality`` and ``quality-ci`` all descend into
+    this directory's ``lint``, so this is the one recipe to check.
     """
     command = f"uv run ruff {' '.join(_BAN_ARGS)}"
     recipe = make_recipe((_E2E_DIR / "Makefile").read_text(), "lint")

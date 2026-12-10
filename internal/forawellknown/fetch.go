@@ -28,10 +28,6 @@ type FetchOptions struct {
 	// here. A nil Client is a fail-loud ErrNoClient — this package never wraps or
 	// re-exports the SDK guarded-client factory as an in-package default.
 	Client HTTPDoer
-	// Scheme overrides the URL scheme for bare hosts; default "https".
-	Scheme string
-	// Port, when set, is appended to a bare host (local/compose stacks).
-	Port string
 	// Timeout bounds a single fetch; default 5s.
 	Timeout time.Duration
 	// ExpectRole, when not RoleUnspecified, makes Fetch reject a manifest
@@ -92,7 +88,7 @@ func Fetch(ctx context.Context, host string, opts FetchOptions) (*Manifest, erro
 // FetchDocument is Fetch, keeping the served body. Use it where a rule is
 // defined over the bytes rather than over the decoded message; see Document.
 func FetchDocument(ctx context.Context, host string, opts FetchOptions) (*Document, error) {
-	u, err := ManifestURL(host, opts.Scheme, opts.Port)
+	u, err := ManifestURL(host)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +160,17 @@ func ParseWBA(raw []byte) (*WBAFile, error) {
 		return nil, err
 	}
 	return &f, nil
+}
+
+// ParseRevocation schema-validates raw and decodes it via protojson into a
+// RevocationList, the document a WBAFile's revocation_url serves. Exported so
+// producers and tests can round-trip bytes without an HTTP call.
+func ParseRevocation(raw []byte) (*RevocationList, error) {
+	var l RevocationList
+	if err := decodeValidated(raw, &l, ValidateRevocation); err != nil {
+		return nil, err
+	}
+	return &l, nil
 }
 
 // getDoc performs the GET and returns the (size-bounded) body. 404 →

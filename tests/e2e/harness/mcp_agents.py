@@ -45,14 +45,15 @@ from fora_sdk.resolvers import (
 from fora_sdk.thumbprint import thumbprint
 from wire.models import KeyRevocationList, WBAFile, WellKnownManifest
 
+from .capture_proxy import CapturedRequest
 from .identity_signup import SignIn, provision_agent, sign_in
 from .mcp_session import mcp_session_bearer
-from .publisher_accounts import DEVELOPERS_TOKEN_FILE, import_login
+from .provider_login import Login as ProviderLogin
+from .publisher_accounts import DEVELOPERS_TOKEN_FILE, Login, import_login
+from .sdk_client import FORA_SCHEME
 from .stack_urls import StackURLs
+from .wba_conformance import signature_agent_members
 
-#: The scheme the identity service serves agent documents on in this stack
-#: (``IDENTITY_WELLKNOWN_SCHEME`` in ``docker-compose.e2e.yml``).
-WELLKNOWN_SCHEME = "http"
 
 #: Where an agent's Signature Agent Card is served.
 CARD_PATH = "/.well-known/signature-agent-card.json"
@@ -72,7 +73,16 @@ class McpAgent:
     @property
     def origin(self) -> str:
         """The origin the agent's documents are served on."""
-        return f"{WELLKNOWN_SCHEME}://{self.subdomain}"
+        return f"{FORA_SCHEME}://{self.subdomain}"
+
+    @property
+    def signing_origin(self) -> str:
+        """The origin the agent's signatures name in Signature-Agent: always https.
+
+        The identity service sends the same value as the requester id, so the
+        identity a call claims and the identity it is signed as are one string.
+        """
+        return f"https://{self.subdomain}"
 
 
 @dataclass
@@ -82,7 +92,7 @@ class McpAgentFactory:
     stack: StackURLs
 
     def __call__(self) -> McpAgent:
-        login = import_login(self.stack.zitadel, DEVELOPERS_TOKEN_FILE, verified=True)
+        login = self._import_login()
         subdomain = provision_agent(
             self.stack.identity, login_name=login.name, password=login.password
         )
@@ -90,18 +100,25 @@ class McpAgentFactory:
 
     def sign_in(self) -> SignIn:
         """Sign a new login in through consent and the token endpoint, as an MCP client does."""
-        login = import_login(self.stack.zitadel, DEVELOPERS_TOKEN_FILE, verified=True)
+        login = self._import_login()
         return sign_in(self.stack.identity, login_name=login.name, password=login.password)
+
+    def new_login(self) -> ProviderLogin:
+        """A verified login the provider has never seen, for a test that drives sign-in itself."""
+        return self._import_login().at_provider()
+
+    def _import_login(self) -> Login:
+        return import_login(self.stack.zitadel, DEVELOPERS_TOKEN_FILE, verified=True)
 
 
 def key_directory(agent: McpAgent) -> Document[WBAFile]:
     """The Web Bot Auth key directory at the agent's subdomain, read by the SDK."""
-    return read_wba_directory(agent.subdomain, scheme=WELLKNOWN_SCHEME)
+    return read_wba_directory(agent.subdomain, scheme=FORA_SCHEME)
 
 
 def role_marker(agent: McpAgent) -> Document[WellKnownManifest]:
     """The ``fora.json`` at the agent's subdomain, read by the SDK."""
-    return read_manifest(agent.subdomain, scheme=WELLKNOWN_SCHEME)
+    return read_manifest(agent.subdomain, scheme=FORA_SCHEME)
 
 
 def revocation_list(directory: WBAFile) -> Document[KeyRevocationList]:
@@ -115,6 +132,25 @@ def thumbprints(directory: WBAFile) -> set[str]:
     keys = directory.keys or []
     assert all(key.x for key in keys), f"a key in the directory carries no x: {directory}"
     return {thumbprint(b64url_decode(str(key.x))) for key in keys}
+
+
+def assert_signed_as(request: CapturedRequest, agent: McpAgent) -> None:
+    """Fail unless ``request`` is signed as ``agent``, and only with keys its own directory publishes.
+
+    Signature-Agent must be the dictionary form with every member naming the
+    agent's https origin exactly, so a request signed as the agent's host over
+    another scheme, or as a host that merely contains the agent's, fails.
+    """
+    members = signature_agent_members(request)
+    header = request.header("signature-agent")
+    assert members, f"Signature-Agent {header!r} is not a dictionary of origins"
+    assert set(members.values()) == {agent.signing_origin}, (
+        f"Signature-Agent {header!r} does not name {agent.signing_origin} alone"
+    )
+    published = thumbprints(key_directory(agent).message)
+    assert request.keyids and set(request.keyids) <= published, (
+        f"the request is signed by {request.keyids}; {agent.subdomain} publishes {sorted(published)}"
+    )
 
 
 def bound_agent_id(delivery_url: str) -> str:

@@ -34,10 +34,6 @@ func TestMain(m *testing.M) {
 		MigrationsDir:   identitydb.MigrationsDir,
 		MigrationsTable: identitydb.MigrationsTable,
 		VaultMount:      testMount,
-		// The `zitadel` build tag brings up a real Zitadel here; the fast
-		// integration tier compiles a no-op (see zitadel_on_test.go /
-		// zitadel_off_test.go).
-		Extra: maybeStartZitadel,
 		Assign: func(pg *sharedb.SharedPostgres, vault *testutil.SharedVault) {
 			sharedPG, sharedVault = pg, vault
 		},

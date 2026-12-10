@@ -1,0 +1,6 @@
+# complexipy's settings for every Python file it reads; the Makefile names the
+# files, from ruff's file list.
+# The limit is the repository's cognitive complexity limit, and an inline
+# `# complexipy: ignore` comment exempts nothing.
+max-complexity-allowed = 15
+no-ignore = true

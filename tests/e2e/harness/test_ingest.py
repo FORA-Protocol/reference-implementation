@@ -1,9 +1,8 @@
 """Full e2e: the REAL fora-ingest binary over the live stack (demo feeds).
 
-The seed already ingests the three demo feeds through the production
-``cmd/fora-ingest`` binary (signed ``CatalogService/PushResources`` RPCs, one
-per submission of at most the wire bound; each demo feed fits in one) — there
-is no SQL backdoor and no Python mapper. This module proves that path directly
+The seed already ingests the demo feeds through the production
+``cmd/fora-ingest`` binary (what it sends is in ``ingest_runner``) — there is
+no SQL backdoor and no Python mapper. This module proves that path directly
 and idempotently:
 
 * re-running the binary against a demo feed exits 0 and reports every entry
@@ -25,9 +24,7 @@ mirroring how the seed shells out to it.
 
 from __future__ import annotations
 
-import subprocess
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 
@@ -35,15 +32,17 @@ from .broker_purchase import resolve_and_buy
 from .conftest import StackURLs
 from .edge_fetch import fetch_signed
 from .fresh_agent import FreshAgent
+from .exchanges import exchange_url
+from .httpsig_signer import load_keypair
 from .protocol_documents import manifest_at, wba_directory_at
 from .seed import (
     CATALOG_CONTRIBUTOR_ID,
-    CATALOG_DIR,
     CONTRIBUTOR_KEY_PATH,
-    SEAT_OF_PHILOSOPHY,
-    SELFPUB_PHILOSOPHY_KEY_PATH,
+    DEMO_PHILOSOPHY_DOMAIN,
+    E2E_PUBLISHERS,
     SeededFixture,
 )
+from .seed_ingest import ingest_publisher
 
 # ADR-008 D5 — declare stack-isolation contract.
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
@@ -53,42 +52,12 @@ pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 # fetching the philosophy edge's Web Bot Auth directory (Gate-1
 # self-signup) — there is NO fora.agents pre-seed (Core Invariant).
 #
-# Taken from the seed's own CATALOG_DIR rather than rebuilt here: this test
-# re-pushes the feed the seed already ingested and asserts the result is
-# unchanged, so a second path would let the two drift and turn an idempotence
-# test into a comparison of two different feeds.
-_PHILOSOPHY_FEED = CATALOG_DIR / "philosophy.jsonl"
-_PHILOSOPHY_DOMAIN = "demo.fora-protocol.org"
-_INGEST_BIN = "/usr/local/bin/fora-ingest"
-
-
-def _run_ingester(
-    exchange_url: str, tenant_id: str, feed: Path, key_path: Path
-) -> subprocess.CompletedProcess[str]:
-    """Run the real fora-ingest binary against the live Exchange.
-
-    Exercises the exact production parse → map → sign → PushResources pipeline.
-    ``key_path`` is the signing identity; its kid becomes the push caller_id, so
-    the Exchange must learn that key via the well-known fetch (no DB pre-seed).
-    Returns the completed process so callers can assert exit code + the
-    structured accepted/warnings report written to stderr.
-    """
-    return subprocess.run(
-        [
-            _INGEST_BIN,
-            "--exchange-url",
-            exchange_url,
-            "--tenant",
-            tenant_id,
-            "--key",
-            str(key_path),
-            str(feed),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=180,
-    )
+# The seed's own row, not a copy of it: this test re-pushes the feed the seed
+# already ingested, to the exchange that sells it, and asserts the result is
+# unchanged. A second statement of the feed or the exchange would let the two
+# drift and turn an idempotence test into a comparison of two different feeds.
+_PHILOSOPHY = next(row for row in E2E_PUBLISHERS if row.domain == DEMO_PHILOSOPHY_DOMAIN)
+_PHILOSOPHY_FEED = _PHILOSOPHY.feed
 
 
 def test_ingester_pushes_via_rpc_and_exits_clean(
@@ -97,23 +66,17 @@ def test_ingester_pushes_via_rpc_and_exits_clean(
 ) -> None:
     """Re-running the real ingester on the philosophy feed is idempotent and stores every entry.
 
-    Re-pushing via the signed RPC under the philosophy publisher's OWN
-    self-publish key (kid == demo.fora-protocol.org) must again exit 0 and
-    report accepted=10 — the Exchange stores or refuses a submission whole and
-    the binary exits non-zero on a refusal, so the exit code is the verdict —
-    confirming the production push path (parse → map → sign → push → verdict)
-    is stable and the self-publish key remains resolvable via the well-known
-    fetch across runs (no DB pre-seed).
+    Re-pushing under the philosophy publisher's OWN self-publish key (kid ==
+    demo.fora-protocol.org) must again store the whole feed (``ingest_runner``
+    says why the exit code is the verdict) and report accepted=10, confirming
+    the production push path is stable and the self-publish key remains
+    resolvable via the well-known fetch across runs (no DB pre-seed).
     """
-    proc = _run_ingester(
-        compose_stack.exchange,
-        SEAT_OF_PHILOSOPHY,
-        _PHILOSOPHY_FEED,
-        SELFPUB_PHILOSOPHY_KEY_PATH,
-    )
-    assert proc.returncode == 0, (
-        f"ingester failed: rc={proc.returncode}\nSTDERR:\n{proc.stderr}\nSTDOUT:\n{proc.stdout}"
-    )
+    # The production parse -> map -> sign -> PushResources pipeline, run the way
+    # the seed runs it, which raises unless every submission stored. The key's
+    # kid becomes the push caller_id, so the Exchange learns it from the
+    # well-known fetch.
+    proc = ingest_publisher(_PHILOSOPHY, exchange_url(compose_stack, _PHILOSOPHY.exchange))
     assert "push: accepted=10 warnings=" in proc.stderr, proc.stderr
 
 
@@ -187,10 +150,13 @@ def test_contributor_identity_is_served_via_wellknown(compose_stack: StackURLs) 
     would fail Gate-1 for a reason unrelated to the push path.
     """
     import base64
-    import json
 
-    doc = json.loads(Path(CONTRIBUTOR_KEY_PATH).read_text())
-    assert doc["kid"] == CATALOG_CONTRIBUTOR_ID
+    from fora_sdk.b64 import b64url_nopad
+
+    # The fixture is read as the harness reads it to sign (keyfile_signer), and
+    # its public half is derived from the key itself.
+    kid, key = load_keypair(CONTRIBUTOR_KEY_PATH)
+    assert kid == CATALOG_CONTRIBUTOR_ID
     assert _PHILOSOPHY_FEED.is_file(), _PHILOSOPHY_FEED
 
     # Read the contributor's served overlay + WBA directory THROUGH the real
@@ -198,17 +164,16 @@ def test_contributor_identity_is_served_via_wellknown(compose_stack: StackURLs) 
     # lives in the WBA directory keys[] (no kid, named by thumbprint). Both SDK reads
     # refuse a document the strict check does not accept, so a manifest still
     # carrying public_keys, or a directory key carrying a kid, fails here.
-    origin = f"http://{CATALOG_CONTRIBUTOR_ID}"
+    origin = f"https://{CATALOG_CONTRIBUTOR_ID}"
     manifest = manifest_at(origin).message
     assert manifest.domain == CATALOG_CONTRIBUTOR_ID, manifest
     served = wba_directory_at(origin).message.keys or []
     assert len(served) == 1, f"contributor WBA directory must serve one key; got {served!r}"
     x = served[0].x or ""
     # The served `x` (base64url, no pad) must equal the fixture's public half.
-    fixture_pub = doc["public_key"].rstrip("=")
+    fixture_pub = b64url_nopad(key.public_key().public_bytes_raw())
     assert x.rstrip("=") == fixture_pub, (
-        f"served contributor key drifted from signing fixture: "
-        f"served={x!r} fixture={doc['public_key']!r}"
+        f"served contributor key drifted from signing fixture: served={x!r} fixture={fixture_pub!r}"
     )
     # Sanity: the served x decodes to a 32-byte Ed25519 raw key.
     raw = base64.urlsafe_b64decode(x + "=" * (-len(x) % 4))

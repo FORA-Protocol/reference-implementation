@@ -31,7 +31,7 @@ def test_unknown_uri_browse_returns_no_offer_with_explanation(fresh_agent: Fresh
     The call goes out through the test's own agent's SDK client, which refuses
     anything but a successful answer that passes the strict response schema.
     """
-    unknown_uri = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/never-seeded-{uuid.uuid4().hex}.txt"
+    unknown_uri = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/never-seeded-{uuid.uuid4().hex}.txt"
     group = discover_group(
         fresh_agent.exchange(EXCHANGE_A_DOMAIN),
         EXCHANGE_A_DOMAIN,

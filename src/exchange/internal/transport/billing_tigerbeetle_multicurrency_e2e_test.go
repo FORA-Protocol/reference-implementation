@@ -49,10 +49,11 @@ func mcCurrencies() []string { return []string{e2eTBCurrency, mcSecondCurrency} 
 // through the same adapter read surface assertBalanceThrough uses (the
 // Testing-Doctrine §9 tier-2 fallback: no public RPC reports the settled balance).
 func assertBalanceIn(
-	t *testing.T, ctx context.Context, bill billing.Adapter, ref, currency, want string,
+	t *testing.T, ctx context.Context, bill billing.Adapter, acct billing.AgentAccount, currency, want string,
 ) {
 	t.Helper()
-	bal, err := bill.GetBalance(ctx, ref, currency)
+	ref := acct.BillingRef
+	bal, err := bill.GetBalance(ctx, acct.Seat, ref, currency)
 	if err != nil {
 		t.Fatalf("GetBalance(%q, %s): %v", ref, currency, err)
 	}
@@ -83,14 +84,14 @@ func TestTigerBeetleRegister_WelcomeCreditPerCurrency(t *testing.T) {
 
 	a := h.newAgent(t, "tb-multi-credit-agent.example")
 	ref := registerCaller(t, h.ctx, a.client)
-	assertBalanceIn(t, h.ctx, h.billing, ref, e2eTBCurrency, "30.00")
-	assertBalanceIn(t, h.ctx, h.billing, ref, mcSecondCurrency, "20.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), e2eTBCurrency, "30.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), mcSecondCurrency, "20.00")
 
 	if again := registerCaller(t, h.ctx, a.client); again != ref {
 		t.Fatalf("repeat billing_ref = %q, want %q", again, ref)
 	}
-	assertBalanceIn(t, h.ctx, h.billing, ref, e2eTBCurrency, "30.00")
-	assertBalanceIn(t, h.ctx, h.billing, ref, mcSecondCurrency, "20.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), e2eTBCurrency, "30.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), mcSecondCurrency, "20.00")
 }
 
 // TestTigerBeetleRegister_UnconfiguredCurrencyIsNotGranted: a welcome credit
@@ -110,10 +111,10 @@ func TestTigerBeetleRegister_UnconfiguredCurrencyIsNotGranted(t *testing.T) {
 	})
 
 	ref := registerCaller(t, h.ctx, h.newAgent(t, "tb-stale-currency-agent.example").client)
-	assertBalanceIn(t, h.ctx, h.billing, ref, e2eTBCurrency, "15.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), e2eTBCurrency, "15.00")
 	// The unconfigured currency has no account at all, so the read fails rather
 	// than reporting a balance the deployment does not keep.
-	if _, err := h.billing.GetBalance(h.ctx, ref, mcSecondCurrency); err == nil {
+	if _, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(t), ref, mcSecondCurrency); err == nil {
 		t.Errorf("GetBalance in %s succeeded on a deployment that does not bill in it",
 			mcSecondCurrency)
 	}
@@ -131,12 +132,12 @@ type failOnceInCurrency struct {
 }
 
 func (f *failOnceInCurrency) Credit(
-	ctx context.Context, billingRef string, amount billing.Amount, key string,
+	ctx context.Context, acct billing.AgentAccount, amount billing.Amount, key string,
 ) error {
 	if amount.Currency == f.currency && f.failed.CompareAndSwap(false, true) {
 		return errInjectedCreditFailure
 	}
-	return f.Adapter.Credit(ctx, billingRef, amount, key)
+	return f.Adapter.Credit(ctx, acct, amount, key)
 }
 
 var errInjectedCreditFailure = errors.New("injected: credit failed after the first currency")
@@ -145,8 +146,8 @@ var errInjectedCreditFailure = errors.New("injected: credit failed after the fir
 // reason each currency has its own welcome slot.
 //
 // The registration below grants the first currency, then fails before the
-// second. The whole RPC fails, and because the grant runs BEFORE SetBillingRef
-// the agent's row still has no billing_ref — so the retry re-enters the first
+// second. The whole RPC fails, and because the grant runs BEFORE the registration
+// is stored the seat still has no registration — so the retry re-enters the first
 // registration path rather than the fast path. On that retry:
 //
 //   - the first currency's slot is already occupied, so its grant is a no-op
@@ -183,16 +184,16 @@ func TestTigerBeetleRegister_PartialGrantRetriesOnlyTheMissingCurrency(t *testin
 	// Retry: the same subdomain, so the SoR returns the ref it already stored
 	// ("the stored id wins"), and the grant loop runs again over both currencies.
 	ref := registerCaller(t, h.ctx, a.client)
-	assertBalanceIn(t, h.ctx, h.billing, ref, e2eTBCurrency, "30.00")
-	assertBalanceIn(t, h.ctx, h.billing, ref, mcSecondCurrency, "20.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), e2eTBCurrency, "30.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), mcSecondCurrency, "20.00")
 
 	// And a third registration changes nothing: by now the row carries the ref,
 	// so this one takes the fast path and makes no billing call at all.
 	if again := registerCaller(t, h.ctx, a.client); again != ref {
 		t.Fatalf("third billing_ref = %q, want %q", again, ref)
 	}
-	assertBalanceIn(t, h.ctx, h.billing, ref, e2eTBCurrency, "30.00")
-	assertBalanceIn(t, h.ctx, h.billing, ref, mcSecondCurrency, "20.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), e2eTBCurrency, "30.00")
+	assertBalanceIn(t, h.ctx, h.billing, h.account(t, ref), mcSecondCurrency, "20.00")
 }
 
 // TestTigerBeetleBatch_BothCurrenciesPaidDebitSeparately executes ONE batch
@@ -218,8 +219,9 @@ func TestTigerBeetleBatch_BothCurrenciesPaidDebitSeparately(t *testing.T) {
 
 	// Fund the same billing_ref on both ledgers. Different amounts again, so a
 	// charge against the wrong balance cannot pass unnoticed.
-	tbLedger().MustFundAgent(t, salt, h.billingRef, "10.00")
-	mcLedger().MustFundAgent(t, salt, h.billingRef, "4.00")
+	ns := h.ledgerSeat().LedgerNamespace
+	tbLedger().MustFundAgent(t, salt, ns, h.billingRef, "10.00")
+	mcLedger().MustFundAgent(t, salt, ns, h.billingRef, "4.00")
 
 	paidHarnessCurrency, paidSecondCurrency := seedTwoPaidCurrencies(t, h)
 	resp := execTwoItemBatch(t, h, paidHarnessCurrency, paidSecondCurrency, "mc-batch-1")
@@ -253,8 +255,8 @@ func TestTigerBeetleBatch_BothCurrenciesPaidDebitSeparately(t *testing.T) {
 
 	// The seeded price is 0.05 per item in each currency (seedPricedTermCurrency),
 	// so each balance drops by its own item's price and by nothing else.
-	assertBalanceIn(t, h.ctx, adapter, h.billingRef, e2eTBCurrency, "9.95")
-	assertBalanceIn(t, h.ctx, adapter, h.billingRef, mcSecondCurrency, "3.95")
+	assertBalanceIn(t, h.ctx, adapter, h.account(t, h.billingRef), e2eTBCurrency, "9.95")
+	assertBalanceIn(t, h.ctx, adapter, h.account(t, h.billingRef), mcSecondCurrency, "3.95")
 }
 
 // seedTwoPaidCurrencies pushes one PAID entry per billed currency and returns

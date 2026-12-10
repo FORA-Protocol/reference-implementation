@@ -205,3 +205,68 @@ func TestIngest_RefusedSubmissionStopsTheRun(t *testing.T) {
 	assertEntriesOfferCount(t, h, entries[bound:2*bound], 0)
 	assertEntriesOfferCount(t, h, entries[2*bound:], 0)
 }
+
+// largeEntries is bulkEntries whose every term carries an attribution
+// obligation of detailBytes bytes, so a full submission of them is larger than
+// the Exchange reads.
+func largeEntries(domain, prefix string, n, detailBytes int) []*forav1.ResourceEntry {
+	entries := bulkEntries(domain, prefix, n)
+	detail := strings.Repeat("a", detailBytes)
+	for _, e := range entries {
+		e.Terms[0].Obligations = []*forav1.Obligation{{
+			Kind:    forav1.ObligationKind_OBLIGATION_KIND_ATTRIBUTION,
+			Trigger: forav1.ObligationTrigger_OBLIGATION_TRIGGER_ON_DISTRIBUTION,
+			Detail:  proto.String(detail),
+		}}
+	}
+	return entries
+}
+
+// TestIngest_LargestSubmissionMatchesTheExchangesSizeLimit proves the size
+// LargestSubmission reports against the Exchange's own request size limit,
+// from both sides. A feed of the protocol's bound in entries, each about 4.5 KB,
+// is measured over the limit, and the Exchange refuses that one submission
+// with nothing stored. The same feed at half the batch is measured under the
+// limit, and PushEntriesInBatches stores it in two submissions. The two pushes
+// prove the Exchange's limit lies between the two measured sizes. If
+// SubmissionByteLimit is raised above the larger size, the first measurement
+// fails the test; if it is lowered below the smaller one, the second does.
+func TestIngest_LargestSubmissionMatchesTheExchangesSizeLimit(t *testing.T) {
+	h := newPushHarness(t)
+	kid, priv := registerContributor(t, h)
+	publisherTenant := seedSiteForDomain(t, h, ingestDomain)
+	bound := entriesPerSubmission(t)
+	client := mustCatalogClient(t, h.server.URL, kid, priv)
+
+	entries := largeEntries(ingestDomain, "/large/", bound, 4500)
+	full, err := ingest.LargestSubmission(entries, 0)
+	if err != nil {
+		t.Fatalf("measure at the protocol's bound: %v", err)
+	}
+	if full.Bytes <= ingest.SubmissionByteLimit {
+		t.Fatalf("full submission measured %d bytes; the test needs one over %d", full.Bytes, ingest.SubmissionByteLimit)
+	}
+	if _, err := ingest.PushEntries(h.ctx, client, pushTarget(publisherTenant, kid), entries); err == nil {
+		t.Fatalf("a %d-byte submission was stored; the Exchange reads at most %d", full.Bytes, ingest.SubmissionByteLimit)
+	}
+	assertEntriesOfferCount(t, h, entries, 0)
+
+	half, err := ingest.LargestSubmission(entries, bound/2)
+	if err != nil {
+		t.Fatalf("measure at half the bound: %v", err)
+	}
+	if half.Bytes > ingest.SubmissionByteLimit {
+		t.Fatalf("half submission measured %d bytes, over %d", half.Bytes, ingest.SubmissionByteLimit)
+	}
+	report, err := ingest.PushEntriesInBatches(h.ctx, client, pushTarget(publisherTenant, kid), entries, bound/2)
+	if err != nil {
+		t.Fatalf("push at half the bound: %v", err)
+	}
+	if report.Planned != 2 || len(report.Submissions) != 2 || int(report.Accepted) != len(entries) {
+		t.Fatalf("report = planned %d / sent %d / accepted %d, want 2 / 2 / %d",
+			report.Planned, len(report.Submissions), report.Accepted, len(entries))
+	}
+	assertSubmission(t, report.Submissions[0], 0, bound/2-1, true)
+	assertSubmission(t, report.Submissions[1], bound/2, bound-1, true)
+	assertEntriesOfferCount(t, h, entries, 1)
+}

@@ -107,20 +107,25 @@ under test is isolated.
 | PARSE rejections | `reject_parse.jsonl` | `reject_unknown_key`, `reject_malformed_provenance_timestamp`, `reject_garbage_source`, `reject_ext_not_object`, `reject_attestation_claims_not_object`, `reject_trailing_garbage` | Each isolated reject; `DisallowUnknownFields` stays strict |
 | MAPPER rejections (mutability) | `reject_map_mutability.jsonl` | `reject_mutability_unspecified`, `reject_mutability_unknown` | Explicit `UNSPECIFIED` and unknown enum name parse clean but fail `MapRecords`; nothing persisted |
 | PUSH all-or-nothing | `reject_push_allornothing.jsonl` | `reject_push_allornothing_file` (+ 3 line cases) | One bad line voids the whole push; nothing persisted |
-| **Pass-through baseline** | `passthrough_baseline.jsonl` | `passthrough_baseline_with_meta`, `passthrough_baseline_without_meta` | **Metadata inert to Select**: same term + price with and without metadata |
+| **Pass-through baseline** | `passthrough_baseline.jsonl` | `passthrough_baseline_with_meta`, `passthrough_baseline_without_meta` | **Metadata inert to Select**: same term, and the same model, rate, currency and unit, with and without metadata; the with-meta offer also carries the resource's estimate (660) |
 | **Multi-term + scope projection** | `multiterm_scope_projection.jsonl` | `multiterm_meta_premium_requester`, `multiterm_meta_default_requester` | **Same metadata regardless of which term scope selects**; only price differs |
 | **Transact parity** | `transact_parity.jsonl` | `transact_parity_full_meta` | Offer signature re-verifies through ExecuteTransaction (buildOffer rebuilds identical metadata) |
 
 ## The entanglement / pass-through invariant (call-out)
 
-Metadata MUST NOT change which term or price the Exchange selects. Two cases
-carry this proof:
+Metadata MUST NOT change which term the Exchange selects, or that term's
+model, rate, currency and unit. One metadata field does reach the price, by
+protocol: a resource-level `estimated_quantity` is carried onto a metered
+(`per_unit`) offer whose term states no estimate of its own, and the purchase
+is charged by it. Two cases carry this proof:
 
 1. **`passthrough_baseline.jsonl`** — `passthrough_baseline_with_meta` vs
    `passthrough_baseline_without_meta`. Two resources with an **identical**
    `terms[]` block; one has full metadata, one has none. The `pairwise_assertion`
    in the manifest (`passthrough_invariant_select_inert`) asserts
-   `offer.pricing` is equal and the selected term is proto-equal across the two.
+   `offer.pricing` is equal in model, rate, currency and unit, and the selected
+   term is proto-equal across the two. The with-meta line states an estimate of
+   660 for the resource, so its offer also carries `estimated_quantity` 660.
 
 2. **`multiterm_scope_projection.jsonl`** — the SAME line discovered by a
    `premium` requester (holding a verified delegation for the subscription scope; selects the 9.99 premium term) and a `default` requester
@@ -131,8 +136,10 @@ carry this proof:
 
 Every positive case additionally carries `offer.terms_unchanged: true` and
 `offer.price_unchanged: true` as a per-line guard that adding its metadata
-variant did not perturb the projected terms or price relative to the
-metadata-free baseline shape.
+variant did not perturb the projected terms or the price's model, rate,
+currency and unit relative to the metadata-free baseline shape. A line that
+states a resource-level estimate for a metered term also records
+`offer.pricing_estimated_quantity`.
 
 ## The transact-parity assertion (call-out)
 

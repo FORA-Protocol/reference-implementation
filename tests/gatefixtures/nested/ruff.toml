@@ -1,0 +1,5 @@
+# A nested ruff config with looser limits. Every ruff run in the gate passes
+# --config ruff.toml, which makes ruff ignore this file, so the planted
+# violation beside it must keep firing.
+[lint.pylint]
+max-args = 99

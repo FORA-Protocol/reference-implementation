@@ -32,6 +32,26 @@ const (
 	PathDenomination      = PathPrefix + "denomination"
 )
 
+// PathTenantLookup is the seat lookup: the console names one of its hostnames
+// and learns which seat it serves there. It is a POST like every other route.
+// It is the one console route the Exchange answers whatever Host it arrives on,
+// because the console calls it before it knows which Exchange hostname to use.
+const PathTenantLookup = PathPrefix + "tenants/lookup"
+
+// TenantLookupRequest names the console hostname the console asks about.
+type TenantLookupRequest struct {
+	ConsoleHostname string `json:"console_hostname"`
+}
+
+// Tenant is the seat a console hostname belongs to: the hostname its Exchange
+// answers on, the URL of its key directory, and its lifecycle state (pending,
+// active or suspended).
+type Tenant struct {
+	ExchangeHostname string `json:"exchange_hostname"`
+	KeyDirectoryURL  string `json:"key_directory_url"`
+	Status           string `json:"status"`
+}
+
 // DenominationRequest asks what every price this Exchange stores is
 // denominated in. It names no actor: the answer is the deployment's, the same
 // for every person.
@@ -218,6 +238,13 @@ const (
 	// ErrorKindFailedPrecondition: the request is well formed, but the state
 	// it acts on does not allow it.
 	ErrorKindFailedPrecondition = "failed_precondition"
+	// ErrorKindTenantNotActive: the Exchange the publisher signed up with has
+	// not finished its setup, so it takes no new registrations yet.
+	ErrorKindTenantNotActive = "tenant_not_active"
+	// ErrorKindTenantSuspended: the Exchange the publisher signed up with is
+	// suspended, so it takes no new registrations; existing records can still
+	// be read.
+	ErrorKindTenantSuspended = "tenant_suspended"
 	// ErrorKindUnauthenticated: the request's signature did not verify.
 	ErrorKindUnauthenticated = "unauthenticated"
 	// ErrorKindUnavailable: the Exchange cannot serve console requests right
@@ -236,6 +263,8 @@ func CallerFaultKinds() []string {
 		ErrorKindNotFound,
 		ErrorKindPermissionDenied,
 		ErrorKindFailedPrecondition,
+		ErrorKindTenantNotActive,
+		ErrorKindTenantSuspended,
 	}
 }
 

@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -18,10 +19,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
-
-	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/cdn"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
@@ -38,10 +39,15 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/exchangeclient"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/setup"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // defaultAddr is where the console listens when none is configured.
 const defaultAddr = ":8085"
+
+// defaultStatusAddr is where the status listener listens when
+// CONSOLE_STATUS_ADDR is unset. An empty CONSOLE_STATUS_ADDR disables it.
+const defaultStatusAddr = ":8086"
 
 func main() {
 	// `console healthcheck` probes the local health route and exits. The
@@ -63,6 +69,10 @@ func main() {
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
+	boot, err := loadBootSettings()
+	if err != nil {
+		return err
+	}
 	cfg, err := loadConfig(ctx, logger)
 	if err != nil {
 		return err
@@ -71,8 +81,68 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("build console: %w", err)
 	}
-	runhttp.Serve("console", runhttp.EnvOr("CONSOLE_ADDR", defaultAddr), handler, logger)
-	return nil
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Run starts with a refresh while the listeners open. It cannot run
+	// before them: the Exchange verifies the tenant lookup by fetching this
+	// console's key directory. Until a hostname's first lookup succeeds it
+	// answers 503, and a failure never stops the boot.
+	go cfg.Tenants.Run(ctx)
+	specs := []runhttp.ServerSpec{{Name: "console", Addr: runhttp.EnvOr("CONSOLE_ADDR", defaultAddr), Handler: handler}}
+	status, err := statusListener(ctx, boot)
+	if err != nil {
+		return err
+	}
+	if status != nil {
+		// The status listener names every tenant's hostname and login client,
+		// so it is a listener of its own that the proxy does not forward.
+		specs = append(specs, runhttp.ServerSpec{
+			Name: "console-status", Addr: status.Addr().String(), Listener: status,
+			Handler: app.StatusHandler(logger, cfg.Tenants),
+		})
+	}
+	return runhttp.ServeGroup(ctx, logger, specs...)
+}
+
+// bootSettings are the settings run reads before the database, so a boot
+// that lacks one stops before it connects to anything.
+type bootSettings struct {
+	// statusAddr is where the status listener listens, empty when it is off.
+	statusAddr string
+	// statusCert is the certificate the status listener serves.
+	statusCert tls.Certificate
+}
+
+// loadBootSettings reads CONSOLE_STATUS_ADDR (default :8086) and, unless it is
+// set to an empty value, which turns the status listener off, the certificate
+// and key the files CONSOLE_STATUS_TLS_CERT_FILE and
+// CONSOLE_STATUS_TLS_KEY_FILE hold: the listener serves TLS only.
+func loadBootSettings() (bootSettings, error) {
+	addr, set := os.LookupEnv("CONSOLE_STATUS_ADDR")
+	if !set {
+		addr = defaultStatusAddr
+	}
+	if addr = strings.TrimSpace(addr); addr == "" {
+		return bootSettings{}, nil
+	}
+	cert, err := runhttp.EnvTLSCertificate("CONSOLE_STATUS_TLS_CERT_FILE", "CONSOLE_STATUS_TLS_KEY_FILE")
+	if err != nil {
+		return bootSettings{}, err
+	}
+	return bootSettings{statusAddr: addr, statusCert: cert}, nil
+}
+
+// statusListener binds the status listener of boot, serving TLS only. It is
+// nil when the listener is off.
+func statusListener(ctx context.Context, boot bootSettings) (net.Listener, error) {
+	if boot.statusAddr == "" {
+		return nil, nil
+	}
+	ln, err := runhttp.ListenTLS(ctx, boot.statusAddr, boot.statusCert)
+	if err != nil {
+		return nil, fmt.Errorf("console-status: %w", err)
+	}
+	return ln, nil
 }
 
 // loadConfig reads the deployment's settings and refuses a configuration that
@@ -95,11 +165,19 @@ func loadConfig(ctx context.Context, logger *slog.Logger) (app.Config, error) {
 	if pool == nil {
 		return app.Config{}, errors.New("CONSOLE_DSN is required")
 	}
+	exchangeURL, err := exchangeURLFromEnv()
+	if err != nil {
+		return app.Config{}, err
+	}
 	sessionKey, err := sessionKeyFromEnv()
 	if err != nil {
 		return app.Config{}, err
 	}
-	upstream, err := upstreamFromEnv(ctx)
+	oidcCfg, err := oidcFromEnv()
+	if err != nil {
+		return app.Config{}, err
+	}
+	upstream, err := oidcup.New(ctx, oidcCfg)
 	if err != nil {
 		return app.Config{}, err
 	}
@@ -107,11 +185,11 @@ func loadConfig(ctx context.Context, logger *slog.Logger) (app.Config, error) {
 	if err != nil {
 		return app.Config{}, err
 	}
-	exchange, err := exchangeFromEnv(signingKey)
+	exchange, err := exchangeFromEnv(signingKey, exchangeURL)
 	if err != nil {
 		return app.Config{}, err
 	}
-	publicOrigin := runhttp.EnvOr("CONSOLE_PUBLIC_ORIGIN", "")
+	publicOrigin := publicOriginFromEnv()
 	if publicOrigin == "" {
 		// A sign-out is sent back here by the login provider, which needs the
 		// absolute address; without it nobody could sign out.
@@ -125,7 +203,7 @@ func loadConfig(ctx context.Context, logger *slog.Logger) (app.Config, error) {
 		pagefetch.NewClient(pagefetch.ClientOptions{
 			Timeout: runhttp.EnvDuration("CONSOLE_FETCH_TIMEOUT", 10*time.Second),
 		}),
-		pagefetch.Limits{Scheme: runhttp.EnvOr("CONSOLE_FETCH_SCHEME", "https")},
+		pagefetch.Limits{},
 	)
 	if err != nil {
 		return app.Config{}, fmt.Errorf("page fetcher: %w", err)
@@ -135,7 +213,12 @@ func loadConfig(ctx context.Context, logger *slog.Logger) (app.Config, error) {
 	if err != nil {
 		return app.Config{}, fmt.Errorf("cdn detector: %w", err)
 	}
+	tenants, err := tenantsFromEnv(logger, oidcCfg, upstream, exchange, exchangeURL)
+	if err != nil {
+		return app.Config{}, err
+	}
 	return app.Config{
+		Tenants:       tenants,
 		Logger:        logger,
 		Accounts:      repo.NewAccountRepo(sqlc.New(pool)),
 		Upstream:      upstream,
@@ -175,34 +258,64 @@ func sessionKeyFromEnv() ([]byte, error) {
 	return key, nil
 }
 
-// upstreamFromEnv builds the login-provider client.
-func upstreamFromEnv(ctx context.Context) (*oidcup.Zitadel, error) {
+// oidcFromEnv reads the current tenant's login-provider client settings.
+func oidcFromEnv() (oidcup.Config, error) {
 	clientID, err := runhttp.EnvOrFile("CONSOLE_OIDC_CLIENT_ID")
 	if err != nil {
-		return nil, err
+		return oidcup.Config{}, err
 	}
 	clientSecret, err := runhttp.EnvOrFile("CONSOLE_OIDC_CLIENT_SECRET")
 	if err != nil {
-		return nil, err
+		return oidcup.Config{}, err
 	}
 	issuer := runhttp.EnvTrimmed("CONSOLE_OIDC_ISSUER")
 	redirect := runhttp.EnvTrimmed("CONSOLE_OIDC_REDIRECT_URL")
 	switch {
 	case issuer == "":
-		return nil, errors.New("CONSOLE_OIDC_ISSUER is required")
+		return oidcup.Config{}, errors.New("CONSOLE_OIDC_ISSUER is required")
 	case clientID == "":
-		return nil, errors.New("CONSOLE_OIDC_CLIENT_ID is required")
+		return oidcup.Config{}, errors.New("CONSOLE_OIDC_CLIENT_ID is required")
 	case clientSecret == "":
-		return nil, errors.New("CONSOLE_OIDC_CLIENT_SECRET is required")
+		return oidcup.Config{}, errors.New("CONSOLE_OIDC_CLIENT_SECRET is required")
 	case redirect == "":
-		return nil, errors.New("CONSOLE_OIDC_REDIRECT_URL is required")
+		return oidcup.Config{}, errors.New("CONSOLE_OIDC_REDIRECT_URL is required")
 	}
-	return oidcup.New(ctx, oidcup.Config{
+	return oidcup.Config{
 		Issuer:       issuer,
 		ClientID:     clientID,
 		ClientSecret: clientSecret,
 		RedirectURL:  redirect,
 		Scopes:       strings.Fields(runhttp.EnvOr("CONSOLE_OIDC_SCOPES", "openid profile email")),
+	}, nil
+}
+
+// tenantsFromEnv builds the map of console hostnames: the current tenant from
+// CONSOLE_PUBLIC_ORIGIN and its configured login client, and one tenant per
+// file in CONSOLE_TENANT_CREDENTIALS_DIR (unset means the current tenant
+// only). CONSOLE_TENANT_REFRESH is how often the map is refreshed. Every
+// file-sourced client uses the configured issuer and scopes.
+func tenantsFromEnv(
+	logger *slog.Logger, oidcCfg oidcup.Config, upstream *oidcup.Zitadel, exchange *exchangeclient.Client,
+	exchangeURL string,
+) (*tenant.Map, error) {
+	return tenant.New(tenant.Config{
+		PublicOrigin:   publicOriginFromEnv(),
+		Upstream:       upstream,
+		ClientID:       oidcCfg.ClientID,
+		ExchangeURL:    exchangeURL,
+		CredentialsDir: runhttp.EnvTrimmed("CONSOLE_TENANT_CREDENTIALS_DIR"),
+		Interval:       runhttp.EnvDuration("CONSOLE_TENANT_REFRESH", tenant.DefaultInterval),
+		Lookup:         exchange.LookupTenant,
+		NewUpstream: func(ctx context.Context, clientID, clientSecret, redirectURL string) (tenant.Upstream, error) {
+			c := oidcCfg
+			c.ClientID, c.ClientSecret, c.RedirectURL = clientID, clientSecret, redirectURL
+			up, err := oidcup.New(ctx, c)
+			if err != nil {
+				return nil, err
+			}
+			return up, nil
+		},
+		Logger: logger,
 	})
 }
 
@@ -213,15 +326,14 @@ func upstreamFromEnv(ctx context.Context) (*oidcup.Zitadel, error) {
 // directory. Reading it twice, or configuring the two halves separately, is how
 // a deployment ends up signing with a key its directory does not carry.
 func signingKeyFromEnv() (ed25519.PrivateKey, error) {
-	pemPath := runhttp.EnvTrimmed("CONSOLE_SIGNING_KEY_FILE")
-	if pemPath == "" {
-		return nil, errors.New("CONSOLE_SIGNING_KEY_FILE is required: " +
+	raw, err := runhttp.EnvFile("CONSOLE_SIGNING_KEY_FILE")
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return nil, errors.New("CONSOLE_SIGNING_KEY_FILE: is required: " +
 			"every call to the Exchange is signed, and the Exchange verifies it against " +
 			"the key this console publishes")
-	}
-	raw, err := os.ReadFile(pemPath) //nolint:gosec // the path is operator configuration, not caller input
-	if err != nil {
-		return nil, fmt.Errorf("read CONSOLE_SIGNING_KEY_FILE: %w", err)
 	}
 	priv, err := pemkeys.ParseEd25519Private(raw)
 	if err != nil {
@@ -231,49 +343,66 @@ func signingKeyFromEnv() (ed25519.PrivateKey, error) {
 }
 
 // exchangeFromEnv builds the signed client the console calls the Exchange with.
-func exchangeFromEnv(priv ed25519.PrivateKey) (*exchangeclient.Client, error) {
+func exchangeFromEnv(priv ed25519.PrivateKey, exchangeURL string) (*exchangeclient.Client, error) {
 	directory, err := directoryOriginFromEnv()
 	if err != nil {
 		return nil, err
 	}
 	return exchangeclient.New(exchangeclient.Config{
-		BaseURL:    runhttp.EnvTrimmed("CONSOLE_EXCHANGE_URL"),
+		BaseURL:    exchangeURL,
 		Directory:  directory,
 		SigningKey: priv,
 		Timeout:    runhttp.EnvDuration("CONSOLE_EXCHANGE_TIMEOUT", 15*time.Second),
 	})
 }
 
+// exchangeURLFromEnv reads CONSOLE_EXCHANGE_URL, the Exchange the console signs
+// its registration and read calls to, and refuses the boot unless it is an https
+// origin (runhttp.EnvHTTPSOrigin). The console's client to the Exchange carries no
+// address guard of its own, so an http value would send every signed call, with
+// the publisher's details in it, in plaintext. A tenant's Exchange address takes
+// its scheme and port from this origin, so it is https too.
+func exchangeURLFromEnv() (string, error) {
+	origin, err := runhttp.EnvHTTPSOrigin("CONSOLE_EXCHANGE_URL", "", "")
+	if err != nil {
+		return "", fmt.Errorf("%w: the console signs every call to the Exchange, "+
+			"and they are never sent in plaintext", err)
+	}
+	return origin, nil
+}
+
+// publicOriginFromEnv is CONSOLE_PUBLIC_ORIGIN, the address a browser reaches
+// this console at, and the one read of it: the sign-out address, the tenants'
+// origin and the directory origin's default all take it from here.
+func publicOriginFromEnv() string {
+	return runhttp.EnvTrimmed("CONSOLE_PUBLIC_ORIGIN")
+}
+
 // directoryOriginFromEnv is the https origin the console names as its own key
 // directory in every signature it sends: CONSOLE_DIRECTORY_ORIGIN, or
 // CONSOLE_PUBLIC_ORIGIN when that is unset. The console serves its directory
 // itself, so the origin must reach this console. The boot is refused when the
-// value is not an https origin (helpers.CheckHTTPSOrigin), because the
-// Exchange refuses every signature that names anything else.
+// value is not an https origin (runhttp.EnvHTTPSOrigin), because the Exchange
+// refuses every signature that names anything else.
 //
 // It is a setting of its own, defaulting to the public origin, because the two
 // can differ: the public origin is also the address a browser uses, which a
 // deployment may serve over plain http on an internal network while the
 // Exchange reaches the console's directory through a TLS proxy.
 func directoryOriginFromEnv() (string, error) {
-	origin := runhttp.EnvOr("CONSOLE_DIRECTORY_ORIGIN", runhttp.EnvTrimmed("CONSOLE_PUBLIC_ORIGIN"))
-	if err := helpers.CheckHTTPSOrigin(origin); err != nil {
-		return "", fmt.Errorf("CONSOLE_DIRECTORY_ORIGIN (default CONSOLE_PUBLIC_ORIGIN): %w", err)
-	}
-	return origin, nil
+	return runhttp.EnvHTTPSOrigin("CONSOLE_DIRECTORY_ORIGIN", publicOriginFromEnv(), "CONSOLE_PUBLIC_ORIGIN")
 }
 
 // deploymentFromEnv reads what every generated file carries from this side.
+// Which Exchange a file names is the request's tenant's, from the tenant
+// lookup.
 func deploymentFromEnv() setup.Deployment {
 	return setup.Deployment{
-		ExchangeDomain:   runhttp.EnvOr("CONSOLE_EXCHANGE_DOMAIN", "exchange.example"),
-		ExchangeEndpoint: runhttp.EnvOr("CONSOLE_EXCHANGE_URL", "https://exchange.example"),
-		ContributorHost:  runhttp.EnvOr("CONSOLE_CONTRIBUTOR_HOST", ""),
+		ContributorHost: runhttp.EnvOr("CONSOLE_CONTRIBUTOR_HOST", ""),
 		SupportedProfiles: strings.Fields(runhttp.EnvOr(
 			"CONSOLE_SUPPORTED_PROFILES", strings.Join(forawellknown.ExchangeProfiles(), " "))),
 		EdgeReleaseRef: runhttp.EnvOr("CONSOLE_EDGE_RELEASE_REF", ""),
 		EdgePackageDir: runhttp.EnvOr("CONSOLE_EDGE_PACKAGE_DIR", ""),
-		ExchangeWBAURL: runhttp.EnvOr("CONSOLE_EXCHANGE_WBA_URL", ""),
 		SupportEmail:   runhttp.EnvTrimmed("CONSOLE_SUPPORT_EMAIL"),
 	}
 }

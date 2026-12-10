@@ -3,12 +3,12 @@
 package repo_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,28 +21,25 @@ import (
 
 // These are persistence round-trips (repo → sqlc → Postgres and back) that
 // arrange and assert through the production repository surfaces. They stay at
-// the repository tier deliberately: what they pin is the guarded UPDATE's
-// first-write-wins behaviour and its winner flag, which no RPC exposes — Register
-// answers the same billing_ref to the winner and the loser, so a test driven
-// through it could not tell the two apart. The accepted terms digest has no
-// public read surface at all, which is filed as its own task.
+// the repository tier deliberately: what they pin is the registration insert's
+// first-write-wins behaviour and its winner flag, which no RPC exposes —
+// Register answers the same billing_ref to the winner and the loser, so a test
+// driven through it could not tell the two apart.
 
-// setBillingRef drives AgentRepo.SetBillingRef through a real transaction, which
-// is the only way to call it: the method takes a pgx.Tx because its production
-// caller writes an audit row in the same commit. It returns the same three
-// values the port does, so each test reads the winner flag itself.
-func setBillingRef(
-	t *testing.T, ctx context.Context, pool *pgxpool.Pool, agents repo.AgentRepo,
-	agentID, billingRef string, digest *string,
-) (repo.Agent, bool, error) {
+// createRegistration drives AgentRepo.CreateRegistrationIfAbsent through a real
+// transaction, which is the only way to call it: its production caller writes
+// an audit row in the same commit.
+func createRegistration(
+	t *testing.T, ctx context.Context, pool *pgxpool.Pool, agents repo.AgentRepo, reg repo.AgentRegistration,
+) (repo.AgentRegistration, bool, error) {
 	t.Helper()
 	var (
-		got repo.Agent
+		got repo.AgentRegistration
 		won bool
 	)
 	err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		var terr error
-		got, won, terr = agents.SetBillingRef(ctx, tx, agentID, billingRef, digest)
+		got, won, terr = agents.CreateRegistrationIfAbsent(ctx, tx, reg)
 		return terr
 	})
 	return got, won, err
@@ -59,174 +56,165 @@ func seedAgent(t *testing.T, ctx context.Context, agents repo.AgentRepo, id stri
 	return a
 }
 
-// TestSetBillingRefSetsAndReturns drives the first billing_ref write for a
-// fresh agent and reads it back through the same repo surface.
-func TestSetBillingRefSetsAndReturns(t *testing.T) {
+func readOnTenant(
+	t *testing.T,
+	ctx context.Context,
+	agents repo.AgentRepo,
+	tenantID, agentID string,
+) repo.AgentOnTenant {
+	t.Helper()
+	got, err := agents.ByIDOnTenant(ctx, tenantID, agentID)
+	if err != nil {
+		t.Fatalf("ByIDOnTenant(%s, %s): %v", tenantID, agentID, err)
+	}
+	return got
+}
+
+// TestAgentRegistration_FirstWriteWinsPerTenant: the first registration on a
+// seat is stored and reported as the winner; a second one with another
+// billing_ref and digest is not, returns the stored row, and changes nothing.
+func TestAgentRegistration_FirstWriteWinsPerTenant(t *testing.T) {
 	ctx := context.Background()
 	pool := newTestPool(t, ctx)
 	agents := repo.NewAgentRepo(sqlc.New(pool))
 	const agentID = "agent.example.com"
-	seeded := seedAgent(t, ctx, agents, agentID)
-	if seeded.BillingRef != "" {
-		t.Fatalf("fresh agent BillingRef = %q, want empty (not registered yet)", seeded.BillingRef)
-	}
-	if seeded.AcceptedTermsDigest != nil {
-		t.Fatalf("fresh agent AcceptedTermsDigest = %q, want nil (nothing accepted yet)",
-			*seeded.AcceptedTermsDigest)
+	seedTenantRow(t, ctx, pool, "t-a", "a.exchange.example")
+	seedAgent(t, ctx, agents, agentID)
+	if reg := readOnTenant(t, ctx, agents, "t-a", agentID).Registration; reg != nil {
+		t.Fatalf("fresh agent registration = %+v, want none", reg)
 	}
 
 	digest := "sha256:" + strings.Repeat("a", 64)
-	got, won, err := setBillingRef(t, ctx, pool, agents, agentID, "br-fresh", &digest)
-	if err != nil {
-		t.Fatalf("SetBillingRef: %v", err)
+	first, won, err := createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+		TenantID: "t-a", AgentID: agentID, BillingRef: "br-first", AcceptedTermsDigest: &digest,
+	})
+	if err != nil || !won {
+		t.Fatalf("first CreateRegistrationIfAbsent = (won %v, %v), want (true, nil)", won, err)
 	}
-	if !won {
-		t.Error("SetBillingRef reported it did not win; the first write on a fresh agent must win")
+	other := "sha256:" + strings.Repeat("b", 64)
+	second, won, err := createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+		TenantID: "t-a", AgentID: agentID, BillingRef: "br-second", AcceptedTermsDigest: &other,
+	})
+	if err != nil || won {
+		t.Fatalf("second CreateRegistrationIfAbsent = (won %v, %v), want (false, nil)", won, err)
 	}
-	if got.BillingRef != "br-fresh" {
-		t.Errorf("SetBillingRef returned BillingRef = %q, want %q", got.BillingRef, "br-fresh")
+	if second.BillingRef != "br-first" || second.AcceptedTermsDigest == nil || *second.AcceptedTermsDigest != digest {
+		t.Errorf("second call returned %+v, want the stored br-first with the first digest", second)
 	}
-	if got.AcceptedTermsDigest == nil || *got.AcceptedTermsDigest != digest {
-		t.Errorf("SetBillingRef returned AcceptedTermsDigest = %v, want %q",
-			got.AcceptedTermsDigest, digest)
-	}
-
-	back, err := agents.ByID(ctx, agentID)
-	if err != nil {
-		t.Fatalf("ByID after SetBillingRef: %v", err)
-	}
-	if back.BillingRef != "br-fresh" {
-		t.Errorf("ByID BillingRef = %q, want %q", back.BillingRef, "br-fresh")
-	}
-	if back.AcceptedTermsDigest == nil || *back.AcceptedTermsDigest != digest {
-		t.Errorf("ByID AcceptedTermsDigest = %v, want %q", back.AcceptedTermsDigest, digest)
+	reg := readOnTenant(t, ctx, agents, "t-a", agentID).Registration
+	if reg == nil || reg.BillingRef != "br-first" || *reg.AcceptedTermsDigest != digest ||
+		!reg.RegisteredAt.Equal(first.RegisteredAt) {
+		t.Errorf("stored registration = %+v, want the first write unchanged", reg)
 	}
 }
 
-// TestSetBillingRefWithNoPublishedDigestStoresNull is the other half of the
-// digest column's contract. An Exchange that publishes no terms digest records
-// none, and the column stays NULL rather than holding an empty string — those
-// are different states, and only NULL says "nothing was published to accept".
-func TestSetBillingRefWithNoPublishedDigestStoresNull(t *testing.T) {
+// TestAgentRegistration_NoDigestStoresNull: a seat that publishes no terms
+// digest stores none, and the read keeps nil distinct from an empty string.
+func TestAgentRegistration_NoDigestStoresNull(t *testing.T) {
 	ctx := context.Background()
 	pool := newTestPool(t, ctx)
 	agents := repo.NewAgentRepo(sqlc.New(pool))
-	const agentID = "nodigest.example.com"
-	seedAgent(t, ctx, agents, agentID)
-
-	if _, _, err := setBillingRef(t, ctx, pool, agents, agentID, "br-nodigest", nil); err != nil {
-		t.Fatalf("SetBillingRef: %v", err)
+	seedTenantRow(t, ctx, pool, "t-a", "a.exchange.example")
+	seedAgent(t, ctx, agents, "nodigest.example.com")
+	if _, _, err := createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+		TenantID: "t-a", AgentID: "nodigest.example.com", BillingRef: "br-nodigest",
+	}); err != nil {
+		t.Fatalf("CreateRegistrationIfAbsent: %v", err)
 	}
-	back, err := agents.ByID(ctx, agentID)
-	if err != nil {
-		t.Fatalf("ByID: %v", err)
-	}
-	if back.BillingRef != "br-nodigest" {
-		t.Errorf("BillingRef = %q, want %q", back.BillingRef, "br-nodigest")
-	}
-	if back.AcceptedTermsDigest != nil {
-		t.Errorf("AcceptedTermsDigest = %q, want nil", *back.AcceptedTermsDigest)
+	if reg := readOnTenant(t, ctx, agents, "t-a", "nodigest.example.com").Registration; reg.AcceptedTermsDigest != nil {
+		t.Errorf("AcceptedTermsDigest = %q, want nil", *reg.AcceptedTermsDigest)
 	}
 }
 
-// TestUpsertPreservesBillingRefOnKeyRotation is the ADR-021 D3 promise: a key
-// rotation re-upsert of the same agent_id replaces the public key but leaves
-// the stored billing_ref intact, because UpsertAgent's update list does not
-// include billing_ref.
-func TestUpsertPreservesBillingRefOnKeyRotation(t *testing.T) {
+// TestAgentRegistration_OneAgentTwoTenants: one agent row holds a separate
+// registration on each seat, and a seat it never registered on reads none.
+func TestAgentRegistration_OneAgentTwoTenants(t *testing.T) {
+	ctx := context.Background()
+	pool := newTestPool(t, ctx)
+	agents := repo.NewAgentRepo(sqlc.New(pool))
+	const agentID = "two-seats.example.com"
+	for _, tenant := range []string{"t-a", "t-b", "t-c"} {
+		seedTenantRow(t, ctx, pool, tenant, tenant+".exchange.example")
+	}
+	seedAgent(t, ctx, agents, agentID)
+	for _, tenant := range []string{"t-a", "t-b"} {
+		if _, won, err := createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+			TenantID: tenant, AgentID: agentID, BillingRef: "br-" + tenant,
+		}); err != nil || !won {
+			t.Fatalf("register on %s = (won %v, %v), want (true, nil)", tenant, won, err)
+		}
+	}
+	for tenant, want := range map[string]string{"t-a": "br-t-a", "t-b": "br-t-b", "t-c": ""} {
+		got := readOnTenant(t, ctx, agents, tenant, agentID)
+		if got.BillingRef() != want || got.ID != agentID || got.TenantID != tenant {
+			t.Errorf("on %s: (id %q, tenant %q, ref %q), want (%q, %q, %q)",
+				tenant, got.ID, got.TenantID, got.BillingRef(), agentID, tenant, want)
+		}
+	}
+}
+
+// TestAgentRegistration_UnknownTenantOrAgentRefused: a registration must name a
+// seat and an agent that exist; each refusal maps to its own sentinel and
+// stores nothing.
+func TestAgentRegistration_UnknownTenantOrAgentRefused(t *testing.T) {
+	ctx := context.Background()
+	pool := newTestPool(t, ctx)
+	agents := repo.NewAgentRepo(sqlc.New(pool))
+	seedTenantRow(t, ctx, pool, "t-a", "a.exchange.example")
+	seedAgent(t, ctx, agents, "known.example.com")
+
+	_, _, err := createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+		TenantID: "t-missing", AgentID: "known.example.com", BillingRef: "br-x",
+	})
+	if !errors.Is(err, repo.ErrTenantNotFound) {
+		t.Errorf("register on an unknown seat = %v, want ErrTenantNotFound", err)
+	}
+	_, _, err = createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+		TenantID: "t-a", AgentID: "ghost.example.com", BillingRef: "br-y",
+	})
+	if !errors.Is(err, repo.ErrAgentNotFound) {
+		t.Errorf("register an unknown agent = %v, want ErrAgentNotFound", err)
+	}
+	if _, err := agents.ByIDOnTenant(ctx, "t-a", "ghost.example.com"); !errors.Is(err, repo.ErrAgentNotFound) {
+		t.Errorf("ByIDOnTenant(unknown agent) = %v, want ErrAgentNotFound", err)
+	}
+	if reg := readOnTenant(t, ctx, agents, "t-a", "known.example.com").Registration; reg != nil {
+		t.Errorf("registration after the refusals = %+v, want none", reg)
+	}
+}
+
+// TestAgentRegistration_UpsertOnKeyRotationKeepsRegistrations is the ADR-021 D3
+// promise carried to seats: a key rotation re-upserts the identity and leaves
+// every seat's registration intact.
+func TestAgentRegistration_UpsertOnKeyRotationKeepsRegistrations(t *testing.T) {
 	ctx := context.Background()
 	pool := newTestPool(t, ctx)
 	agents := repo.NewAgentRepo(sqlc.New(pool))
 	const agentID = "rotating.example.com"
+	seedTenantRow(t, ctx, pool, "t-a", "a.exchange.example")
+	seedTenantRow(t, ctx, pool, "t-b", "b.exchange.example")
 	seedAgent(t, ctx, agents, agentID)
-	digest := "sha256:" + strings.Repeat("b", 64)
-	if _, _, err := setBillingRef(t, ctx, pool, agents, agentID, "br-rotation", &digest); err != nil {
-		t.Fatalf("SetBillingRef: %v", err)
+	for _, tenant := range []string{"t-a", "t-b"} {
+		if _, _, err := createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+			TenantID: tenant, AgentID: agentID, BillingRef: "br-" + tenant,
+		}); err != nil {
+			t.Fatalf("register on %s: %v", tenant, err)
+		}
 	}
-
-	rotated, err := agents.Upsert(ctx, repo.Agent{
-		ID: agentID, PublicKey: []byte{0x02}, RequesterType: "AGENT",
-	})
-	if err != nil {
-		t.Fatalf("Upsert with rotated key: %v", err)
+	if _, err := agents.Upsert(ctx, repo.Agent{ID: agentID, PublicKey: []byte{0x99}, RequesterType: "AGENT"}); err != nil {
+		t.Fatalf("rotate key: %v", err)
 	}
-	if rotated.BillingRef != "br-rotation" {
-		t.Errorf("Upsert returned BillingRef = %q, want preserved %q", rotated.BillingRef, "br-rotation")
-	}
-
-	back, err := agents.ByID(ctx, agentID)
-	if err != nil {
-		t.Fatalf("ByID after rotation: %v", err)
-	}
-	if !bytes.Equal(back.PublicKey, []byte{0x02}) {
-		t.Errorf("PublicKey after rotation = %x, want 02", back.PublicKey)
-	}
-	if back.BillingRef != "br-rotation" {
-		t.Errorf("BillingRef after rotation = %q, want preserved %q", back.BillingRef, "br-rotation")
-	}
-	if back.AcceptedTermsDigest == nil || *back.AcceptedTermsDigest != digest {
-		t.Errorf("AcceptedTermsDigest after rotation = %v, want preserved %q — UpsertAgent must "+
-			"not touch the recorded acceptance either", back.AcceptedTermsDigest, digest)
-	}
-}
-
-// TestSetBillingRefRepeatKeepsStoredRef: a second write with a different
-// value is a no-op — the guarded UPDATE matches zero rows and the repo
-// re-reads the row, so the originally stored ref wins (ADR-021 D4).
-func TestSetBillingRefRepeatKeepsStoredRef(t *testing.T) {
-	ctx := context.Background()
-	pool := newTestPool(t, ctx)
-	agents := repo.NewAgentRepo(sqlc.New(pool))
-	const agentID = "repeat.example.com"
-	seedAgent(t, ctx, agents, agentID)
-	first := "sha256:" + strings.Repeat("c", 64)
-	if _, won, err := setBillingRef(t, ctx, pool, agents, agentID, "br-first", &first); err != nil {
-		t.Fatalf("first SetBillingRef: %v", err)
-	} else if !won {
-		t.Fatal("first SetBillingRef reported it did not win")
-	}
-
-	second := "sha256:" + strings.Repeat("d", 64)
-	again, won, err := setBillingRef(t, ctx, pool, agents, agentID, "br-second", &second)
-	if err != nil {
-		t.Fatalf("repeat SetBillingRef: %v", err)
-	}
-	if won {
-		t.Error("repeat SetBillingRef reported it won; the guarded UPDATE matched zero rows, so " +
-			"its caller must not record a second registration")
-	}
-	if again.BillingRef != "br-first" {
-		t.Errorf("repeat SetBillingRef returned %q, want stored %q", again.BillingRef, "br-first")
-	}
-	if again.AcceptedTermsDigest == nil || *again.AcceptedTermsDigest != first {
-		t.Errorf("repeat SetBillingRef returned AcceptedTermsDigest = %v, want stored %q",
-			again.AcceptedTermsDigest, first)
-	}
-
-	back, err := agents.ByID(ctx, agentID)
-	if err != nil {
-		t.Fatalf("ByID after repeat: %v", err)
-	}
-	if back.BillingRef != "br-first" {
-		t.Errorf("stored BillingRef = %q, want unchanged %q", back.BillingRef, "br-first")
-	}
-	if back.AcceptedTermsDigest == nil || *back.AcceptedTermsDigest != first {
-		t.Errorf("stored AcceptedTermsDigest = %v, want unchanged %q — both columns are written "+
-			"by one guarded statement, so first-write-wins covers them together",
-			back.AcceptedTermsDigest, first)
-	}
-}
-
-// TestSetBillingRefUnknownAgent drives the failure path through the same
-// surface: no agent row means no write and the repo's not-found error.
-func TestSetBillingRefUnknownAgent(t *testing.T) {
-	ctx := context.Background()
-	pool := newTestPool(t, ctx)
-	agents := repo.NewAgentRepo(sqlc.New(pool))
-
-	_, _, err := setBillingRef(t, ctx, pool, agents, "ghost.example.com", "br-x", nil)
-	if !errors.Is(err, repo.ErrAgentNotFound) {
-		t.Fatalf("SetBillingRef(unknown agent) error = %v, want ErrAgentNotFound", err)
+	for _, tenant := range []string{"t-a", "t-b"} {
+		got := readOnTenant(t, ctx, agents, tenant, agentID)
+		if got.BillingRef() != "br-"+tenant || got.PublicKey[0] != 0x99 {
+			t.Errorf(
+				"on %s after rotation: ref %q key %x, want br-%s with the new key",
+				tenant,
+				got.BillingRef(),
+				got.PublicKey,
+				tenant,
+			)
+		}
 	}
 }
 
@@ -338,22 +326,22 @@ func TestAgentRepo_KeysOnCanonicalHost(t *testing.T) {
 	}
 
 	// A second write under yet another spelling must update the one row rather
-	// than add a second: the billing ref set on the first survives, which is the
-	// consequence that made duplicate rows expensive.
-	if _, _, err := setBillingRef(
-		t, ctx, pool, agents, "HTTPS://REPO-CANON.EXAMPLE", "br-canon", nil,
-	); err != nil {
-		t.Fatalf("SetBillingRef under another spelling: %v", err)
+	// than add a second: the registration made under the first survives, which is
+	// the consequence that made duplicate rows expensive.
+	seedTenantRow(t, ctx, pool, "t-canon", "canon.exchange.example")
+	if _, _, err := createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+		TenantID: "t-canon", AgentID: "HTTPS://REPO-CANON.EXAMPLE", BillingRef: "br-canon",
+	}); err != nil {
+		t.Fatalf("CreateRegistrationIfAbsent under another spelling: %v", err)
 	}
-	again, err := agents.Upsert(ctx, repo.Agent{
+	if _, err := agents.Upsert(ctx, repo.Agent{
 		ID: "http://repo-canon.example:80", PublicKey: []byte{0x22}, RequesterType: "AGENT",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("re-Upsert: %v", err)
 	}
-	if again.BillingRef != "br-canon" {
+	if got := readOnTenant(t, ctx, agents, "t-canon", "repo-canon.example:443").BillingRef(); got != "br-canon" {
 		t.Errorf("BillingRef = %q after re-upsert under another spelling; want %q — a second "+
-			"row would have carried none", again.BillingRef, "br-canon")
+			"row would have carried none", got, "br-canon")
 	}
 }
 
@@ -383,11 +371,54 @@ func TestAgentRepo_RefusesNonHostAgentID(t *testing.T) {
 				t.Errorf("Upsert(%q) = %v; want ErrAgentIDNotAHost — this value would have "+
 					"become an agents-table key", bad, err)
 			}
-			if _, _, err := setBillingRef(
-				t, ctx, pool, agents, bad, "br-x", nil,
-			); !errors.Is(err, repo.ErrAgentIDNotAHost) {
-				t.Errorf("SetBillingRef(%q) = %v; want ErrAgentIDNotAHost", bad, err)
+			if _, err := agents.ByIDOnTenant(ctx, "t-any", bad); !errors.Is(err, repo.ErrAgentIDNotAHost) {
+				t.Errorf("ByIDOnTenant(%q) = %v; want ErrAgentIDNotAHost", bad, err)
+			}
+			if _, _, err := createRegistration(t, ctx, pool, agents, repo.AgentRegistration{
+				TenantID: "t-any", AgentID: bad, BillingRef: "br-x",
+			}); !errors.Is(err, repo.ErrAgentIDNotAHost) {
+				t.Errorf("CreateRegistrationIfAbsent(%q) = %v; want ErrAgentIDNotAHost", bad, err)
 			}
 		})
+	}
+}
+
+// TestAgentRepo_EveryReadCarriesTheFirstRegisteredAt pins Agent.RegisteredAt as
+// its comment states it: Upsert's answer, ByID and ByIDOnTenant all carry the
+// time the row was first written, and a later Upsert keeps it, whatever value
+// the caller put in the field. A persistence round-trip (repo → sqlc → Postgres
+// and back): no RPC reads agents.registered_at back.
+func TestAgentRepo_EveryReadCarriesTheFirstRegisteredAt(t *testing.T) {
+	ctx := context.Background()
+	pool := newTestPool(t, ctx)
+	agents := repo.NewAgentRepo(sqlc.New(pool))
+	seedTenantRow(t, ctx, pool, "t-first", "first.exchange.example")
+
+	const id = "repo-first.example"
+	written, err := agents.Upsert(ctx, repo.Agent{ID: id, PublicKey: []byte{0x01}, RequesterType: "AGENT"})
+	if err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	first := written.RegisteredAt
+	if first.IsZero() {
+		t.Fatal("Upsert answered no RegisteredAt")
+	}
+	byID, err := agents.ByID(ctx, id)
+	if err != nil {
+		t.Fatalf("ByID: %v", err)
+	}
+	onTenant := readOnTenant(t, ctx, agents, "t-first", id)
+	rotated, err := agents.Upsert(ctx, repo.Agent{
+		ID: id, PublicKey: []byte{0x02}, RequesterType: "AGENT", RegisteredAt: first.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("re-Upsert: %v", err)
+	}
+	for read, got := range map[string]time.Time{
+		"ByID": byID.RegisteredAt, "ByIDOnTenant": onTenant.RegisteredAt, "the rotating Upsert": rotated.RegisteredAt,
+	} {
+		if !got.Equal(first) {
+			t.Errorf("%s carries RegisteredAt %v, want the first write's %v", read, got, first)
+		}
 	}
 }

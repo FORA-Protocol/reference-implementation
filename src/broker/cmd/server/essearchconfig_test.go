@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/essearch/essearchtest"
 )
 
@@ -22,21 +23,21 @@ func esEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(envQueryProvider, providerElasticsearch)
 	for _, name := range []string{
-		envESURL, envESAllowHTTP, envESIndex, envESTemplateID, envESTemplateFile, envESHitURLPath,
+		envESURL, envESIndex, envESTemplateID, envESTemplateFile, envESHitURLPath,
 		envESResultLimit, envESTimeout, envESAuth, envESKey, envESKey + "_FILE", envESUsername,
 		envESUserKey, envESUserKey + "_FILE", envESCAFile, envESFilterSchema, envESFilterSchema + "_FILE",
-		"ALLOW_INSECURE",
 	} {
 		t.Setenv(name, "")
 	}
 }
 
-// esWorkingEnv sets everything a boot against the stand-in needs.
+// esWorkingEnv sets everything a boot against the stand-in needs: its https
+// URL, and its certificate as the CA file, since no system trusts it.
 func esWorkingEnv(t *testing.T, es *essearchtest.Server) {
 	t.Helper()
 	esEnv(t)
 	t.Setenv(envESURL, es.URL())
-	t.Setenv(envESAllowHTTP, "true")
+	t.Setenv(envESCAFile, es.Config().CAFile)
 	t.Setenv(envESIndex, "catalog")
 	t.Setenv(envESTemplateID, "catalog-tpl")
 	t.Setenv(envESHitURLPath, "_source.url")
@@ -59,15 +60,6 @@ func assertNoCredential(t *testing.T, where, text string) {
 			t.Errorf("%s carries a credential: %s", where, text)
 		}
 	}
-}
-
-func writeTempFile(t *testing.T, name, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func TestElasticsearch_NothingSetNamesEveryRequiredSetting(t *testing.T) {
@@ -102,7 +94,7 @@ func TestElasticsearch_EachOmissionNamesThatSettingAlone(t *testing.T) {
 
 func TestElasticsearch_InvalidSettingsRefuseToStart(t *testing.T) {
 	es := essearchtest.NewServer(t)
-	notPEM := writeTempFile(t, "ca.pem", "not a certificate")
+	notPEM := testfile.Write(t, "ca.pem", []byte("not a certificate"))
 	absent := filepath.Join(t.TempDir(), "absent")
 	key := map[string]string{envESKey: ""}
 	cases := []struct {
@@ -110,26 +102,59 @@ func TestElasticsearch_InvalidSettingsRefuseToStart(t *testing.T) {
 		env  map[string]string
 		want []string
 	}{
-		{"both template settings", map[string]string{envESTemplateFile: writeTempFile(t, "t", "{}")}, []string{envESTemplateID, envESTemplateFile}},
-		{"an unreadable template file", map[string]string{envESTemplateID: "", envESTemplateFile: absent}, []string{envESTemplateFile, "absent"}},
-		{"an empty template file", map[string]string{envESTemplateID: "", envESTemplateFile: writeTempFile(t, "t", " \n")}, []string{envESTemplateFile, "empty"}},
+		{
+			"both template settings",
+			map[string]string{envESTemplateFile: testfile.Write(t, "t", []byte("{}"))},
+			[]string{envESTemplateID, envESTemplateFile},
+		},
+		{
+			"an unreadable template file",
+			map[string]string{envESTemplateID: "", envESTemplateFile: absent},
+			[]string{envESTemplateFile, "absent"},
+		},
+		{
+			"an empty template file",
+			map[string]string{envESTemplateID: "", envESTemplateFile: testfile.Write(t, "t", []byte(" \n"))},
+			[]string{envESTemplateFile, "empty"},
+		},
 		{"a template file over 64 KiB", map[string]string{
-			envESTemplateID: "", envESTemplateFile: writeTempFile(t, "t", strings.Repeat("x", 64<<10+1)),
+			envESTemplateID: "", envESTemplateFile: testfile.Write(t, "t", []byte(strings.Repeat("x", 64<<10+1))),
 		}, []string{envESTemplateFile, "64 KiB"}},
-		{"a template file inserting unescaped", map[string]string{
-			envESTemplateID: "", envESTemplateFile: writeTempFile(t, "t", `{"query":{"match":{"title":"{{{query}}}"}}}`),
-		}, []string{envESTemplateEither, "{{{"}},
-		{"a template file changing the delimiters", map[string]string{
-			envESTemplateID: "", envESTemplateFile: writeTempFile(t, "t", `{{=<% %>=}}{"query":{"match":{"title":"<%&query%>"}}}`),
-		}, []string{envESTemplateEither, "{{="}},
-		{"a template file joining values", map[string]string{
-			envESTemplateID: "", envESTemplateFile: writeTempFile(t, "t", `{"title":"{{#join}}filters.news.tags{{/join}}"}`),
-		}, []string{envESTemplateEither, "{{#join"}},
+		{
+			"a template file inserting unescaped",
+			map[string]string{
+				envESTemplateID:   "",
+				envESTemplateFile: testfile.Write(t, "t", []byte(`{"query":{"match":{"title":"{{{query}}}"}}}`)),
+			},
+			[]string{envESTemplateEither, "{{{"},
+		},
+		{
+			"a template file changing the delimiters",
+			map[string]string{
+				envESTemplateID:   "",
+				envESTemplateFile: testfile.Write(t, "t", []byte(`{{=<% %>=}}{"query":{"match":{"title":"<%&query%>"}}}`)),
+			},
+			[]string{envESTemplateEither, "{{="},
+		},
+		{
+			"a template file joining values",
+			map[string]string{
+				envESTemplateID:   "",
+				envESTemplateFile: testfile.Write(t, "t", []byte(`{"title":"{{#join}}filters.news.tags{{/join}}"}`)),
+			},
+			[]string{envESTemplateEither, "{{#join"},
+		},
 		{"a template id with a slash", map[string]string{envESTemplateID: "a/b"}, []string{envESTemplateEither}},
-		{"http without the opt-in", map[string]string{envESAllowHTTP: ""}, []string{envESURL, envESAllowHTTP}},
-		{"a typo in the opt-in", map[string]string{envESAllowHTTP: "yes"}, []string{envESURL, envESAllowHTTP}},
-		{"the stack-wide opt-in is not this one", map[string]string{envESAllowHTTP: "", "ALLOW_INSECURE": "true"}, []string{envESAllowHTTP}},
-		{"userinfo in the URL", map[string]string{envESURL: "https://reader:" + esTestUserKey + "@es.example"}, []string{envESURL}},
+		{
+			"a plain http URL",
+			map[string]string{envESURL: "http://es.example:9200"},
+			[]string{envESURL, `scheme "http": want https`},
+		},
+		{
+			"userinfo in the URL",
+			map[string]string{envESURL: "https://reader:" + esTestUserKey + "@es.example"},
+			[]string{envESURL},
+		},
 		{"a query in the URL", map[string]string{envESURL: "https://es.example?x=1"}, []string{envESURL}},
 		{"a pattern for the index", map[string]string{envESIndex: "catalog-*"}, []string{envESIndex}},
 		{"an empty name in the hit path", map[string]string{envESHitURLPath: "_source..url"}, []string{envESHitURLPath}},
@@ -141,10 +166,18 @@ func TestElasticsearch_InvalidSettingsRefuseToStart(t *testing.T) {
 		{"zero timeout", map[string]string{envESTimeout: "0"}, []string{envESTimeout}},
 		{"an unknown auth mode", map[string]string{envESAuth: "token"}, []string{envESAuth, `"token"`}},
 		{"api_key without a key", key, []string{envESAuth, "api_key needs an API key"}},
-		{"basic without a password", map[string]string{envESAuth: "basic", envESKey: "", envESUsername: "reader"}, []string{envESAuth}},
+		{
+			"basic without a password",
+			map[string]string{envESAuth: "basic", envESKey: "", envESUsername: "reader"},
+			[]string{envESAuth},
+		},
 		{"a key under none", map[string]string{envESAuth: "none"}, []string{envESAuth, "none takes no credentials"}},
 		{"a username under api_key", map[string]string{envESUsername: "reader"}, []string{envESAuth}},
-		{"an unreadable key file", map[string]string{envESKey: "", envESKey + "_FILE": absent}, []string{envESKey + "_FILE", "absent"}},
+		{
+			"an unreadable key file",
+			map[string]string{envESKey: "", envESKey + "_FILE": absent},
+			[]string{envESKey + "_FILE", "absent"},
+		},
 		{"an unreadable password file", map[string]string{
 			envESAuth: "basic", envESKey: "", envESUsername: "reader", envESUserKey + "_FILE": absent,
 		}, []string{envESUserKey + "_FILE"}},
@@ -157,9 +190,22 @@ func TestElasticsearch_InvalidSettingsRefuseToStart(t *testing.T) {
 		{"an unknown auth mode beside an unreadable password file", map[string]string{
 			envESAuth: "token", envESKey: "", envESUserKey + "_FILE": absent,
 		}, []string{envESAuth, `"token"`, envESUserKey + "_FILE"}},
-		{"an unreadable CA file", map[string]string{envESCAFile: absent}, []string{envESCAFile, "absent"}},
-		{"a CA file that is not PEM", map[string]string{envESCAFile: notPEM}, []string{envESCAFile}},
-		{"an unreadable schema file", map[string]string{envESFilterSchema + "_FILE": absent}, []string{envESFilterSchema + "_FILE", "absent"}},
+		{"an unreadable CA file", map[string]string{envESCAFile: absent}, []string{envESCAFile + ": open " + absent}},
+		{
+			"a CA file that is not PEM",
+			map[string]string{envESCAFile: notPEM},
+			[]string{envESCAFile + ": holds no PEM certificate"},
+		},
+		{
+			"an empty CA file",
+			map[string]string{envESCAFile: testfile.Write(t, "ca.pem", nil)},
+			[]string{envESCAFile + ": holds no PEM certificate"},
+		},
+		{
+			"an unreadable schema file",
+			map[string]string{envESFilterSchema + "_FILE": absent},
+			[]string{envESFilterSchema + "_FILE", "absent"},
+		},
 		{"a schema that lets any key through", map[string]string{
 			envESFilterSchema: `{"type":"object","properties":{"news.language":{"type":"string"}}}`,
 		}, []string{envESFilterSchema, "additionalProperties"}},
@@ -187,19 +233,23 @@ func TestESConfigFromEnv_ReadsTheCAFileAndTheTimeout(t *testing.T) {
 	es := essearchtest.NewServer(t)
 	esWorkingEnv(t, es)
 	t.Setenv(envESTimeout, "750ms")
-	const pem = "-----BEGIN CERTIFICATE-----\n"
-	path := writeTempFile(t, "ca.pem", pem)
-	t.Setenv(envESCAFile, path)
 
 	settings, err := esConfigFromEnv()
 
-	if string(settings.cfg.CACertPEM) != pem {
-		t.Errorf("CACertPEM = %q", settings.cfg.CACertPEM)
+	if want := os.Getenv(envESCAFile); err != nil || settings.cfg.CAFile != want {
+		t.Errorf("CAFile = %q, err = %v; want %q", settings.cfg.CAFile, err, want)
 	}
 	if settings.cfg.Timeout != 750*time.Millisecond {
 		t.Errorf("Timeout = %v", settings.cfg.Timeout)
 	}
-	if err == nil || !strings.Contains(err.Error(), envESCAFile) {
-		t.Errorf("err = %v, want the header alone refused as no certificate", err)
+
+	t.Setenv(envESCAFile, testfile.Write(t, "ca.pem", []byte("-----BEGIN CERTIFICATE-----\n")))
+	want := envQueryProvider + "=" + providerElasticsearch + ": " + envESCAFile + ": holds no PEM certificate"
+	if _, err := esConfigFromEnv(); err == nil || err.Error() != want {
+		t.Errorf("err = %v, want the header alone refused as no certificate: %q", err, want)
+	}
+	t.Setenv(envESCAFile, "")
+	if settings, err := esConfigFromEnv(); err != nil || settings.cfg.CAFile != "" {
+		t.Errorf("no CA file: CAFile = %q, err = %v; want none, for the system roots", settings.cfg.CAFile, err)
 	}
 }

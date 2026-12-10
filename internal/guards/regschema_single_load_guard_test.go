@@ -122,10 +122,18 @@ func TestRegistrationSchemaLoadedOnce(t *testing.T) {
 			return
 		}
 		if rel == regschemaLoadRoot {
-			t.Errorf("%s calls regschema.Load %d times, want exactly 1 — the registration schema is loaded ONCE and the single value is handed to both the manifest and the Register gate. Zero calls fails here too: the schema would then be loaded nowhere.", rel, n)
+			t.Errorf(
+				"%s calls regschema.Load %d times, want exactly 1 — the registration schema is loaded ONCE and the single value is handed to both the manifest and the Register gate. Zero calls fails here too: the schema would then be loaded nowhere.",
+				rel,
+				n,
+			)
 			return
 		}
-		t.Errorf("%s calls regschema.Load — the registration schema is loaded once, at %s, and handed to both the manifest and the Register gate. Take the already-loaded value instead of reading it again.", rel, regschemaLoadRoot)
+		t.Errorf(
+			"%s calls regschema.Load — the registration schema is loaded once, at %s, and handed to both the manifest and the Register gate. Take the already-loaded value instead of reading it again.",
+			rel,
+			regschemaLoadRoot,
+		)
 	})
 }
 
@@ -148,7 +156,11 @@ func TestExchangeRegistrationSchemaCompiledOnlyInsideItsLoader(t *testing.T) {
 			return
 		}
 		if countSelectorCalls(f, sdkHelpersImportPath, "CompileRegistrationSchema") > 0 {
-			t.Errorf("%s calls helpers.CompileRegistrationSchema directly — compiling is %s's job, and a second compiled schema is a second answer to what this Exchange enforces. Call regschema.Load, or take the value it already produced.", rel, exchangeCompileHome)
+			t.Errorf(
+				"%s calls helpers.CompileRegistrationSchema directly — compiling is %s's job, and a second compiled schema is a second answer to what this Exchange enforces. Call regschema.Load, or take the value it already produced.",
+				rel,
+				exchangeCompileHome,
+			)
 		}
 	})
 }
@@ -179,10 +191,18 @@ func TestFetchedRegistrationSchemaCompiledOnlyInsideItsReader(t *testing.T) {
 			return
 		}
 		if rel == fetchedCompileHome {
-			t.Errorf("%s calls helpers.CompileRegistrationSchema %d times, want exactly 1 — a schema fetched from another party's manifest is compiled in ONE place, where the refusal handling and the per-document memo live. Zero calls fails here too: the adapter would then pre-check nothing.", rel, n)
+			t.Errorf(
+				"%s calls helpers.CompileRegistrationSchema %d times, want exactly 1 — a schema fetched from another party's manifest is compiled in ONE place, where the refusal handling and the per-document memo live. Zero calls fails here too: the adapter would then pre-check nothing.",
+				rel,
+				n,
+			)
 			return
 		}
-		t.Errorf("%s calls helpers.CompileRegistrationSchema — compiling a FETCHED schema is %s's job. Take the Requirements it already produced; a second call site re-decides how a refused verdict is handled and pays the bounded compile again.", rel, fetchedCompileHome)
+		t.Errorf(
+			"%s calls helpers.CompileRegistrationSchema — compiling a FETCHED schema is %s's job. Take the Requirements it already produced; a second call site re-decides how a refused verdict is handled and pays the bounded compile again.",
+			rel,
+			fetchedCompileHome,
+		)
 	})
 }
 
@@ -205,10 +225,18 @@ func TestSearchFilterSchemaCompiledOnlyInsideItsLoader(t *testing.T) {
 			return
 		}
 		if rel == filtersCompileHome {
-			t.Errorf("%s calls helpers.CompileRegistrationSchema %d times, want exactly 1 — the search-filter schema is compiled ONCE, by the loader both the Broker and the identity service call. Zero calls fails here too: the loader would then check nothing.", rel, n)
+			t.Errorf(
+				"%s calls helpers.CompileRegistrationSchema %d times, want exactly 1 — the search-filter schema is compiled ONCE, by the loader both the Broker and the identity service call. Zero calls fails here too: the loader would then check nothing.",
+				rel,
+				n,
+			)
 			return
 		}
-		t.Errorf("%s calls helpers.CompileRegistrationSchema — compiling the search-filter schema is %s's job, so the Broker and the identity service accept the same documents. Call searchfilters.Load, or take the Schema it returned.", rel, filtersCompileHome)
+		t.Errorf(
+			"%s calls helpers.CompileRegistrationSchema — compiling the search-filter schema is %s's job, so the Broker and the identity service accept the same documents. Call searchfilters.Load, or take the Schema it returned.",
+			rel,
+			filtersCompileHome,
+		)
 	})
 }
 
@@ -298,7 +326,11 @@ func TestMeta_RegschemaGuardAllowlistsHoldOneFileEach(t *testing.T) {
 	}
 	for _, rel := range allowed {
 		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
-			t.Errorf("allowlisted file %s: %v — an allowlist naming a file that does not exist guards nothing, and each of these routes is sanctioned in exactly one place", rel, err)
+			t.Errorf(
+				"allowlisted file %s: %v — an allowlist naming a file that does not exist guards nothing, and each of these routes is sanctioned in exactly one place",
+				rel,
+				err,
+			)
 		}
 	}
 }
@@ -326,7 +358,11 @@ func TestMeta_TheThreeCompileHomesSitInDisjointTrees(t *testing.T) {
 		}
 	}
 	if filepath.Dir(fetchedCompileHome) == filepath.Dir(filtersCompileHome) {
-		t.Errorf("%s and %s share a package, so the fetched-schema and filter-schema rules no longer watch disjoint trees", fetchedCompileHome, filtersCompileHome)
+		t.Errorf(
+			"%s and %s share a package, so the fetched-schema and filter-schema rules no longer watch disjoint trees",
+			fetchedCompileHome,
+			filtersCompileHome,
+		)
 	}
 }
 
@@ -365,7 +401,11 @@ func TestWatchedPackagesAreNotDotImported(t *testing.T) {
 	t.Parallel()
 	forEachAppAndTestFile(t, func(rel string, f *ast.File) {
 		for _, p := range dotImportsOf(f, watchedQualifierPaths()...) {
-			t.Errorf("%s dot-imports %s — references to it then carry no package qualifier, and the structural guards in this package match qualified references only. Import it under its own name or an alias.", rel, p)
+			t.Errorf(
+				"%s dot-imports %s — references to it then carry no package qualifier, and the structural guards in this package match qualified references only. Import it under its own name or an alias.",
+				rel,
+				p,
+			)
 		}
 	})
 }
@@ -385,8 +425,11 @@ func TestMeta_DotImportDetectorFires(t *testing.T) {
 // neither may trip the check.
 func TestMeta_DotImportDetectorPassesOrdinaryImports(t *testing.T) {
 	t.Parallel()
-	f := parseSnippet(t, "package x\n\nimport (\n\t\""+forawellknownPath+"\"\n\trs \""+regschemaImportPath+"\"\n\t. \"example.com/other\"\n)\n\n"+
-		"func use() { _ = forawellknown.Version; _, _ = rs.Load(\"\") }\n")
+	f := parseSnippet(
+		t,
+		"package x\n\nimport (\n\t\""+forawellknownPath+"\"\n\trs \""+regschemaImportPath+"\"\n\t. \"example.com/other\"\n)\n\n"+
+			"func use() { _ = forawellknown.Version; _, _ = rs.Load(\"\") }\n",
+	)
 	if got := dotImportsOf(f, watchedQualifierPaths()...); len(got) != 0 {
 		t.Fatalf("detector reported %v for plain and aliased imports, want none", got)
 	}

@@ -54,9 +54,7 @@ def _is_xfail_call(func: ast.expr) -> bool:
 def _has_strict_false(call: ast.Call) -> bool:
     """True when the call carries a literal ``strict=False`` keyword."""
     return any(
-        kw.arg == "strict"
-        and isinstance(kw.value, ast.Constant)
-        and kw.value.value is False
+        kw.arg == "strict" and isinstance(kw.value, ast.Constant) and kw.value.value is False
         for kw in call.keywords
     )
 
@@ -67,18 +65,12 @@ def _violations_in(path: Path) -> list[int]:
     return [
         node.lineno
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and _is_xfail_call(node.func)
-        and _has_strict_false(node)
+        if isinstance(node, ast.Call) and _is_xfail_call(node.func) and _has_strict_false(node)
     ]
 
 
 def _iter_test_files() -> list[Path]:
-    return [
-        p
-        for p in TESTS_DIR.rglob("*.py")
-        if not EXCLUDE_DIRS.intersection(p.parts)
-    ]
+    return [p for p in TESTS_DIR.rglob("*.py") if not EXCLUDE_DIRS.intersection(p.parts)]
 
 
 def main() -> int:

@@ -159,11 +159,38 @@ func IDFromUint64(v uint64) ID {
 // dispute reason, so a persisted refund carries audit evidence of its reason). An
 // empty reason yields 0. Nothing is recoverable from the token directly; it is an
 // equality witness, matched by recomputing the hash of a claimed reason.
-func ReasonToken(reason string) uint64 {
-	if reason == "" {
+func ReasonToken(reason string) uint64 { return token(reason) }
+
+// ScopeSeparator is the NUL byte Scope puts between the process prefix and a
+// non-empty seat namespace. The adapter refuses a business id or a transfer key
+// that contains it, so no unscoped input can contain it either.
+const ScopeSeparator = "\x00"
+
+// Scope is the text the adapter puts in front of every business id it hashes
+// for one seat: the process prefix alone when the seat namespace is empty, and
+// otherwise the process prefix, ScopeSeparator and the namespace. The billing
+// adapter's seatPrefix explains why the two kinds of input never meet.
+func Scope(processPrefix, namespace string) string {
+	if namespace == "" {
+		return processPrefix
+	}
+	return processPrefix + ScopeSeparator + namespace
+}
+
+// SeatToken is the token of a derivation scope (see Scope), stamped on the
+// user_data_64 of every hold the seat takes: the first 8 bytes of
+// sha256(scope), and 0 for the empty scope. The scope holds the process prefix
+// as well as the seat namespace, so a hold taken under another process prefix
+// carries another token too. A hold created before holds carried a token has
+// 0, so it belongs only to the empty process prefix with the empty namespace.
+func SeatToken(scope string) uint64 { return token(scope) }
+
+// token is the shared shape of ReasonToken and SeatToken.
+func token(s string) uint64 {
+	if s == "" {
 		return 0
 	}
-	sum := sha256.Sum256([]byte(reason))
+	sum := sha256.Sum256([]byte(s))
 	return binary.BigEndian.Uint64(sum[:8])
 }
 

@@ -11,8 +11,8 @@ export type AppVariables = { requestId: string };
 // (/.well-known/http-message-signatures-directory). Wire shape mirrors protojson
 // of fora.v1.JsonWebKey (RFC 8037 OKP/Ed25519 JWK + a half-open
 // [not_before, not_after) validity window). After the WBA split there is NO
-// `kid`: a key is named by its RFC 7638 thumbprint. The Exchange decodes these
-// via the Go forawellknown.ActiveKeys path; verifiers match a request's keyid
+// `kid`: a key is named by its RFC 7638 thumbprint. The Exchange reads these
+// through the Go SDK's WBAKeyResolver; verifiers match a request's keyid
 // against the locally-computed thumbprint of these keys. See the canonical
 // schema internal/forawellknown/schema/fora-wba-directory.json.
 export interface WbaKey {

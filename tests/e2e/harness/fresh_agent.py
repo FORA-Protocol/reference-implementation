@@ -61,6 +61,7 @@ from pathlib import Path
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fora_sdk.b64 import b64url_nopad
+from fora_sdk.core import Verifier
 from fora_sdk.directory_signature import sign_directory_response
 from fora_sdk.identity import directory_document, generate_key
 from fora_sdk.signing_transport import SigningTransport
@@ -72,14 +73,17 @@ from wire.models import KeyRevocationList, WBAFile
 from .constants import REVOCATION_PATH
 from .httpsig_signer import signing_transport
 from .ledger import Balances, balances
+from .local_ca import await_certificate
 from .model_edits import with_members
 from .sdk_client import (
     BeforeSign,
     RequestID,
+    FORA_SCHEME,
     sdk_broker_client,
     sdk_exchange_client,
     stack_offer_verifier,
 )
+from .script_lib import key_library
 from .seed_accounts import open_active_account
 from .stack_urls import StackURLs
 
@@ -151,6 +155,7 @@ def _register(
         f"agent-directory refused {kind or 'the directory'} for {host}: "
         f"{response.status_code} {response.text}"
     )
+    await_certificate(host)
 
 
 @dataclass(frozen=True)
@@ -238,15 +243,20 @@ def redirect_chain(stack: StackURLs, first: str, path: str, location: str, hops:
 
 
 def _write_keyfile(path: Path, host: str, key: Ed25519PrivateKey) -> Path:
-    """Write ``key`` in the harness keyfile format, with ``host`` as its kid (its directory)."""
-    path.write_text(
+    """Write ``key`` in the harness keyfile format, with ``host`` as its kid (its directory).
+
+    It is written as an e2e fixture, the kind ``load_keypair`` reads it as.
+    """
+    key_library.write_kept_key(
+        path,
         json.dumps(
             {
                 "kid": host,
                 "private_key": b64url_nopad(key.private_bytes_raw()),
                 "public_key": b64url_nopad(key.public_key().public_bytes_raw()),
             }
-        )
+        ),
+        key_library.KeyKind.FIXTURE,
     )
     return path
 
@@ -317,6 +327,7 @@ class FreshAgent:
         """
         client = sdk_broker_client(
             self.stack,
+            stack_offer_verifier(),
             agent_id=agent_id or self.host,
             key_path=self.key_path,
             signer=signer or (signing_transport(directory, self.ed25519) if directory else None),
@@ -353,6 +364,27 @@ class FreshAgent:
             http=http,
         )
         self._own(client, http)
+        return client
+
+    def seat_client(self, domain: str, verifier: Verifier | None = None) -> Client:
+        """A client for the seat ``domain``, reached at its own name over https.
+
+        Every seat name resolves to the stack's TLS front, which serves TLS for it
+        and forwards it, through the capture proxy, to the Exchange that hosts the
+        seat; the Exchange selects the
+        seat by the Host, as a deployment's does. ``verifier`` checks the seat's
+        offers; the default knows the stack's fixed seats only, so a seat created
+        at runtime passes its own.
+        """
+        client = sdk_exchange_client(
+            self.stack,
+            domain,
+            verifier or stack_offer_verifier(),
+            agent_id=self.host,
+            key_path=self.key_path,
+            base_url=f"{FORA_SCHEME}://{domain}",
+        )
+        self._own(client, None)
         return client
 
     def _own(self, client: Client | BrokerClient, http: httpx.Client | None) -> None:

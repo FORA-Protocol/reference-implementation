@@ -1,4 +1,4 @@
-{{- /* command draws one deploy step or check, numbered in its section. A check's answer is labelled as the one to expect. */ -}}
+{{- /* command draws one deploy step, check or zone-security command, numbered in its section. A check's answer is labelled as the one to expect. */ -}}
 {{define "command"}}
 ### {{.Number}}. {{.Label}}
 {{if .Run}}
@@ -50,7 +50,11 @@ Your domain is verified when all three of these are in place:
 - Your discovery file is served at https://{{.Domain}}/.well-known/fora.json, and AI agents can read it (check 3). It is the fora.json you downloaded beside this package; serve it as it is.
 
 The console verifies the domain on its **Connect your site** step, when it checks your site and finds all of this in place. To open that step, press **Finish setup** on the domain's page in the console. While the terms are not set, **Finish setup** opens the **Your terms** step first.
+{{with .ZoneSecurity}}
+## {{.Title}}
 
+{{.Summary}}
+{{range .Commands}}{{template "command" .}}{{end}}{{end}}
 ## Help
 
 The console you downloaded this package from checks your site and says what is missing.

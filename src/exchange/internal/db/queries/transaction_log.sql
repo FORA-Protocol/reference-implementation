@@ -8,15 +8,16 @@ INSERT INTO fora.transaction_log (
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING *;
 
--- name: GetTransactionByIdempotencyKey :one
--- Idempotency lookup: return a prior transaction for the same idempotency_key.
-SELECT * FROM fora.transaction_log WHERE idempotency_key = $1;
+-- name: GetTransactionByTenantAndIdempotencyKey :one
+-- Idempotency lookup: return the tenant's prior transaction for the same
+-- derived idempotency_key. The replay probe reads through this, so a retry at
+-- one tenant is never answered from another tenant's row.
+SELECT * FROM fora.transaction_log WHERE tenant_id = $1 AND idempotency_key = $2;
 
 -- name: GetTransactionByID :one
 -- Read a transaction by its public transaction_id (the value the resolve /
--- ExecuteTransaction response returns). Unique-key audit read: like
--- GetTransactionByIdempotencyKey it is keyed on a globally-unique id and is not
--- tenant-filtered; the returned row carries tenant_id so callers scope/assert
+-- ExecuteTransaction response returns). Unique-key audit read: it is keyed on
+-- a globally-unique id and is not tenant-filtered; the returned row carries tenant_id so callers scope/assert
 -- the tenant binding themselves.
 SELECT * FROM fora.transaction_log WHERE transaction_id = $1;
 

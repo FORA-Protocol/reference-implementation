@@ -25,19 +25,30 @@
 	# signs up, so their certificates cannot be provisioned ahead of time.
 	# on-demand issuance mints one per subdomain on its first request.
 	#
-	# `ask` is mandatory — without it any name presented in SNI would trigger
-	# an issuance attempt. Pointing it at the identity service's health check
-	# answers 200 for every name asked, which is permissive on its own; what
-	# actually bounds issuance is the site address below, which routes only
-	# names matching *.${identity_hostname}. Anything else never reaches this
-	# policy. Tightening `ask` to an endpoint that confirms the agent exists
-	# is the production shape.
+	# `ask` is mandatory: Caddy orders a certificate for a name only when this
+	# endpoint answers 2xx for it. The site address below bounds what is asked
+	# about to single-label names under ${identity_hostname}. The identity
+	# service's ask listener (IDENTITY_ASK_ADDR), which no site below proxies,
+	# answers 2xx only for the names of registered agents, and 503 while the
+	# identity service's database is down.
 	on_demand_tls {
-		ask http://identity:8083/healthz
+		ask http://identity:8087/tls/ask
 	}
 }
 
 ${exchange_hostname} {
+	@paused {
+		file {
+			root /srv/pause
+			try_files /exchange
+		}
+		not path /.well-known/* /healthz /readyz%{ if terms_enabled } ${legal_path}/*%{ endif }
+	}
+	handle @paused {
+		header Retry-After 300
+		respond "paused for maintenance" 503
+	}
+
 %{ if terms_enabled ~}
 	# Terms revisions, served from the directory cloud-init writes and the
 	# compose bundle mounts into this container. handle_path, not handle:
@@ -52,7 +63,7 @@ ${exchange_hostname} {
 	# Wrapped because the terms route above is a handler block: an unwrapped
 	# reverse_proxy alongside it would swallow document requests before file_server saw
 	# it. This arm exists only when terms are configured — the else arm below
-	# keeps the rendering byte-identical for every deployment that has none.
+	# keeps a bare reverse_proxy for every deployment that has none.
 	handle {
 		reverse_proxy exchange:8081
 	}
@@ -150,7 +161,7 @@ FORA_CSS
 		}
 	}
 }
-%{ if origin_hostname != null }
+%{ if length(origin_sites) > 0 }
 # Demo publisher origin (staging only): the edge worker fetches verified
 # content from here. Publicly reachable by design in staging; a production
 # publisher restricts its origin.
@@ -160,23 +171,25 @@ FORA_CSS
 # stack's mock document, which names an Exchange this deployment does not run,
 # so the address never reaches the image. The document is a file, never
 # interpolated here, so no byte of it can parse as proxy configuration.
+%{ for origin_hostname, origin_file in origin_sites ~}
 ${origin_hostname} {
 %{ if origin_documents ~}
 	handle /.well-known/fora.json {
 		root * /srv/origin
-		rewrite * /fora.json
+		rewrite * /${origin_file}
 		header Content-Type application/json
 		file_server
 	}
 	# Wrapped, like the terms routes on the Exchange's site: handle blocks
 	# are mutually exclusive, so exactly one of the two answers a request.
 	handle {
-		reverse_proxy publisher:80
+		reverse_proxy publisher:${origin_ports[origin_hostname]}
 	}
 %{ else ~}
-	reverse_proxy publisher:80
+	reverse_proxy publisher:${origin_ports[origin_hostname]}
 %{ endif ~}
 }
+%{ endfor ~}
 %{ endif ~}
 %{ if onboarding_hostname != null }
 # Onboarding preview service, under one path prefix. handle, not handle_path:
@@ -189,6 +202,13 @@ ${onboarding_hostname} {
 		reverse_proxy onboarding:8084
 	}
 	respond 404
+}
+%{ endif ~}
+%{ if ledger_hostname != null ~}
+# Public evidence page. The whole hostname is the page: the service answers
+# GET / and its health route, and 404 everywhere else.
+${ledger_hostname} {
+	reverse_proxy ledger:8086
 }
 %{ endif ~}
 %{ if console_hostname != null ~}
@@ -232,3 +252,6 @@ ${wba_hostname} {
 	respond 404
 }
 %{ endfor ~}
+
+# Seat site files, written by the seat setup command. None imports nothing.
+import /seats/proxy/*.caddy

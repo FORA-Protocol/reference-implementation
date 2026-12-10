@@ -63,3 +63,15 @@ func Normalize(raw string) (string, error) {
 	}
 	return d, nil
 }
+
+// HostKey is the name a seat is found by from a Host value: the hostname in
+// lower case, with any port removed. The Exchange and the console both look a
+// seat up by it, so they must agree on it: a seat's domain may carry the port
+// its RPCs are addressed at, while a request through a TLS front carries the
+// bare hostname or another port, and both name the same seat.
+func HostKey(hostport string) string {
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		hostport = host
+	}
+	return strings.ToLower(hostport)
+}

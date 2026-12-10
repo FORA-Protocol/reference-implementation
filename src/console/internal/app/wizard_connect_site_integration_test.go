@@ -94,11 +94,10 @@ func TestConsole_TellsTheSitesAnswersApart(t *testing.T) {
 
 // TestConsole_TheCheckAsksTheLicensedPath pins where the check looks. A
 // publisher who licensed one section has the package in front of that section;
-// asking the home page would report it missing on every such domain. The
-// address is the site reader's, in the scheme it reads sites with: the reader
-// here reads over plain http, as a local stack's does, and a check that built
-// its own https address would never reach such a site. Once the package has
-// answered, the check also asks for the discovery document on the same site.
+// asking the home page would report it missing on every such domain. Once the
+// package has answered, the check also asks for the discovery document on the
+// same site. That the check reads the site over https is the e2e suite's
+// tests/e2e/harness/test_https_only.py.
 func TestConsole_TheCheckAsksTheLicensedPath(t *testing.T) {
 	asked := make(chan probeAsked, 4)
 	askTheSite(t, recordingProber{asked: asked}, false)
@@ -109,9 +108,9 @@ func TestConsole_TheCheckAsksTheLicensedPath(t *testing.T) {
 	}
 	want := []string{
 		// As an agent, then as an ordinary visitor, at the licensed path.
-		"http://stoa.example/articles/", "http://stoa.example/articles/",
+		"https://stoa.example/articles/", "https://stoa.example/articles/",
 		// The discovery document, on the same site.
-		"http://stoa.example/.well-known/fora.json",
+		"https://stoa.example/.well-known/fora.json",
 	}
 	if !slices.Equal(asks, want) {
 		t.Fatalf("the check asked %q, want %q: the licensed path and the document, "+
@@ -188,8 +187,7 @@ func questionWritten(t *testing.T, run string) siteQuestion {
 
 // recordingProber is a site with the package in front of it, which records
 // every request it was sent: the address, and the user agent it was sent
-// under. It reads sites over plain http, so the address it was asked at shows
-// whose scheme it carries.
+// under.
 type recordingProber struct {
 	stubPageReader
 	asked chan probeAsked
@@ -198,10 +196,6 @@ type recordingProber struct {
 // probeAsked is one request the console sent the site.
 type probeAsked struct {
 	url, userAgent string
-}
-
-func (p recordingProber) SiteURL(domain, path string) string {
-	return "http://" + domain + path
 }
 
 func (p recordingProber) ProbeAs(_ context.Context, rawURL, userAgent string) (pagefetch.Probe, error) {
@@ -316,6 +310,59 @@ func TestConsole_SaysWhatAnAgentGetsAtTheDiscoveryAddress(t *testing.T) {
 				t.Fatalf("the check answered verified %v with the file task %s", out["verified"], tc.state)
 			}
 		})
+	}
+}
+
+// TestConsole_BotProtectionInFrontIsSentToTheZoneSecurityPart covers the one
+// answer that leaves a publisher with a choice. Bot protection in front of the
+// site refused the check, which asks as an AI agent without a signature. The
+// package task says how to get past it: let AI agents through to the package,
+// or, to keep the protection on, let them through until the domain is verified
+// and add the rule after that. It names the part that holds the rule by the
+// title the page shows, whichever network serves the site.
+func TestConsole_BotProtectionInFrontIsSentToTheZoneSecurityPart(t *testing.T) {
+	refused := stubPageReader{probe: pagefetch.Probe{
+		Status: http.StatusForbidden, Header: http.Header{"Server": []string{"nginx"}},
+	}}
+	for _, network := range cdn.SelfServe() {
+		t.Run(string(network), func(t *testing.T) {
+			part := setupsteps.EdgeStep(network, "stoa.example").ZoneSecurity
+			if part == nil {
+				t.Fatalf("%s carries no zone-security part to send the publisher to", network)
+			}
+			pkg := task(t, askTheSite(t, refused, false, withDetector(newStubDetector(network))), "package")
+			status, _ := pkg["status"].(string)
+			for _, want := range []string{"not your package", "until your domain is verified", part.Title} {
+				if !strings.Contains(status, want) {
+					t.Fatalf("the package task does not say %q: %q", want, status)
+				}
+			}
+		})
+	}
+}
+
+// TestConsole_TheLastStepDrawsTheZoneSecurityPartUnderTheNameItIsSent holds
+// the page to the key the files answer sends the part under, and to where the
+// page draws it. The part is drawn outside the deploy commands, which the page
+// hides once the domain is verified: a publisher who keeps their bot
+// protection on adds the rule only after that.
+func TestConsole_TheLastStepDrawsTheZoneSecurityPartUnderTheNameItIsSent(t *testing.T) {
+	f := startConsole(t, verifiedClaims())
+	f.signIn(t)
+
+	page := f.get2(t, "/domains/new")
+	mustContain(t, "the wizard page", page,
+		`<template x-if="s.zone_security">`,
+		`<summary x-text="s.zone_security.title"></summary>`,
+		`x-text="s.zone_security.summary"`,
+		`<template x-for="cmd in (s.zone_security.commands || [])" :key="cmd.label">`)
+	deploy := strings.Index(page, "<summary>Show the deploy commands</summary>")
+	if deploy < 0 {
+		t.Fatal("the wizard page has no deploy commands to draw the part beside")
+	}
+	closed := deploy + strings.Index(page[deploy:], "</details>")
+	if part := strings.Index(page, `<template x-if="s.zone_security">`); closed < deploy || part < closed {
+		t.Fatal("the zone-security part is drawn inside the deploy commands, which a verified domain hides")
 	}
 }
 

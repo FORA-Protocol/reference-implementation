@@ -24,9 +24,9 @@ func mustBillingAmount(t *testing.T, raw, ccy string) billing.Amount {
 func tenantDrain(t *testing.T, billingRef string) billing.AuthorizeRequest {
 	t.Helper()
 	return billing.AuthorizeRequest{
-		TenantID: "t", BillingRef: billingRef,
-		UnitCost: mustBillingAmount(t, "10.00", "USD"),
-		Quantity: 1, Unit: "access",
+		BillingRef: billingRef,
+		UnitCost:   mustBillingAmount(t, "10.00", "USD"),
+		Quantity:   1, Unit: "access",
 	}
 }
 

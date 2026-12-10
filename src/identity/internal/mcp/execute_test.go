@@ -238,8 +238,11 @@ func TestExecute_WholeRequestRefusalSurfacesTypedReason(t *testing.T) {
 func TestExecute_AnExchangeRefusalIsCarriedPerItem(t *testing.T) {
 	f := newFixture(t)
 	exchange := "refusing.example"
-	reason := helpers.TransactionDenialDetail("fora.v1.ExchangeService", "relay not accepted",
-		forav1.DenialReason_DENIAL_REASON_RELAY_NOT_ACCEPTED)
+	// ACCOUNT_NOT_REGISTERED is a reason the protocol lets an Exchange refuse a
+	// whole sub-request with: it is about the requester and would deny every item
+	// alike.
+	reason := helpers.TransactionDenialDetail("fora.v1.ExchangeService", "account not registered",
+		forav1.DenialReason_DENIAL_REASON_ACCOUNT_NOT_REGISTERED)
 	f.broker.executeResp = &forav1.BrokerTransactionResponse{
 		Ver: helpers.ProtocolVersion,
 		Items: []*forav1.TransactionResultItem{
@@ -272,7 +275,7 @@ func TestExecute_AnExchangeRefusalIsCarriedPerItem(t *testing.T) {
 		t.Errorf("refusal = %v, want %s / permission_denied", refused, exchange)
 	}
 	denial, _ := refused["detail"].(map[string]any)["transaction_denial"].(map[string]any)
-	if denial["reason"] != "DENIAL_REASON_RELAY_NOT_ACCEPTED" {
+	if denial["reason"] != "DENIAL_REASON_ACCOUNT_NOT_REGISTERED" {
 		t.Errorf("refusal detail = %v, want the Exchange's typed reason", refused["detail"])
 	}
 	if out.Items[1]["transaction_id"] != "tx-2" {
@@ -320,45 +323,6 @@ func TestExecute_RequiresAtLeastOneOffer(t *testing.T) {
 	}
 	if f.broker.HTTPRequests() != 0 {
 		t.Error("an empty execute still reached the relay")
-	}
-}
-
-// TestExecute_ReportsUsingTheReturnedTransaction ties execute to report: the
-// transaction_id execute hands back is the one report sends, so a purchase can be
-// reported without the agent inventing identifiers.
-func TestExecute_ReportsUsingTheReturnedTransaction(t *testing.T) {
-	f := newFixture(t)
-	f.broker.executeResp = &forav1.BrokerTransactionResponse{
-		Ver: helpers.ProtocolVersion,
-		Items: []*forav1.TransactionResultItem{{
-			OfferId:           "offer-1",
-			TransactionId:     "tx-99",
-			BillingId:         "bill-99",
-			RetrievalEndpoint: strPtr(f.exchange.SignDelivery(t, "https://edge.example/deliver")),
-		}},
-	}
-	f.issuer.reportResp = &forav1.UsageReportResponse{Ver: helpers.ProtocolVersion, ReportId: "rep-99"}
-	a := f.provision(t, "dev-one")
-	session := f.connect(t, a.Token)
-
-	exec := callTool[executeResult](t, session, "fora_execute", map[string]any{
-		"offers": []map[string]any{signedOffer("offer-1", f.exchange.Domain(t))},
-	})
-	txID, _ := exec.Items[0]["transaction_id"].(string)
-	if txID == "" {
-		t.Fatal("execute returned no transaction_id to report against")
-	}
-
-	report := callTool[reportResult](t, session, "fora_report", map[string]any{
-		"exchange":        f.issuer.Domain(t),
-		"transaction_id":  txID,
-		"idempotency_key": "idem-report-1",
-	})
-	if report.ReportID != "rep-99" {
-		t.Fatalf("report_id = %q, want rep-99", report.ReportID)
-	}
-	if got := f.issuer.LastReport().GetTransactionId(); got != txID {
-		t.Errorf("reported tx %q, want the one execute returned %q", got, txID)
 	}
 }
 

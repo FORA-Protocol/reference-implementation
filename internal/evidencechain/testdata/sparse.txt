@@ -1,0 +1,30 @@
+FORA evidence chain
+  transaction 01JZ8QW2K3M4N5P6Q7R8S9T0V1
+  tenant      stoa-press
+
+PARTY                                          STEP                EVENT             REFERENCE ID                                   BACKED BY
+Exchange                                       1. offer signed     signed the offer  offer id urn:fora:res:stoa-press:article-4711  the Exchange's signature EdDSA f5a9e4c01b5959dcacf68504…
+Broker                                         2. offer presented  — not read: no Broker database URL configured
+Agent (identity not reported by the Exchange)  3. offer accepted   accepted the offer and signed it, as requester https://agents.example  idempotency key idem-2f6c1a9e  the agent's signature EdDSA f2b88b8a9201cbeb43ebf270…
+Exchange                                       4. URL issued       — no signed URL: this transaction delivered directly, so there is none to issue or expire
+Edge                                           5. URL verified     — no delivery recorded: nothing in CloudWatch yet
+Origin                                         6. origin response  — no delivery recorded: nothing in CloudWatch yet
+Exchange                                       7. reporting        — the buyer does not have to report how the content was used for this purchase
+
+ASSERTIONS
+  [v] Exchange offer signature re-verifies offline
+        ed25519.Verify accepted 81 canonical bytes against the stored Exchange key
+  [v] Agent acceptance signature re-verifies offline
+        ed25519.Verify accepted 254 canonical bytes against the stored agent key
+  [v] Acceptance binds this exact agreement (all 4 signed members)
+        offer_sig, requester_id, requester_domain and idempotency_key inside the signed bytes all match the row
+  [v] Transaction-log key derives from the signed request key
+        "idem-2f6c1a9e:urn:fora:res:stoa-press:article-4711" = signed key + ":" + offer id
+  [?] Broker independently recorded offering this offer
+        not read: no Broker database URL configured
+  [?] Broker's agent and the signing agent are the same identity
+        not checked: the Exchange evidence carries no transaction agent_id (an older Exchange), so the Broker identity cannot be correlated
+  [?] Delivered URL is the URL the Exchange issued
+        no delivery recorded: nothing in CloudWatch yet
+
+4 of 4 checked assertions hold; 3 could not be checked because a source was not read.

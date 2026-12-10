@@ -40,7 +40,11 @@ func TestConsoleReads_NarrowedTotalsCrossABatchBoundary(t *testing.T) {
 // asks the log nothing and answers with the ledger's money, which shows the
 // failure is the lookup's and not the ledger's.
 func TestConsoleReads_NarrowedTotalsFailWhenTheLogCannotBeAsked(t *testing.T) {
-	p := startPublisherConsoleReading(t, e2eFeeBps, unstorableBillingIDLedger{billing.NewInMemoryAdapter(billing.InMemoryOptions{})})
+	p := startPublisherConsoleReading(
+		t,
+		e2eFeeBps,
+		unstorableBillingIDLedger{billing.NewInMemoryAdapter(billing.InMemoryOptions{})},
+	)
 	s := p.newSeller(t, "stoa")
 	p.sell(t, s, pathFor(1), seedPricedTermEst(20))
 

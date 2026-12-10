@@ -81,16 +81,7 @@ func (c *LogCapture) Find(event string) []string {
 // a test reads a record's level and fields by key.
 func (c *LogCapture) Records(tb testing.TB, event string) []map[string]any {
 	tb.Helper()
-	c.mu.Lock()
-	raw := append([]byte(nil), c.buf.Bytes()...)
-	c.mu.Unlock()
-	var out []map[string]any
-	for _, rec := range DecodeRecords(tb, raw) {
-		if rec["msg"] == event {
-			out = append(out, rec)
-		}
-	}
-	return out
+	return RecordsWithMessage(c.decoded(tb), event)
 }
 
 // AssertLoggedOnce fails the test unless exactly one captured record is event,
@@ -99,7 +90,42 @@ func (c *LogCapture) Records(tb testing.TB, event string) []map[string]any {
 // record at the wrong level.
 func (c *LogCapture) AssertLoggedOnce(tb testing.TB, event, level string) map[string]any {
 	tb.Helper()
-	recs := c.Records(tb, event)
+	return AssertRecordOnce(tb, c.decoded(tb), event, level)
+}
+
+// decoded returns every record captured so far, decoded.
+func (c *LogCapture) decoded(tb testing.TB) []map[string]any {
+	tb.Helper()
+	c.mu.Lock()
+	raw := append([]byte(nil), c.buf.Bytes()...)
+	c.mu.Unlock()
+	return DecodeRecords(tb, raw)
+}
+
+// RecordsWithMessage returns the records whose msg is exactly event, in the
+// order they were written. It reads records a test already holds decoded, such
+// as the ones a boot test gets back from AssertStoppedAtDatabase, and it is the
+// filter LogCapture.Records applies to its own records. A test asserting on one
+// log line says which line it means by its msg, rather than searching every
+// field for text that some other record might also carry.
+func RecordsWithMessage(records []map[string]any, event string) []map[string]any {
+	var out []map[string]any
+	for _, rec := range records {
+		if rec["msg"] == event {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// AssertRecordOnce fails the test unless exactly one of records is event,
+// logged at level, and returns that record so the caller can check its other
+// fields. It is the check LogCapture.AssertLoggedOnce makes, for records a test
+// already holds decoded. The count is part of the assertion: a duplicate fails
+// as surely as a record at the wrong level.
+func AssertRecordOnce(tb testing.TB, records []map[string]any, event, level string) map[string]any {
+	tb.Helper()
+	recs := RecordsWithMessage(records, event)
 	if len(recs) != 1 {
 		tb.Fatalf("%d %s records, want exactly 1: %v", len(recs), event, recs)
 	}

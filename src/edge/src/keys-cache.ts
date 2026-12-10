@@ -56,7 +56,8 @@ export interface KeyCacheDeps {
   wbaUrl: string;
   // Optional pre-provisioned verify keys (D5). When supplied and they cover the
   // requested keyid, the directory is NOT fetched. A keyid that misses the
-  // static set triggers a one-shot directory fetch (rotation self-heal).
+  // static set is looked up in the directory cache, which is fetched only when
+  // it is empty or older than its TTL (rotation self-heal).
   staticKeys?: PublicJwk[];
   fetcher?: typeof fetch;
   now?: () => number;
@@ -249,7 +250,7 @@ export function createKeyCache(deps: KeyCacheDeps): KeyCache {
   }
 
   // Resolve from the fetched directory cache. Used both when no static keys are
-  // configured and as the one-shot fallback when a keyid misses the static set.
+  // configured and as the fallback when a keyid misses the static set.
   async function resolveFetched(
     keyid: string | undefined,
   ): Promise<Uint8Array<ArrayBuffer> | undefined> {
@@ -269,7 +270,8 @@ export function createKeyCache(deps: KeyCacheDeps): KeyCache {
           const hit = keys.get(lookup);
           if (hit) return hit;
         }
-        // Unknown keyid (rotation) — one-shot directory fetch to self-heal.
+        // Unknown keyid (rotation): fall back to the directory cache, fetched
+        // only when it is empty or older than its TTL.
         return resolveFetched(keyid);
       }
       return resolveFetched(keyid);

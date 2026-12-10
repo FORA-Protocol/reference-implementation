@@ -64,16 +64,24 @@ use_token() {
 # every request here follows: the credentials in AUTH, the Host header unless
 # HOST_HDR is empty, and x-zitadel-orgid when ORG_HDR is set. The answer's body
 # lands in FILE and its status in $STATUS. Non-2xx is not an error; the caller
-# decides. `|| true` keeps a cold start (curl exit 7, before Zitadel listens)
-# from killing a readiness loop under `set -e`; curl still reports "000".
+# decides. Catching curl's failure keeps a cold start (curl exit 7, before
+# Zitadel listens) from killing a readiness loop under `set -e`; curl still
+# reports "000", and its exit code is in $CURL_EXIT (0 when Zitadel answered).
+# Every request gives up after REQUEST_SECONDS, so a Zitadel that accepts the
+# connection and never answers fails the step (curl exit 28) instead of
+# holding the run forever.
 # POSIX sh has no local variables, so this one's carry a prefix no caller uses.
+REQUEST_SECONDS=30
 STATUS=""
+CURL_EXIT=0
 request() {
     _rq_file="$1"; _rq_method="$2"; _rq_url="$3"
     shift 3
     if [ -n "${HOST_HDR:-}" ]; then set -- "$@" -H "Host: $HOST_HDR"; fi
     if [ -n "${ORG_HDR:-}" ]; then set -- "$@" -H "x-zitadel-orgid: $ORG_HDR"; fi
-    STATUS="$(curl -s -o "$_rq_file" -w '%{http_code}' -X "$_rq_method" -H "@$AUTH" "$@" "$_rq_url" || true)"
+    CURL_EXIT=0
+    STATUS="$(curl -s --max-time "$REQUEST_SECONDS" -o "$_rq_file" -w '%{http_code}' -X "$_rq_method" \
+        -H "@$AUTH" "$@" "$_rq_url")" || CURL_EXIT=$?
 }
 
 # call METHOD PATH [BODY] — a JSON API call. PATH starts with the API prefix
@@ -173,6 +181,12 @@ wait_ready() {
         if [ "${1:-}" = refusal ]; then
             case "$STATUS" in 401 | 403) return 1 ;; esac
         fi
+        # Connected, then no answer within REQUEST_SECONDS. A Zitadel that is
+        # still starting refuses the connection instead, so this one is stuck.
+        if [ "$CURL_EXIT" = 28 ]; then
+            log "the instance at $BASE (Host: $HOST_HDR) did not answer within ${REQUEST_SECONDS}s"
+            exit 2
+        fi
         _i=$((_i + 1))
         if [ "$_i" -gt "$WAIT_SECONDS" ]; then
             log "the instance at $BASE (Host: $HOST_HDR) did not answer within ${WAIT_SECONDS}s (last status $STATUS)"
@@ -191,18 +205,37 @@ wait_ready() {
     done
 }
 
+# unavailable — Zitadel did not serve the last request: its gateway answered
+# that the server behind it cannot be reached yet (502, 503 or 504; a starting
+# Zitadel answers 503 "dial tcp [::1]:8080: connect: connection refused"), or
+# nothing accepted the connection (curl exit 7).
+unavailable() {
+    case "$STATUS" in 502 | 503 | 504) return 0 ;; esac
+    [ "$STATUS" = 000 ] && [ "$CURL_EXIT" = 7 ]
+}
+
 # read_instance [new] — the name of the instance the token and Host open, in
-# INSTANCE_SEEN (empty when it cannot be read; $STATUS says why). A token made
-# a moment ago (new) may get 403 for a few seconds: Zitadel grants a new
-# owner's instance-wide role (IAM_OWNER) later than the organization role
-# wait_ready needs. Such a token is given WAIT_SECONDS; a stored token's 403 is
-# its answer.
+# INSTANCE_SEEN (empty when it cannot be read; $STATUS says why). Zitadel can
+# answer wait_ready and still be unavailable for the next request for a moment,
+# its gateway not yet reaching its server: that answer is retried for up to
+# WAIT_SECONDS, the reason logged once, and a Zitadel still unavailable then
+# stops the run with 2, as wait_ready does. A token made a moment ago (new) may
+# get 403 for a few seconds: Zitadel grants a new owner's instance-wide role
+# (IAM_OWNER) later than the organization role wait_ready needs. Such a token is
+# given WAIT_SECONDS; a stored token's 403 is its answer.
 INSTANCE_SEEN=""
 read_instance() {
     _i=0
     while :; do
         admin GET /instances/me
-        if ok || [ "${1:-}" != new ] || [ "$STATUS" != 403 ] || [ "$_i" -ge "$WAIT_SECONDS" ]; then
+        ok && break
+        if unavailable; then
+            if [ "$_i" -ge "$WAIT_SECONDS" ]; then
+                log "the instance at $BASE (Host: $HOST_HDR) was still unavailable after ${WAIT_SECONDS}s ($STATUS): $(body_head)"
+                exit 2
+            fi
+            [ "$_i" != 0 ] || log "reading the instance answered $STATUS, Zitadel is not serving it yet ($(body_head)); retrying for up to ${WAIT_SECONDS}s"
+        elif [ "${1:-}" != new ] || [ "$STATUS" != 403 ] || [ "$_i" -ge "$WAIT_SECONDS" ]; then
             break
         fi
         _i=$((_i + 1))

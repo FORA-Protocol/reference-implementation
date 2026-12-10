@@ -137,9 +137,6 @@ services:
       # without it.
       EXCHANGE_BILLING_LEDGER: "${billing_ledger}"
 %{ endif }
-      # https is the production default; stated explicitly so this file never
-      # silently inherits a compose-network http override.
-      FORA_WELLKNOWN_SCHEME: "https"
       # Caddy terminates TLS and proxies plain HTTP to this container; it sets
       # X-Forwarded-Proto (replacing any client-supplied value), so signature
       # verification must run against the https URL the caller signed, not the
@@ -184,6 +181,9 @@ services:
       EXCHANGE_CONSOLE_WELLKNOWN_URL: "${console_origin}/.well-known/http-message-signatures-directory"
       EXCHANGE_CATALOG_CONTRIBUTOR_HOST: "${console_contributor_host}"
 %{ endif ~}
+%{ if seat_key_folders ~}
+      EXCHANGE_TENANT_DIR: "/seats/tenants"
+%{ endif ~}
     ports:
       # The admin listener (ADMIN_ADDR, default :8082). The container-side 8082
       # is this container's own port — the Broker's :8082 belongs to a different
@@ -199,6 +199,9 @@ services:
       # compromise of one service does not hand over another service's signing
       # identity.
       - /opt/fora/keys/exchange:/keys:ro
+%{ if seat_key_folders ~}
+      - ${seat_dir}/tenants:/seats/tenants:ro
+%{ endif ~}
 %{ if external_database ~}
       - /opt/fora/database/ca.pem:/db-ca/ca.pem:ro
 %{ endif ~}
@@ -239,12 +242,13 @@ services:
     profiles: ["importer"]
     restart: "no"
     environment:
+      # The importer reads every seat from this database and pushes to each
+      # active seat at its own public hostname, https://<seat domain>, through
+      # Caddy like every other contributor: the push is signed over that
+      # authority and verified against it, and the Host selects the seat. A
+      # pending or suspended seat is skipped. No hostname is set here: the
+      # importer has no setting that names one.
       EXCHANGE_DSN: "${database_dsns.fora}"
-      EXCHANGE_DOMAIN: "${exchange_hostname}"
-      # Dialled at the public hostname through Caddy, like every other
-      # contributor: the push is signed over that authority and verified
-      # against it.
-      IMPORT_EXCHANGE_URL: "https://${exchange_hostname}"
       IMPORT_KEY_FILE: "/keys/contributor-key.json"
       # Per-run bounds, applied to one listing at a time. These are the
       # binary's own defaults, written out so an operator sees and changes
@@ -270,6 +274,36 @@ services:
 %{ endif ~}
 %{ endif ~}
 
+  # The seat setup command, a job like the importer. seat-setup.sh runs it as
+  # root (docker compose run --rm --user 0 seat-setup ...): it creates key
+  # files owned root:65532. Only it mounts the seat directory read-write.
+  seat-setup:
+    image: ${exchange_image}
+    entrypoint: ["/fora-seat"]
+    profiles: ["seat-setup"]
+    restart: "no"
+    environment:
+      EXCHANGE_DSN: "${database_dsns.fora}"
+      EXCHANGE_DOMAIN: "${exchange_hostname}"
+%{ if terms_enabled ~}
+      SEAT_LEGAL_PATH: "${legal_path}"
+%{ endif ~}
+%{ if console_enabled ~}
+      CONSOLE_OIDC_ISSUER: "${console_login_url}"
+      # The console's status listener, TLS under the deployment's private CA,
+      # which the run trusts alone for it.
+      CONSOLE_STATUS_URL: "https://console:8086/tenants"
+      CONSOLE_STATUS_CA_FILE: "/internal-tls/ca.pem"
+%{ endif ~}
+    volumes:
+      - ${seat_dir}:/seats
+%{ if console_enabled ~}
+      - /opt/fora/internal-tls/ca.pem:/internal-tls/ca.pem:ro
+%{ endif ~}
+%{ if external_database ~}
+      - /opt/fora/database/ca.pem:/db-ca/ca.pem:ro
+%{ endif ~}
+
   broker:
     image: ${broker_image}
     restart: unless-stopped
@@ -279,7 +313,6 @@ services:
       BROKER_ADDR: ":8082"
       BROKER_ID: "${broker_id}"
       BROKER_DOMAIN: "${broker_hostname}"
-      FORA_WELLKNOWN_SCHEME: "https"
       # Same TLS-termination contract as the exchange: Caddy sets
       # X-Forwarded-Proto and owns the public ports, so verification runs
       # against the https URL the agent signed.
@@ -295,22 +328,38 @@ services:
       # does not write; gen-keys.sh derives it from the seed into
       # keys/broker-identity-key.pem.
       BROKER_ED25519_KEY_FILE: "/keys/broker-identity-key.pem"
+      # Retired, and kept on purpose. The Broker derives the revocation_url its
+      # key directory advertises from its origin, https://<broker_hostname>
+      # here because this file sets no BROKER_PUBLIC_ORIGIN, and the route it
+      # serves its revocation list on. It starts on exactly this value with a
+      # broker.revocation.retired_setting warning; any other value stops it.
+      # The line stays because broker_image is a separate input: an image from
+      # before that derivation advertises its revocation list only from this
+      # setting, so after a rollback to one the key directory would name no
+      # list and a revoked Broker key would verify again. A BROKER_PUBLIC_ORIGIN
+      # added to this file must change this value with it. Remove the line once
+      # no image from before the derivation is a rollback target.
       BROKER_REVOCATION_URL: "https://${broker_hostname}/.well-known/fora-key-revocations.json"
 %{ if exa_api_key != null }
       EXA_API_KEY: "${exa_api_key}"
 %{ endif }
 %{ if query_discovery != null ~}
-      # Catalog search: a free-text query is matched against this feed through
-      # the model. The Broker's key pair for the model is a file in its own
+      # Catalog search: a free-text query is matched against this feed, and the
+      # feed at the URL when one is set, through the model. The Broker's key pair for the model is a file in its own
       # key directory, so it is not in this environment; the metadata service
       # is never asked.
-      BROKER_QUERY_PROVIDER: "llm"
-      BROKER_QUERY_CATALOG_FILE: "/catalog/feed.jsonl"
-      BROKER_QUERY_MODEL: "${query_discovery.model}"
+      BROKER_QUERY_PROVIDER: "in_memory"
+      BROKER_IN_MEMORY_CATALOG_FILE: "/catalog/feed.jsonl"
+%{ if query_discovery.catalog_feed_url != null ~}
+      BROKER_IN_MEMORY_CATALOG_URL: "${query_discovery.catalog_feed_url}"
+%{ endif ~}
+      BROKER_IN_MEMORY_MODEL: "${query_discovery.model}"
+      BROKER_IN_MEMORY_RESULT_LIMIT: "${query_discovery.result_limit}"
       AWS_REGION: "${query_discovery.aws_region}"
       AWS_SHARED_CREDENTIALS_FILE: "/keys/aws-credentials"
       AWS_EC2_METADATA_DISABLED: "true"
 %{ endif ~}
+      BROKER_SEAT_REGISTRY_FILE: "/seats/broker/seats.yml"
 %{ if elasticsearch_search != null ~}
       # Catalog search: the index owner's search template runs against this
       # index, which someone else populates. The template is either stored in
@@ -342,6 +391,7 @@ services:
 %{ endif ~}
     volumes:
       - /opt/fora/keys/broker:/keys:ro
+      - ${seat_dir}/broker:/seats/broker:ro
 %{ if query_discovery != null ~}
       - /opt/fora/catalog/feed.jsonl:/catalog/feed.jsonl:ro
 %{ endif ~}
@@ -383,9 +433,11 @@ services:
     environment:
       VAULT_DEV_ROOT_TOKEN_ID: "${vault_root_token}"
       VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
-    command: ["server", "-dev"]
+    command: ["server", "-dev", "-dev-tls", "-dev-tls-cert-dir=/vault/file", "-dev-tls-san=identity-vault"]
+    volumes:
+      - vaultdevtls:/vault/file
     healthcheck:
-      test: ["CMD", "vault", "status", "-address=http://127.0.0.1:8200"]
+      test: ["CMD", "vault", "status", "-address=https://127.0.0.1:8200", "-ca-cert=/vault/file/vault-ca.pem"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -579,11 +631,13 @@ services:
     restart: unless-stopped
     environment:
       IDENTITY_ADDR: ":8083"
+      # The certificate ask listener, which Caddy's on_demand_tls asks. No Caddy
+      # site proxies it, and the service has no ports: entry.
+      IDENTITY_ASK_ADDR: ":8087"
       IDENTITY_DSN: "${database_dsns.identity}"
       # Its own zone: agent directories are served at <slug>.<this>, and the
       # service refuses any host that is not a single label under it.
       IDENTITY_BASE_DOMAIN: "${identity_hostname}"
-      IDENTITY_WELLKNOWN_SCHEME: "https"
 %{ if mcp_split ~}
       # The service's own public origin: the OAuth issuer and the base of the
       # /callback URL registered with Zitadel — changing it invalidates that
@@ -614,7 +668,8 @@ services:
       IDENTITY_SESSION_KEY: "${identity_session_key}"
       IDENTITY_TOKEN_SIGNING_KEY: "${identity_token_signing_key}"
 %{ if vault_mode == "dev" ~}
-      VAULT_ADDR: "http://identity-vault:8200"
+      VAULT_ADDR: "https://identity-vault:8200"
+      VAULT_CACERT: "/vault-tls/vault-ca.pem"
       VAULT_TOKEN: "${vault_root_token}"
 %{ else ~}
       # The Vault Proxy's socket, and no VAULT_TOKEN: the Proxy authenticates
@@ -623,16 +678,14 @@ services:
       VAULT_ADDR: "unix:///vault-proxy/proxy.sock"
 %{ endif ~}
       IDENTITY_KV_MOUNT: "${vault_kv_mount}"
-      # The one in-network hop the MCP tools still take. Discovery goes to the
-      # Broker; everything Exchange-facing is resolved per call.
-      IDENTITY_MCP_BROKER_URL: "http://broker:8082"
+      # Discovery goes to the Broker at its public TLS hostname. The service
+      # refuses a Broker URL that is not an https origin.
+      IDENTITY_MCP_BROKER_URL: "https://${broker_hostname}"
       # No Exchange origin, deliberately: an account call names its Exchange by
       # the domain that Exchange publishes about itself, and the endpoint comes
-      # from that Exchange's own manifest. This deployment runs one, so the
-      # policy names it and nothing else — an agent cannot make this host sign
-      # and send to an Exchange the operator did not choose.
-      IDENTITY_MCP_EXCHANGE_ALLOWLIST: "${exchange_hostname}"
-      IDENTITY_MCP_WELLKNOWN_SCHEME: "https"
+      # from that Exchange's own manifest. No Exchange allowlist either: an
+      # agent may register at any compatible Exchange, and that Exchange's own
+      # registration rules decide whether it accepts the agent.
 %{ if elasticsearch_search != null ~}
 %{ if elasticsearch_search.filters_schema != null ~}
       # The search_filters keys the Broker's catalog search applies, which the
@@ -657,6 +710,8 @@ services:
       # Read-only is enough to connect to the Proxy's socket: connecting is
       # a permission check on the socket inode, not a write to the mount.
       - vaultproxy:/vault-proxy:ro
+%{ else ~}
+      - vaultdevtls:/vault-tls:ro
 %{ endif ~}
     # The image is distroless (no shell/curl), so the probe is the service
     # binary itself (`identity healthcheck` GETs the local /healthz) — same
@@ -744,6 +799,49 @@ services:
       timeout: 3s
       retries: 3
 %{ endif }
+%{ if ledger_enabled ~}
+  # Public evidence page: fora-ledger in serve mode, from the Broker image. It
+  # is a demonstration exception to scoping every read by tenant and id: it
+  # answers on the transaction id alone, from the public internet, and renders
+  # the full chain. Reached through Caddy only: no ports: mapping,
+  # so 8086 stays on the compose network.
+  ledger:
+    image: ${broker_image}
+    restart: unless-stopped
+    entrypoint: ["/fora-ledger"]
+    command: ["-listen", ":8086", "-timeout", "20s"]
+    environment:
+      # The health probe reads the address from here.
+      FORA_LEDGER_ADDR: ":8086"
+      # The Exchange's admin listener on the compose network, which
+      # ADMIN_ALLOWED_CIDRS opens to this subnet.
+      FORA_ADMIN_URL: "http://exchange:8082"
+      BROKER_DB_URL: "${database_dsns.fora}"
+%{ if ledger_edge_logs != null ~}
+      # The edge's delivery record, read from these CloudWatch log groups with
+      # a key that may only read them. The metadata service is never asked.
+      FORA_EDGE_LOG_GROUP: "${join(",", ledger_edge_logs.log_groups)}"
+      AWS_ACCESS_KEY_ID: "${ledger_edge_logs.aws_access_key_id}"
+      AWS_SECRET_ACCESS_KEY: "${ledger_edge_logs.aws_secret_access_key}"
+      AWS_EC2_METADATA_DISABLED: "true"
+%{ endif ~}
+%{ if external_database ~}
+    volumes:
+      - /opt/fora/database/ca.pem:/db-ca/ca.pem:ro
+%{ endif ~}
+    healthcheck:
+      test: ["CMD", "/fora-ledger", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+%{ if !external_database ~}
+      postgres:
+        condition: service_healthy
+%{ endif ~}
+      exchange:
+        condition: service_healthy
+%{ endif ~}
 %{ if console_enabled ~}
   # Publisher console: the web application a publisher signs in to, registers
   # their sites through, and downloads their setup files from. Reached through
@@ -776,20 +874,25 @@ services:
       CONSOLE_OIDC_CLIENT_SECRET_FILE: "/console-oidc/console_client_secret"
       CONSOLE_OIDC_REDIRECT_URL: "${console_origin}/auth/callback"
       CONSOLE_OIDC_SCOPES: "openid profile email"
-      # The public Exchange, not an internal address: the console also writes
-      # these values into every publisher's fora.json.
+      # The public Exchange, not an internal address. Each tenant's Exchange
+      # address is this URL's scheme with the hostname the tenant lookup
+      # answers, and the console writes it into every publisher's fora.json.
       CONSOLE_EXCHANGE_URL: "https://${exchange_hostname}"
-      CONSOLE_EXCHANGE_DOMAIN: "${exchange_hostname}"
-      CONSOLE_EXCHANGE_WBA_URL: "https://${exchange_hostname}/.well-known/http-message-signatures-directory"
       CONSOLE_CONTRIBUTOR_HOST: "${console_contributor_host}"
       CONSOLE_SUPPORT_EMAIL: ${jsonencode(console_support_email)}
 %{ if console_default_rate != null ~}
       CONSOLE_DEFAULT_RATE: "${console_default_rate}"
 %{ endif ~}
+      CONSOLE_TENANT_CREDENTIALS_DIR: "/seats/console"
+      # The status listener (:8086) serves TLS only, under the deployment's
+      # private CA. Never published, never proxied.
+      CONSOLE_STATUS_TLS_CERT_FILE: "/keys/status-tls.crt"
+      CONSOLE_STATUS_TLS_KEY_FILE: "/keys/status-tls.key"
     volumes:
       # Only the console's own key directory, and only here.
       - /opt/fora/keys/console:/keys:ro
       - /opt/fora/console-oidc:/console-oidc:ro
+      - ${seat_dir}/console:/seats/console:ro
 %{ if external_database ~}
       - /opt/fora/database/ca.pem:/db-ca/ca.pem:ro
 %{ endif ~}
@@ -824,6 +927,8 @@ services:
       - "443:443"
     volumes:
       - /opt/fora/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${seat_dir}/proxy:/seats/proxy:ro
+      - /opt/fora/pause:/srv/pause:ro
 %{ if wba_enabled ~}
       # Static Web Bot Auth key directories written by cloud-init; the
       # Caddyfile's per-hostname site blocks serve them with file_server.
@@ -892,8 +997,7 @@ volumes:
 %{ endif ~}
   caddyconfig:
 %{ if vault_mode == "dev" ~}
-  # identity-vault runs in dev mode and stores nothing on disk, so it has no
-  # volume here. That is what makes a restart lose the agent keys.
+  vaultdevtls:
 %{ else ~}
   # Vault's raft store — the ONLY copy of every agent key — and its audit
   # log. Both must sit on storage that outlives the host.

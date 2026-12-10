@@ -74,7 +74,8 @@ func TestEveryPackageCarriesAReadmeThatNamesItsFiles(t *testing.T) {
 // TestTheReadmeIsItsNetworksSteps holds the README to the network's edge step,
 // the one the wizard's last step draws: its title and summary, every deploy
 // command and then every check, each with its label, command and answer, in
-// the data file's order, and the step's note.
+// the data file's order, and the step's note. The zone-security part comes
+// after the section on verification, because its rule is added after that.
 func TestTheReadmeIsItsNetworksSteps(t *testing.T) {
 	t.Parallel()
 	for _, pn := range packageNetworks {
@@ -88,6 +89,12 @@ func TestTheReadmeIsItsNetworksSteps(t *testing.T) {
 		if step.Note != "" {
 			want = append(want, step.Note)
 		}
+		if step.ZoneSecurity == nil {
+			t.Fatalf("%s: the step has no zone-security part for the README to carry", pn.network)
+		}
+		want = append(want, "## When your domain is verified")
+		want = append(want, setuptest.ZoneSecurityTexts(*step.ZoneSecurity)...)
+		want = append(want, "## Help")
 		setuptest.AssertInOrder(t, pn.network+" README", readme, want)
 		if strings.Contains(readme, "<host>") {
 			t.Fatalf("%s: a placeholder survived into the README:\n%s", pn.network, readme)
@@ -99,10 +106,10 @@ func TestTheReadmeIsItsNetworksSteps(t *testing.T) {
 }
 
 // TestEveryCommandIsNumberedInItsSection: the README draws every command from
-// one block, and numbers it from 1 in its own section, the deploy steps and the
-// checks alike. A publisher works through both in order, and the README refers
-// to the checks by number. The README starts with its title, so nothing the
-// blocks leave behind comes before it.
+// one block, and numbers it from 1 in its own section: the deploy steps, the
+// checks and the zone-security commands alike. A publisher works through each
+// section in order, and the README refers to the checks by number. The README
+// starts with its title, so nothing the blocks leave behind comes before it.
 func TestEveryCommandIsNumberedInItsSection(t *testing.T) {
 	t.Parallel()
 	for _, pn := range packageNetworks {
@@ -112,11 +119,13 @@ func TestEveryCommandIsNumberedInItsSection(t *testing.T) {
 		if !strings.HasPrefix(readme, "# "+step.Title+"\n") {
 			t.Fatalf("%s: the README does not start with its title:\n%s", pn.network, readme)
 		}
-		if len(step.ByHand()) == 0 || len(step.Checks()) == 0 {
-			t.Fatalf("%s: the step has no deploy commands or no checks, so this proved nothing", pn.network)
+		if len(step.ByHand()) == 0 || len(step.Checks()) == 0 || step.ZoneSecurity == nil {
+			t.Fatalf("%s: the step has no deploy commands, no checks or no zone-security part, so this proved nothing",
+				pn.network)
 		}
 		for section, commands := range map[string][]setupsteps.Command{
 			"## Deploy": step.ByHand(), "## Check that it works": step.Checks(),
+			"## " + step.ZoneSecurity.Title: step.ZoneSecurity.Commands,
 		} {
 			text := setuptest.ReadmeSection(t, readme, section)
 			for i, c := range commands {
@@ -132,8 +141,9 @@ func TestEveryCommandIsNumberedInItsSection(t *testing.T) {
 }
 
 // TestEveryCheckSaysWhatToExpect: a check's answer is the result a working
-// package gives, so the README labels it "Expected". A deploy step's text is a
-// note or an instruction, not an answer, and carries no label.
+// package gives, so the README labels it "Expected". The text of a deploy step
+// or of a zone-security command is a note or an instruction, not an answer, and
+// carries no label.
 func TestEveryCheckSaysWhatToExpect(t *testing.T) {
 	t.Parallel()
 	for _, pn := range packageNetworks {
@@ -148,6 +158,13 @@ func TestEveryCheckSaysWhatToExpect(t *testing.T) {
 		for _, c := range step.ByHand() {
 			if c.Expect != "" && strings.Contains(readme, "**Expected:** "+c.Expect) {
 				t.Fatalf("%s: the deploy step %q is labelled as an answer:\n%s", pn.network, c.Label, readme)
+			}
+		}
+		if part := step.ZoneSecurity; part != nil {
+			for _, c := range part.Commands {
+				if c.Expect != "" && strings.Contains(readme, "**Expected:** "+c.Expect) {
+					t.Fatalf("%s: the zone-security command %q is labelled as an answer:\n%s", pn.network, c.Label, readme)
+				}
 			}
 		}
 	}

@@ -24,8 +24,6 @@ through :func:`broker_list_naming`.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -38,6 +36,7 @@ from fora_sdk.resolvers import read_revocation_list
 from fora_sdk.thumbprint import thumbprint
 from wire.models import KeyRevocationList
 
+from .script_lib import key_library
 from .constants import REVOCATION_PATH
 from .poll import poll_until
 from .protocol_documents import wba_directory_at
@@ -80,29 +79,15 @@ def _publish(broker_url: str, thumbprints: Sequence[str]) -> int:
     could be read half done; a rename swaps in the whole file at once. A rename
     also needs only a writable directory, where a chmod needs the caller to own
     the file, so publishing still works when an earlier run, as another user,
-    left the file behind. ``mkstemp`` creates the file readable by its owner
-    only, and the Broker runs as another user, so the file is opened up to
-    0o644 before the rename. The shared ``write_text_atomic`` helper in
-    scripts/lib is out of reach here: the runner image does not copy scripts/lib.
+    left the file behind. The Broker runs as another user, so the file is
+    created readable by everyone, through the key library's write_public_file.
     """
     as_of = max(int(time.time()), served_as_of(broker_url) + 1)
     document = KeyRevocationList(
         as_of=datetime.fromtimestamp(as_of, tz=UTC), revoked=list(thumbprints)
     )
     body = json.dumps(to_wire(document))
-    fd, tmp = tempfile.mkstemp(
-        dir=_REVOCATION_FILE.parent, prefix=f".{_REVOCATION_FILE.name}.", suffix=".tmp"
-    )
-    try:
-        with os.fdopen(fd, "w") as handle:
-            handle.write(body)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, _REVOCATION_FILE)
-    except BaseException:
-        # Interrupts included: the directory's ignore rule names only the
-        # published file, so a stray temporary file would show up in git.
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    key_library.write_public_file(_REVOCATION_FILE, body)
     poll_until(
         lambda: served_as_of(broker_url) >= as_of,
         _SERVE_DEADLINE_S,

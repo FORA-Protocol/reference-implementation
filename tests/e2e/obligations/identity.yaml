@@ -1016,6 +1016,23 @@
         the content is not served when the same library's proof covers @authority but
         not @target-uri, and the refusal's Accept-Signature asks for @target-uri
 
+
+- id: DELIVERY-015
+  title: A URL whose kid resolves to no key the edge trusts is refused
+  level: MUST
+  actor: edge
+  surface: sdk
+  source:
+    cite: github.com/FORA-Protocol/protocol/website/src/content/docs/components/edge-function/signed-url-verification.mdx
+    quote: >-
+      `signature_mismatch` | The signature does not verify, or `kid` resolved to no key.
+  positive: The URL the issuing Exchange signed, fetched with the buyer's proof, is served.
+  negative:
+    - code: "403"
+      reason: signature_mismatch
+      side_effect: >-
+        a URL signed with a key no directory publishes, bound to the buyer and fetched
+        with the buyer's proof, serves no content on Cloudflare, Fastly and Lambda@Edge
 - id: FETCH-004
   title: A key directory is never fetched through a redirect, so a signer whose directory path redirects is not authenticated
   level: MUST
@@ -1416,6 +1433,66 @@
     is exchange-a's host, code is the Connect code exchange-a answers an SDK agent's
     ReportUsage for the same unknown id with, and detail is the ErrorDetail of that
     answer, with the same domain, typed reason blocks and metadata.
+  negative: []
+
+- id: MCP-020
+  title: fora_register sends the agent's fields unchanged and echoes the terms digest the Exchange publishes
+  level: MUST
+  actor: identity
+  surface: mcp
+  source:
+    cite: github.com/FORA-Protocol/protocol/website/src/content/docs/components/identity/overview.mdx
+    quote: >-
+      Submitting a registration accepts that Exchange's terms at the revision its
+      digest names, and the call echoes the digest so the acceptance records which
+      revision was agreed.
+  positive: >-
+    The Register fora_register sends exchange-b carries registration_data equal to
+    the agent's fields and the terms_digest exchange-b's manifest publishes. The
+    Register sent to exchange-a, which publishes no terms and no schema, carries no
+    digest, and carries empty data when the agent passed no fields.
+  negative:
+    - code: tool error
+      reason: the payload lacks members the Exchange's published schema requires
+      side_effect: >-
+        no Register is sent and no account is opened at exchange-c for a
+        fora_register call with no fields
+
+- id: MCP-021
+  title: fora_status with no Exchange answers from the caller's own registration notes and makes no network call
+  level: MUST
+  actor: identity
+  surface: mcp
+  source:
+    cite: src/identity/RUNBOOK.md
+    quote: >-
+      The note exists for one purpose: answering `fora_status` when the agent names
+      no Exchange, so it can list where it has registered without a network call.
+  positive: >-
+    After an agent registers at exchange-a and exchange-b, fora_status with no
+    exchange lists exactly those two as local_hint entries, with no handle, active
+    null, an empty balance list and none of the submitted field values, and the
+    service sends the Broker and the Exchanges no request at all for that call, a
+    manifest read included. A second agent lists none.
+  negative: []
+
+- id: MCP-022
+  title: Every fora_* tool returns the caller's X-Request-ID and passes it on to the peer it calls
+  level: MUST
+  actor: identity
+  surface: mcp
+  source:
+    cite: src/identity/RUNBOOK.md
+    quote: >-
+      It arrives or is created as the `X-Request-ID` header and is passed outbound.
+  positive: >-
+    On every supported protocol version, each of the five tools called with an
+    X-Request-ID returns that id as request_id and on the answer's X-Request-ID
+    header, and the request the service sent the Broker or the Exchange carries the
+    same X-Request-ID. The initialize, server/discover and tools/list answers echo
+    the X-Request-ID each was sent. Each fora_status call writes one
+    identity.mcp.status log line carrying exactly one request_id key, equal to the
+    call's id, including when two agents' calls alternate.
   negative: []
 
 - id: IDENTITY-026

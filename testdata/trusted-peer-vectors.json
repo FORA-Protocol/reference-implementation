@@ -1,0 +1,26 @@
+{
+  "rule": "A service believes forwarding headers only from its trusted peer. A connection comes from that peer when the address it came from, without its port and without the IPv4-mapped IPv6 prefix (::ffff:), equals the configured address exactly. The configured address, trimmed, is refused at start unless it is an address written in its canonical form, not starting with ::ffff: (a mapped or an IPv4-translated address) and with no zone, because no caller could match it otherwise and every request would be read as coming from someone else.",
+  "cases": [
+    {"name": "the peer", "address": "30.64.9.188", "trusted": "30.64.9.188", "match": true},
+    {"name": "the peer as a mapped IPv6 address", "address": "::ffff:30.64.9.188", "trusted": "30.64.9.188", "match": true},
+    {"name": "another address", "address": "30.64.9.189", "trusted": "30.64.9.188", "match": false},
+    {"name": "a prefix of the peer's address", "address": "30.64.9.18", "trusted": "30.64.9.188", "match": false},
+    {"name": "another mapped address", "address": "::ffff:30.64.9.189", "trusted": "30.64.9.188", "match": false},
+    {"name": "IPv6 loopback is not IPv4 loopback", "address": "::1", "trusted": "127.0.0.1", "match": false}
+  ],
+  "accepted_at_start": [
+    {"name": "an IPv4 address", "trusted": "30.64.9.188"},
+    {"name": "IPv6 loopback", "trusted": "::1"},
+    {"name": "an IPv6 address", "trusted": "2001:db8::1"}
+  ],
+  "refused_at_start": [
+    {"name": "an IPv4-mapped IPv6 address", "trusted": "::ffff:30.64.9.188"},
+    {"name": "an IPv4-translated IPv6 address", "trusted": "::ffff:0:102:304"},
+    {"name": "IPv6 loopback written out in full", "trusted": "0:0:0:0:0:0:0:1"},
+    {"name": "IPv6 written in capitals", "trusted": "2001:DB8::1"},
+    {"name": "an IPv6 address with a zone", "trusted": "fe80::1%eth0"},
+    {"name": "a shortened IPv4 address", "trusted": "30.64.9"},
+    {"name": "not an address", "trusted": "tls-front"},
+    {"name": "empty", "trusted": ""}
+  ]
+}

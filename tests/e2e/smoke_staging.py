@@ -78,6 +78,7 @@ from fora_sdk.resolvers import ResolverError, guarded_client, read_manifest  # n
 from harness.broker_purchase import AI_INPUT, only_verified_offer, resolve_request  # noqa: E402
 from harness.constants import AI_BOT_UA, BROWSER_UA  # noqa: E402
 from harness.edge_fetch import browse, fetch_signed, fetch_without_proof, present  # noqa: E402
+from harness.httpsig_signer import staging_agent_signer  # noqa: E402
 from harness.sdk_client import offer_verifier, sdk_broker_client  # noqa: E402
 from harness.stack_urls import StackURLs  # noqa: E402
 
@@ -232,10 +233,7 @@ def main() -> None:
     broker_url = _require_env("FORA_STAGING_BROKER_URL")
     publisher = _require_env("FORA_STAGING_PUBLISHER")
     agent_id = _require_env("FORA_STAGING_AGENT_ID")
-    agent_key = Path(_require_env("FORA_STAGING_AGENT_KEY"))
-    if not agent_key.is_file():
-        msg = f"agent key not found: {agent_key}"
-        raise SystemExit(msg)
+    _, agent_signer = staging_agent_signer(Path(_require_env("FORA_STAGING_AGENT_KEY")))
 
     # Whether the edge under test enforces agent-key proof-of-possession.
     # Defaults to False, matching the staging edge deployed with
@@ -274,7 +272,7 @@ def main() -> None:
     # The SDK verifies every offer against its issuing Exchange's published key,
     # read over https from the Exchange's own host, the one every offer names.
     verifier = offer_verifier([host_of(exchange_url)], scheme="https")
-    buyer = sdk_broker_client(stack, verifier, agent_id=agent_id, key_path=agent_key)
+    buyer = sdk_broker_client(stack, verifier, agent_id=agent_id, signer=agent_signer)
 
     print("== item 1: licensed discovery for socrates ==")
     socrates = f"https://{publisher}/articles/philosophers/socrates.txt"
@@ -337,7 +335,7 @@ def main() -> None:
     # presents the PoP headers (X-FORA-Agent-Key + RFC 9421 GET signature); the
     # marker is asserted.
     try:
-        content = fetch_signed(signed, stack, expect_marker=CANARY_MARKER, key_path=agent_key)
+        content = fetch_signed(signed, stack, expect_marker=CANARY_MARKER, signer=agent_signer)
     except (AssertionError, CallError) as err:
         # Deliberate: fetch_signed asserts internally (it is harness code);
         # converting to SystemExit turns a traceback into a readable smoke

@@ -49,7 +49,7 @@ def test_the_edge_returns_the_origins_answer_unchanged(
     """The edge's answer for a publisher document is the origin's, whoever asks."""
     del compose_stack  # ordering only: the stack is up
     from_origin = present(f"{PUBLISHER_ORIGINS[publisher]}{path}", headers={})
-    through_edge = present(f"http://{publisher}{path}", headers=_CLIENTS[client])
+    through_edge = present(f"https://{publisher}{path}", headers=_CLIENTS[client])
     assert _as_compared(through_edge) == _as_compared(from_origin), (
         f"{publisher}{path} for {client}: the edge answered {through_edge.status} "
         f"{through_edge.text[:200]!r}, the origin {from_origin.status} {from_origin.text[:200]!r}"

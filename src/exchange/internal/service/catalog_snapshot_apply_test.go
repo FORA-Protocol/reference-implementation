@@ -59,7 +59,7 @@ type probe struct{ uri, resource string }
 func assertLookups(t *testing.T, snap *CatalogSnapshot, probes []probe) {
 	t.Helper()
 	for _, p := range probes {
-		entry, verdict := snap.Lookup(p.uri)
+		entry, verdict := snap.Lookup("t1", p.uri)
 		if p.resource == "" && verdict != LookupMiss {
 			t.Errorf("Lookup(%s) = %q, want a miss", p.uri, entry.ResourceID)
 		}
@@ -79,33 +79,39 @@ func assertSameAnswers(t *testing.T, got, want *CatalogSnapshot, probes []probe)
 	}
 	for _, p := range probes {
 		uri := p.uri
-		gotEntry, gotVerdict := got.Lookup(uri)
-		wantEntry, wantVerdict := want.Lookup(uri)
+		gotEntry, gotVerdict := got.Lookup("t1", uri)
+		wantEntry, wantVerdict := want.Lookup("t1", uri)
 		if gotVerdict != wantVerdict || gotEntry.ResourceID != wantEntry.ResourceID || gotEntry.URI != wantEntry.URI {
 			t.Errorf("Lookup(%s) = %q/%v, want %q/%v", uri, gotEntry.ResourceID, gotVerdict, wantEntry.ResourceID, wantVerdict)
 		}
-		gotExact, gotOK := got.EntryByURI(uri)
-		wantExact, wantOK := want.EntryByURI(uri)
+		gotExact, gotOK := got.ByURI("t1", uri)
+		wantExact, wantOK := want.ByURI("t1", uri)
 		if gotOK != wantOK || gotExact.ResourceID != wantExact.ResourceID {
-			t.Errorf("EntryByURI(%s) = %q/%v, want %q/%v", uri, gotExact.ResourceID, gotOK, wantExact.ResourceID, wantOK)
+			t.Errorf("ByURI(%s) = %q/%v, want %q/%v", uri, gotExact.ResourceID, gotOK, wantExact.ResourceID, wantOK)
 		}
-		id := wantEntry.ResourceID
-		gotTerms, wantTerms := got.DecodedTerms(id), want.DecodedTerms(id)
-		if len(gotTerms) != len(wantTerms) {
-			t.Errorf("DecodedTerms(%s) has %d terms, want %d", id, len(gotTerms), len(wantTerms))
-			continue
+		assertSameCaches(t, got, want, wantEntry.ResourceID)
+	}
+}
+
+// assertSameCaches fails when the two snapshots hold different decoded terms,
+// metadata or rendered profile for resource id.
+func assertSameCaches(t *testing.T, got, want *CatalogSnapshot, id string) {
+	t.Helper()
+	gotTerms, wantTerms := got.DecodedTerms(id), want.DecodedTerms(id)
+	if len(gotTerms) != len(wantTerms) {
+		t.Errorf("DecodedTerms(%s) has %d terms, want %d", id, len(gotTerms), len(wantTerms))
+		return
+	}
+	for i := range wantTerms {
+		if !protov2.Equal(gotTerms[i], wantTerms[i]) {
+			t.Errorf("DecodedTerms(%s)[%d] = %v, want %v", id, i, gotTerms[i], wantTerms[i])
 		}
-		for i := range wantTerms {
-			if !protov2.Equal(gotTerms[i], wantTerms[i]) {
-				t.Errorf("DecodedTerms(%s)[%d] = %v, want %v", id, i, gotTerms[i], wantTerms[i])
-			}
-		}
-		if !protov2.Equal(got.DecodedMetadata(id), want.DecodedMetadata(id)) {
-			t.Errorf("DecodedMetadata(%s) differs", id)
-		}
-		if !protov2.Equal(got.RenderedProfile(id, 0, profileCoMPV1), want.RenderedProfile(id, 0, profileCoMPV1)) {
-			t.Errorf("RenderedProfile(%s) differs", id)
-		}
+	}
+	if !protov2.Equal(got.DecodedMetadata(id), want.DecodedMetadata(id)) {
+		t.Errorf("DecodedMetadata(%s) differs", id)
+	}
+	if !protov2.Equal(got.RenderedProfile(id, 0, profileCoMPV1), want.RenderedProfile(id, 0, profileCoMPV1)) {
+		t.Errorf("RenderedProfile(%s) differs", id)
 	}
 }
 
@@ -172,7 +178,7 @@ func TestSnapshotApplyLeavesThePreviousSnapshotUntouched(t *testing.T) {
 	if got := before.DecodedTerms("a")[0].GetPricing().GetRate(); got != "0.01" {
 		t.Errorf("earlier snapshot reads rate %s after a later push, want 0.01", got)
 	}
-	if _, verdict := before.Lookup(pub + "/b"); verdict != LookupMiss {
+	if _, verdict := before.Lookup("t1", pub+"/b"); verdict != LookupMiss {
 		t.Error("earlier snapshot sees a resource pushed after it was taken")
 	}
 	if before.Len() != 1 || after.Len() != 2 {
@@ -192,14 +198,14 @@ func TestSnapshotApplyDropsTheKeysOfAMovedResource(t *testing.T) {
 	snap := newEmptySnapshot().withRows(ctx, []repo.CatalogEntry{catalogRow(t, "a", pub+"/old", "0.01")}, nil)
 	snap = snap.withRows(ctx, []repo.CatalogEntry{catalogRow(t, "a", pub+"/new", "0.01")}, nil)
 
-	if _, verdict := snap.Lookup(pub + "/old"); verdict != LookupMiss {
+	if _, verdict := snap.Lookup("t1", pub+"/old"); verdict != LookupMiss {
 		t.Error("Lookup still resolves the URI the resource moved away from")
 	}
-	if _, ok := snap.EntryByURI(pub + "/old"); ok {
-		t.Error("EntryByURI still binds the URI the resource moved away from")
+	if _, ok := snap.ByURI("t1", pub+"/old"); ok {
+		t.Error("ByURI still binds the URI the resource moved away from")
 	}
-	if entry, ok := snap.EntryByURI(pub + "/new"); !ok || entry.ResourceID != "a" {
-		t.Errorf("EntryByURI(new) = %q/%v, want a/true", entry.ResourceID, ok)
+	if entry, ok := snap.ByURI("t1", pub+"/new"); !ok || entry.ResourceID != "a" {
+		t.Errorf("ByURI(new) = %q/%v, want a/true", entry.ResourceID, ok)
 	}
 	if snap.Len() != 1 {
 		t.Errorf("Len = %d, want 1", snap.Len())
@@ -210,13 +216,14 @@ func TestSnapshotApplyDropsTheKeysOfAMovedResource(t *testing.T) {
 // "nothing there" rather than panicking.
 func TestSnapshotAccessorsAreNilSafe(t *testing.T) {
 	var snap *CatalogSnapshot
-	if _, verdict := snap.Lookup(pub + "/a"); verdict != LookupMiss {
+	if _, verdict := snap.Lookup("t1", pub+"/a"); verdict != LookupMiss {
 		t.Error("nil snapshot Lookup did not miss")
 	}
-	if _, ok := snap.EntryByURI(pub + "/a"); ok {
-		t.Error("nil snapshot EntryByURI found an entry")
+	if _, ok := snap.ByURI("t1", pub+"/a"); ok {
+		t.Error("nil snapshot ByURI found an entry")
 	}
-	if snap.DecodedTerms("a") != nil || snap.DecodedMetadata("a") != nil || snap.RenderedProfile("a", 0, profileCoMPV1) != nil {
+	if snap.DecodedTerms("a") != nil || snap.DecodedMetadata("a") != nil ||
+		snap.RenderedProfile("a", 0, profileCoMPV1) != nil {
 		t.Error("nil snapshot returned cached data")
 	}
 	if snap.Len() != 0 {
@@ -267,5 +274,43 @@ func BenchmarkSnapshotApplyOnePush(b *testing.B) {
 				_ = base.withRows(ctx, push, []string{profileCoMPV1})
 			}
 		})
+	}
+}
+
+// TestSnapshotKeepsSeatsApart: two seats store the same URI under their own
+// resource ids. Each seat's lookups return its own row, a third seat's lookups
+// return nothing, and a re-push by one seat leaves the other seat's row as it
+// was.
+func TestSnapshotKeepsSeatsApart(t *testing.T) {
+	ctx := context.Background()
+	ofSeat := func(tenantID, resourceID, rate string) repo.CatalogEntry {
+		row := catalogRow(t, resourceID, pub+"/shared", rate)
+		row.TenantID = tenantID
+		return row
+	}
+	snap := newEmptySnapshot().withRows(ctx, []repo.CatalogEntry{
+		ofSeat("t1", "t1:shared", "0.01"), ofSeat("t2", "t2:shared", "0.02"),
+	}, nil)
+	snap = snap.withRows(ctx, []repo.CatalogEntry{ofSeat("t1", "t1:shared", "0.03")}, nil)
+
+	for seat, want := range map[string]string{"t1": "t1:shared", "t2": "t2:shared"} {
+		if entry, verdict := snap.Lookup(seat, pub+"/shared/deeper"); verdict != LookupHitPublic || entry.ResourceID != want {
+			t.Errorf("Lookup(%s) = %q/%v, want %q", seat, entry.ResourceID, verdict, want)
+		}
+		if entry, ok := snap.ByURI(seat, pub+"/shared"); !ok || entry.ResourceID != want {
+			t.Errorf("ByURI(%s) = %q/%v, want %q", seat, entry.ResourceID, ok, want)
+		}
+	}
+	if _, verdict := snap.Lookup("t3", pub+"/shared"); verdict != LookupMiss {
+		t.Error("Lookup found a row for a seat that stores none")
+	}
+	if _, ok := snap.ByURI("t", pub+"/shared"); ok {
+		t.Error("ByURI found a row for a seat whose id is a prefix of another seat's id")
+	}
+	if got := snap.DecodedTerms("t2:shared")[0].GetPricing().GetRate(); got != "0.02" {
+		t.Errorf("seat t2's rate = %s after seat t1's re-push, want 0.02", got)
+	}
+	if snap.Len() != 2 {
+		t.Errorf("Len = %d, want 2", snap.Len())
 	}
 }

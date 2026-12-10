@@ -2,7 +2,7 @@
 
 Proves the 3-way cryptographic chain works end-to-end against a real
 dockerised stack, driven entirely against the demo-catalog resources the real
-``fora-ingest`` binary ingested (one signed PushResources RPC per feed) —
+``fora-ingest`` binary ingested (what it sends is in ``ingest_runner``) —
 no test in this suite pushes demo content.
 
 Each demo publisher domain resolves in-network to its edge runtime via a

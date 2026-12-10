@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -27,6 +26,7 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/catalogfeed"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/configuredfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
 )
@@ -52,7 +52,7 @@ type ContributorKey struct {
 // kid becomes the PushResources caller_id (Gate 1 keyID and Gate 2 contributor
 // identity must both resolve to it).
 func LoadContributorKey(path string) (kid string, priv ed25519.PrivateKey, err error) {
-	raw, err := os.ReadFile(path) //nolint:gosec // operator-supplied key path
+	raw, err := configuredfile.Read(path)
 	if err != nil {
 		return "", nil, fmt.Errorf("read contributor key %q: %w", path, err)
 	}
@@ -203,8 +203,9 @@ type PushTarget struct {
 //     here: the split honours the entry-count bound only, while the recipient
 //     ALSO bounds the size of a request. A feed of unusually large entries can
 //     therefore build a submission that is under the count bound and over the
-//     size one, and re-running rebuilds the identical submission. Splitting the
-//     feed is the remedy until the client relates the two bounds.
+//     size one, and re-running rebuilds the identical submission.
+//     LargestSubmission measures a feed against the size bound before it is
+//     sent, and PushEntriesInBatches with a smaller batch is the remedy.
 //
 // The Exchange never answers a partial acceptance: a refusal is an error from
 // the call (CodeInvalidArgument for a violation), so a nil error means every
@@ -223,10 +224,24 @@ func PushEntries(
 	target PushTarget,
 	entries []*forav1.ResourceEntry,
 ) (PushReport, error) {
+	return PushEntriesInBatches(ctx, client, target, entries, 0)
+}
+
+// PushEntriesInBatches is PushEntries with at most batch entries per
+// submission; 0 means the protocol's bound (EntriesPerSubmission). A smaller
+// batch is the remedy for a feed whose entries are large enough that a full
+// submission is over the recipient's request size limit (see LargestSubmission).
+func PushEntriesInBatches(
+	ctx context.Context,
+	client *sdkconnect.CatalogClient,
+	target PushTarget,
+	entries []*forav1.ResourceEntry,
+	batch int,
+) (PushReport, error) {
 	if len(entries) == 0 {
 		return PushReport{}, catalogfeed.ErrEmptyFeed
 	}
-	bound, err := EntriesPerSubmission()
+	bound, err := SubmissionBound(batch)
 	if err != nil {
 		return PushReport{}, err
 	}
@@ -295,6 +310,9 @@ type Options struct {
 	Report io.Writer
 	// Clk supplies the wall clock for RFC 9421 created/expires; nil → System.
 	Clk clock.Clock
+	// Batch is the most entries one submission carries; 0 means the
+	// protocol's bound. See PushEntriesInBatches.
+	Batch int
 }
 
 // Run executes the full ingest pipeline (parse → map → sign+push) and returns
@@ -342,11 +360,11 @@ func Run(ctx context.Context, opts Options) (PushReport, error) {
 		return PushReport{}, err
 	}
 
-	report, err := PushEntries(ctx, client, PushTarget{
+	report, err := PushEntriesInBatches(ctx, client, PushTarget{
 		Exchange: recipient,
 		TenantID: opts.TenantID,
 		CallerID: kid,
-	}, entries)
+	}, entries, opts.Batch)
 	if opts.Report != nil && len(report.Submissions) > 0 {
 		WriteReport(opts.Report, report)
 	}

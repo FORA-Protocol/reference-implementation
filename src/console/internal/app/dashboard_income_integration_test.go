@@ -34,7 +34,11 @@ func dailyTotals(t *testing.T, f *consoleFixture, resourceID string) exchangecli
 
 // dailyTotalsOf is dailyTotals narrowed as req asks, with the fixture's
 // person, publisher and this month filled in.
-func dailyTotalsOf(t *testing.T, f *consoleFixture, req exchangeclient.RevenueTotalsRequest) exchangeclient.RevenueTotals {
+func dailyTotalsOf(
+	t *testing.T,
+	f *consoleFixture,
+	req exchangeclient.RevenueTotalsRequest,
+) exchangeclient.RevenueTotals {
 	t.Helper()
 	req.Actor, req.PublisherID, req.Period, req.Grouping = f.actor(), f.publisherID, thisMonth(), consoleapi.GroupingDay
 	totals, err := f.reads().RevenueTotals(t.Context(), req)
@@ -271,7 +275,13 @@ func TestDashboard_IncomeDownloadKeepsTheFilters(t *testing.T) {
 	if narrowed.Total.TransactionCount != 2 {
 		t.Fatalf("the route narrowed to %s counts %d sales, want 2", secondSite, narrowed.Total.TransactionCount)
 	}
-	if got, want := lines[len(lines)-1], append(wantRow("Total", narrowed.Total), narrowed.Currency); !slices.Equal(got, want) {
+	if got, want := lines[len(lines)-1], append(
+		wantRow("Total", narrowed.Total),
+		narrowed.Currency,
+	); !slices.Equal(
+		got,
+		want,
+	) {
 		t.Fatalf("the file's total is %v, want the narrowed route's %v", got, want)
 	}
 }

@@ -47,11 +47,12 @@ const recipientField = "exchange"
 // that forgot to ask it would look exactly like a handler that asked and got a
 // pass. Mounting it once means a new addressed RPC arrives already guarded.
 type Interceptor struct {
-	// self is this service's own published identity domain — the value it
-	// stamps into the offers it issues, NOT the host its process listens on.
-	// The two are allowed to differ, and an operator who configures the
-	// listening host here would refuse every request that named them correctly.
-	self string
+	// self returns this service's own published identity domain for the
+	// request — the value it stamps into the offers it issues, NOT the host its
+	// process listens on. For the Broker it is one configured domain. For an
+	// Exchange that serves several seats it is the domain of the seat the request
+	// selected, so a request to seat A that names seat B is refused.
+	self func(ctx context.Context) (string, error)
 }
 
 // NewInterceptor builds the interceptor for a service whose published identity
@@ -69,7 +70,14 @@ func NewInterceptor(self string) (*Interceptor, error) {
 				"not the host it listens on", self,
 		)
 	}
-	return &Interceptor{self: self}, nil
+	return &Interceptor{self: func(context.Context) (string, error) { return self, nil }}, nil
+}
+
+// NewPerRequestInterceptor builds the interceptor for a service whose identity
+// depends on the request: self returns it, or an error when the request has
+// none, which is refused as an internal fault.
+func NewPerRequestInterceptor(self func(ctx context.Context) (string, error)) *Interceptor {
+	return &Interceptor{self: self}
 }
 
 // WrapUnary checks the recipient every arriving unary request names.
@@ -137,12 +145,18 @@ func (i *Interceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) co
 func (i *Interceptor) check(
 	ctx context.Context, procedure string, msg proto.Message, claimed []string,
 ) error {
-	verdict, index, err := i.judge(claimed)
+	self, err := i.self(ctx)
+	if err != nil {
+		i.log(ctx, slog.LevelError, procedure, "", "", err.Error())
+		return connect.NewError(connect.CodeInternal,
+			fmt.Errorf("foraaudience: no own identity for this request: %w", err))
+	}
+	verdict, index, err := i.judge(self, claimed)
 	if err != nil {
 		// Unreachable while NewInterceptor is the only constructor, which is why
 		// it is mapped rather than assumed away: the day a second path builds one,
 		// this answers with the code a broken deployment deserves.
-		i.log(ctx, slog.LevelError, procedure, verdict.String(), err.Error())
+		i.log(ctx, slog.LevelError, procedure, self, verdict.String(), err.Error())
 		return connect.NewError(connect.CodeInternal,
 			fmt.Errorf("foraaudience: cannot check the recipient: %w", err))
 	}
@@ -154,11 +168,11 @@ func (i *Interceptor) check(
 		// The zero value and anything the SDK might add later. Refused rather
 		// than passed, so a verdict this package does not know ends as a
 		// rejection and not an acceptance.
-		i.log(ctx, slog.LevelError, procedure, verdict.String(), "unknown verdict")
+		i.log(ctx, slog.LevelError, procedure, self, verdict.String(), "unknown verdict")
 		return connect.NewError(connect.CodeInternal,
 			fmt.Errorf("foraaudience: unusable recipient verdict %q", verdict))
 	}
-	i.log(ctx, slog.LevelWarn, procedure, verdict.String(), message)
+	i.log(ctx, slog.LevelWarn, procedure, self, verdict.String(), message)
 	return connectserver.AttachErrorDetail(
 		connect.NewError(connect.CodeInvalidArgument,
 			fmt.Errorf("%s: %s", fieldFor(msg), message)),
@@ -173,16 +187,16 @@ func (i *Interceptor) check(
 // one verdict and no position, which leaves a caller with a twenty-item batch
 // knowing only that some item named somebody else. The first value that is not
 // accepted decides, which is the order the SDK's own loop uses.
-func (i *Interceptor) judge(claimed []string) (helpers.AudienceVerdict, int, error) {
+func (i *Interceptor) judge(self string, claimed []string) (helpers.AudienceVerdict, int, error) {
 	if len(claimed) == 0 {
 		// A message that states no values at all. Asked of the SDK rather than
 		// answered here, so the empty verdict and an unusable identity of our own
 		// still come back from the one place that decides them.
-		verdict, err := helpers.CheckAudience(i.self)
+		verdict, err := helpers.CheckAudience(self)
 		return verdict, 0, err
 	}
 	for index, value := range claimed {
-		verdict, err := helpers.CheckAudience(i.self, value)
+		verdict, err := helpers.CheckAudience(self, value)
 		if err != nil || verdict != helpers.AudienceAccepted {
 			return verdict, index, err
 		}
@@ -267,9 +281,9 @@ func serviceDomain(procedure string) string {
 // cannot use, or a verdict this package does not know, is our deployment
 // failing every caller — an operator alerting on error level has to see it, and
 // would see nothing if it warned alongside the ordinary refusals.
-func (i *Interceptor) log(ctx context.Context, level slog.Level, path, verdict, message string) {
+func (i *Interceptor) log(ctx context.Context, level slog.Level, path, self, verdict, message string) {
 	reqctx.FromContext(ctx).Log(ctx, level, "foraaudience.refused",
-		"path", path, "verdict", verdict, "self", i.self, "reason", message)
+		"path", path, "verdict", verdict, "self", self, "reason", message)
 }
 
 // terminatesHere reports whether a procedure receives a TransactionRequest whose

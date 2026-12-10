@@ -52,8 +52,8 @@ from ..obligation_registry import Obligation, obligation
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 _SCOPE = "subscription:premium"
-_GATED = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/parmenides.txt"
-_PUBLIC = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/socrates.txt"
+_GATED = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/parmenides.txt"
+_PUBLIC = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/socrates.txt"
 _BATCH = [_GATED, _PUBLIC]
 
 

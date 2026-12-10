@@ -91,7 +91,9 @@ func totalCharge(unitCost Amount, quantity int64) Amount {
 
 // AuthorizeRequest captures what the Exchange needs billing to evaluate.
 type AuthorizeRequest struct {
-	TenantID string
+	// Seat is the seat the charge is taken on. Its namespace selects the
+	// ledger accounts, and the hold belongs to it.
+	Seat Seat
 	// BillingRef is the paying account handle minted by Register and stored on
 	// the agent's fora.agents row (ADR-021). It is NEVER the caller's wire
 	// label: the service reads it from the row keyed by the verified signature
@@ -121,7 +123,88 @@ type AuthorizeResult struct {
 	Reason    string // populated when Approved is false
 }
 
+// Seat is the seat a ledger call acts for: its tenant id and its ledger
+// namespace (ADR-026 S2). The namespace is the text a persisted ledger puts in
+// front of every id it derives for the seat, so two seats never share an
+// account or a transfer. Build it with SeatOf from the seat row.
+//
+// The seat also owns the holds taken on it. A persisted ledger stamps each hold
+// with the token of its whole derivation scope (tigerbeetle.SeatToken): the
+// process prefix and the seat namespace. It refuses to record, release or
+// refund a hold whose token is another scope's. A hold created before holds
+// carried a token has token 0, the token of the empty scope, so it belongs only
+// to the empty process prefix with the namespace "": the production current
+// seat of an upgraded deployment, the only seat that can hold such a hold.
+type Seat struct {
+	TenantID string
+	// LedgerNamespace is '' for the current seat of an upgraded deployment
+	// and the tenant id and a colon for every other seat.
+	LedgerNamespace string
+}
+
+// ErrSeatLedgerUnassigned is returned by SeatOf for a seat that has no ledger
+// namespace yet, or no tenant id. Such a seat cannot create an account or
+// move money; the service answers it as unavailable.
+var ErrSeatLedgerUnassigned = errors.New("billing: seat has no ledger namespace")
+
+// SeatOf builds the Seat of a seat row: its tenant id and its ledger
+// namespace, where nil is an unassigned namespace. An empty tenant id or a nil
+// namespace is refused with ErrSeatLedgerUnassigned. The empty string is a
+// valid namespace.
+func SeatOf(tenantID string, ns *string) (Seat, error) {
+	if tenantID == "" {
+		return Seat{}, fmt.Errorf("%w: empty tenant id", ErrSeatLedgerUnassigned)
+	}
+	if ns == nil {
+		return Seat{}, fmt.Errorf("%w: seat %q", ErrSeatLedgerUnassigned, tenantID)
+	}
+	return Seat{TenantID: tenantID, LedgerNamespace: *ns}, nil
+}
+
+// validate refuses a Seat with no tenant, the zero Seat included. The
+// Exchange builds every Seat with SeatOf, so an empty tenant is a caller bug,
+// not a business denial.
+func (s Seat) validate() error {
+	if s.TenantID == "" {
+		return errEmptyTenant
+	}
+	return nil
+}
+
+// AgentAccount names an agent's account on one seat: the seat and the
+// billing_ref of the agent's registration there (ADR-026 S2). Both are
+// required.
+type AgentAccount struct {
+	Seat
+	BillingRef string
+}
+
+// validate refuses an AgentAccount with an empty member. The Exchange builds it
+// from the selected seat and the registration, so an empty member is a caller
+// bug, not a business denial.
+func (a AgentAccount) validate() error {
+	if err := a.Seat.validate(); err != nil {
+		return err
+	}
+	if a.BillingRef == "" {
+		return errEmptyBillingRef
+	}
+	return nil
+}
+
 // Adapter is the narrow interface exchange.ExchangeService depends on.
+//
+// Seats. Every method that moves money, names a hold or reads a balance takes
+// the Seat it acts for, as an argument or inside its request. The seat
+// selects the ledger namespace the account and transfer ids are derived in,
+// and it owns the holds taken on it: Record, Release and Refund of
+// a hold another seat took answer ErrUnknownBillingID and move nothing. The
+// persisted ledger refuses a zero Seat before it is touched. The adapters that
+// keep no persisted ledger (free, in-memory) ignore the namespace, because a
+// billing_ref is already unique per seat, and check the Seat only where an
+// AgentAccount is passed. GetQuota is the one method keyed by the billing_ref
+// alone and takes no Seat: the billing_ref is unique per seat, and the
+// persisted ledger keeps no quota and answers 0 for every account.
 //
 // Atomicity stance: the service treats every adapter call as a single atomic
 // operation. The service does NOT retry adapter calls and does NOT split a
@@ -129,12 +212,12 @@ type AuthorizeResult struct {
 // implementation's responsibility, keyed as described in the package doc.
 type Adapter interface {
 	// EnsureAgentAccount creates the agent's ledger account for a freshly
-	// registered billing_ref; called by the Exchange's Register flow
+	// registered seat account; called by the Exchange's Register flow
 	// (ADR-021 D5). Safe to call again: an account that already exists is
-	// success, not an error, and its balance is untouched. An empty
-	// billingRef is rejected — the Exchange generates the ref before
-	// calling, so an empty value is a caller bug, not a business denial.
-	EnsureAgentAccount(ctx context.Context, billingRef string) error
+	// success, not an error, and its balance is untouched. An empty tenant or
+	// billing_ref is rejected — the Exchange builds both before calling, so an
+	// empty value is a caller bug, not a business denial.
+	EnsureAgentAccount(ctx context.Context, acct AgentAccount) error
 	// Credit grants funds to the agent's account outside any transaction — the
 	// Register flow uses it for the tenant-configured one-time default credit.
 	// amount must be positive and denominated in one of the currencies the
@@ -144,9 +227,9 @@ type Adapter interface {
 	// the first-credit-wins rule and the reserved key namespaces. On a
 	// multi-currency deployment that slot is shared across currencies, so a
 	// caller granting in more than one currency puts the currency in its key
-	// (WelcomeCreditKey does). An empty billingRef, an invalid key, or a
-	// non-positive amount is a caller bug, rejected with a plain error.
-	Credit(ctx context.Context, billingRef string, amount Amount, idempotencyKey string) error
+	// (WelcomeCreditKey does). An empty tenant or billing_ref, an invalid key,
+	// or a non-positive amount is a caller bug, rejected with a plain error.
+	Credit(ctx context.Context, acct AgentAccount, amount Amount, idempotencyKey string) error
 	// Authorize reserves funds against the estimated quantity. Returns a
 	// BillingID that identifies the reservation for subsequent Record/Release
 	// calls. The reservation MAY hold balance (prepaid model) or simply
@@ -161,7 +244,7 @@ type Adapter interface {
 	// advisoryQuantity argument is advisory (a metered adapter MAY use it to
 	// submit a delta meter event, but MUST NOT recompute the settled charge
 	// from it). Idempotent on (billingID, idempotencyKey).
-	Record(ctx context.Context, billingID string, advisoryQuantity int64, idempotencyKey string) error
+	Record(ctx context.Context, seat Seat, billingID string, advisoryQuantity int64, idempotencyKey string) error
 	// Release cancels a previously authorized hold without recording any
 	// consumption. Called when ExecuteTransaction fails AFTER Authorize but
 	// BEFORE completion (URL signing failed, persist failed). Never called on
@@ -169,7 +252,7 @@ type Adapter interface {
 	// already-released or already-recorded billingID MUST return
 	// ErrUnknownBillingID, which callers treat as a successful no-op. A replay
 	// with the same idempotencyKey is a no-op success.
-	Release(ctx context.Context, billingID string, idempotencyKey string) error
+	Release(ctx context.Context, seat Seat, billingID string, idempotencyKey string) error
 	// Refund reverses a previously recorded settlement, in part or full.
 	// Called from the dispute path (deferred in v1); never called on the
 	// success path, by ReportUsage, or by ExecuteTransaction. Idempotent on
@@ -185,20 +268,20 @@ type Adapter interface {
 	// no authorisation check. The reason string is a free-text dispute memo
 	// (ADR-011 D7 inverse-posting memo); adapters that keep a ledger persist it
 	// for the audit trail.
-	Refund(ctx context.Context, billingID string, amount Amount, reason string, idempotencyKey string) error
+	Refund(ctx context.Context, seat Seat, billingID string, amount Amount, reason, idempotencyKey string) error
 	// GetBalance returns the settled balance an account holds in ONE currency.
 	// Balances are never summed across currencies: each currency is separate
 	// money, so the caller names the one it wants. A currency the deployment
 	// does not bill in is an error, as is an account with no balance record in
 	// that currency.
-	GetBalance(ctx context.Context, billingRef, currency string) (Amount, error)
+	GetBalance(ctx context.Context, seat Seat, billingRef, currency string) (Amount, error)
 	// AvailableBalance returns what an account can spend now in ONE currency:
 	// posted credits minus posted debits minus pending holds. It is never
 	// negative. A configured currency in which this billing_ref has no ledger
 	// account returns ErrNoLedgerAccount; a currency the deployment does not
 	// bill in is a plain configuration error, as in GetBalance. An adapter
 	// that keeps no balance at all returns ErrBalanceNotReported.
-	AvailableBalance(ctx context.Context, billingRef, currency string) (Amount, error)
+	AvailableBalance(ctx context.Context, seat Seat, billingRef, currency string) (Amount, error)
 	// GetQuota returns the remaining unit-count quota for an account, or 0 when no
 	// cap is configured. A persisted adapter that does not model a unit-count
 	// quota MAY always return 0 (no cap); quota parity is therefore not asserted
@@ -212,8 +295,9 @@ type Adapter interface {
 // service.billingErrorKind.
 var (
 	// ErrUnknownBillingID is returned by Record, Release, or Refund when the
-	// billingID was not issued by this adapter, was already recorded, or was
-	// already released. Callers treat it as a successful no-op for Release.
+	// billingID was not issued by this adapter, was already recorded, was
+	// already released, or is a hold another seat took. Callers treat it as a
+	// successful no-op for Release.
 	ErrUnknownBillingID = errors.New("billing: unknown billing id")
 
 	// ErrInsufficientBalance is returned by Authorize when available balance
@@ -304,6 +388,10 @@ func BaseCurrency(ledgerCurrencies []string) string {
 // internal error, not a mappable business outcome.
 var errEmptyBillingRef = errors.New("billing: empty billing_ref")
 
+// errEmptyTenant rejects a Seat, or an AgentAccount, that names no seat, for
+// the same reason: the Exchange always knows the seat it acts for.
+var errEmptyTenant = errors.New("billing: empty tenant")
+
 // Credit argument guards, unexported for the same reason as errEmptyBillingRef:
 // the Register flow builds every argument itself, so a violation is a caller
 // bug, not a mappable business outcome.
@@ -335,9 +423,9 @@ var reservedCreditKeyPrefixes = []string{
 // currency returns ErrInvalidAmount, so the service maps it to a 4xx the same
 // way a bad refund amount maps. Every adapter has at least one currency — the
 // demo tiers keep DemoCurrency — so no adapter is exempt from this check.
-func validateCreditArgs(billingRef string, amount Amount, idempotencyKey string, accepted []string) error {
-	if billingRef == "" {
-		return errEmptyBillingRef
+func validateCreditArgs(acct AgentAccount, amount Amount, idempotencyKey string, accepted []string) error {
+	if err := acct.validate(); err != nil {
+		return err
 	}
 	if idempotencyKey == "" {
 		return errEmptyCreditKey

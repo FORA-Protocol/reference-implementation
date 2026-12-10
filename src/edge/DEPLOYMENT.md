@@ -161,8 +161,9 @@ A "route" tells Cloudflare which addresses this Worker handles.
   way a bot sent to read `/.well-known/fora.json` gets the publisher's file.
 
 A single wildcard such as `staging.publisher.example/*` satisfies all of this,
-and it is what the console's package uses. The attached routes are printed by the
-deploy command (§5); confirm the discovery document is reachable through them,
+and it is what the console's package uses. Scenario 2 in §7.2 requires it. The
+attached routes are printed by the deploy command (§5); confirm the discovery
+document is reachable through them,
 for an AI agent too:
 
 ```bash
@@ -215,27 +216,307 @@ Cloudflare dashboard — see §9.
 
 ---
 
-## 7. Zone security settings must not conflict with the Worker
+## 7. Zone security settings and the Worker
 
-Cloudflare's own security features (WAF rules, Bot Fight Mode, Super Bot Fight
-Mode, and the "Block AI bots" / AI Crawl Control toggle) run **before** the
-Worker. If any of them blocks or challenges a caller, that caller never reaches
-the Worker at all. For this product that is a problem, because the Worker must be
-the one making the decision:
+Cloudflare's own security features run **before** the Worker: WAF custom rules,
+managed rules, Bot Fight Mode, Super Bot Fight Mode, the AI crawler and agent
+policies (once called "Block AI bots") and AI Crawl Control. A caller that one of
+them blocks or challenges never reaches the Worker. Three kinds of request have
+to reach it:
 
-- **Do not block AI crawlers at the zone level.** The whole point is that an AI
-  bot reaches the Worker and gets the `403` answer with purchase instructions. If
-  the zone's "Block AI bots" toggle (or Bot Fight Mode) blocks GPTBot first, the
-  bot never learns how to pay.
-- **Do not challenge signed-URL traffic.** Paying agents fetch articles with plain
-  HTTP clients from data-centre addresses — exactly the kind of traffic that
-  bot-protection products often challenge. A browser challenge page breaks these clients
-  completely. If Bot Fight Mode or a WAF rule covers the article paths, add a skip
-  or exception for them, or turn the feature off for this zone.
-- **Check that search crawlers are not caught by WAF managed rules.** After
-  go-live, look at Security Events for blocked Googlebot or Bingbot traffic and
-  add an exception if needed — otherwise the publisher loses indexing even though
-  the Worker would have allowed it.
+- **Signed requests.** A paying agent fetches an article with a signed address:
+  the article address with `agent_id`, `exp`, `kid` and `sig` added. The Worker
+  verifies every request that carries `sig`, on every path its route covers,
+  except the few addresses it answers itself or passes straight to the origin,
+  such as the discovery documents. It refuses a request whose signature does not
+  check out with a `403` and a JSON body. So letting these requests through the
+  zone's bot protection does not weaken access control: a request with a forged
+  `sig` is refused by the Worker instead of by the zone.
+- **The two discovery documents**, `/.well-known/fora.json` and `/rsl.txt`. AI
+  agents and the Exchange read them, so automated clients have to reach them.
+- **AI bots without a licence**, in the setup we recommend. The Worker refuses
+  them with a `403` and the headers that say where to buy access
+  (`x-content-rules`, `x-fora-exchange`). A bot the zone blocks first never
+  learns that.
+
+Two more readers are automated and come from data-centre addresses:
+
+- The Exchange reads the publisher's **sitemap** to list its pages in the
+  catalogue, as `FORA-Catalog-Importer/1.0 (+https://fora-protocol.org)`. If bot
+  protection refuses it there, the catalogue stays empty.
+- The **publisher console** checks the package by asking as an AI agent without
+  a licence, as `GPTBot/1.0 (+https://openai.com/gptbot)`. While the zone refuses
+  that agent, the console cannot verify the domain. The console does not check a
+  verified domain again.
+
+Choose one of the setups below. In their rules and commands, replace `<host>`
+with the site's hostname and `your-article-path` with a page under the paths the
+Worker licenses. The protocol describes the same setups at
+<https://fora-protocol.org/components/edge-function/bot-detection/>.
+
+### 7.1 Scenario 1 — the Worker decides for everyone (recommended)
+
+**When to choose it:** whenever the zone can leave AI bots alone on the licensed
+paths. Every AI bot then gets the Worker's answer, so it learns where to buy
+access.
+
+**The rule:** nothing in the zone blocks or challenges AI bots on the licensed
+paths, the two discovery documents or the sitemap.
+
+- On the Free plan, switch **Bot Fight Mode** off for the zone. It cannot be
+  limited to some paths or skipped by any rule, because it does not run on
+  Cloudflare's rules engine.
+- On a plan with **Super Bot Fight Mode** (Pro, Business, and Enterprise without
+  Bot Management), you can keep it for the rest of the site. Add a WAF custom rule
+  with the action **Skip**, tick only **All Super Bot Fight Mode rules**, and give
+  it an expression that names this hostname and its licensed paths, or only
+  `http.host eq "<host>"` when the whole site is licensed.
+- Do not let the AI crawler and agent policies or AI Crawl Control block AI
+  crawlers on this hostname.
+
+**What each request gets:**
+
+- an AI bot without a licence, on a licensed path: the Worker's `403`, with
+  `x-content-rules`, `x-fora-exchange` and a JSON body;
+- a signed request: the article when the signature checks out, otherwise a `403`
+  with a JSON body that names the reason;
+- the discovery documents: the publisher's own files from the origin;
+- people and search crawlers: the origin's pages, as before.
+
+**Checks:** §8, Checks A to D.
+
+### 7.2 Scenario 2 — Super Bot Fight Mode stays on, signed requests skip it
+
+**When to choose it:** the zone has to keep Super Bot Fight Mode blocking
+automated traffic on the licensed paths too. It needs a plan with Super Bot Fight
+Mode: the Free plan's Bot Fight Mode cannot be skipped by any rule.
+
+**Order:** if the publisher onboards in the console, finish Connect your site
+first, with AI bots let through as in 7.1. Once the domain is verified, turn the
+protection back on and add the rule.
+
+**The rule:** a WAF custom rule with this expression, the action **Skip**, and
+only **All Super Bot Fight Mode rules** ticked. Place it above every custom rule
+that blocks or challenges: the first such rule that matches ends the evaluation,
+and the skip would never be reached. Leave the managed rules as they are.
+
+```
+http.host eq "<host>" and (any(http.request.uri.args.names[*] eq "sig") or http.request.uri.path in {"/.well-known/fora.json" "/rsl.txt"})
+```
+
+- The rule names the hostname. Another hostname in the same zone has no Worker,
+  so a `sig` there would reach the origin with nobody checking it.
+- It names no path, so it needs the Worker on every path of the hostname: the
+  route `<host>/*`, which is what the console's package uses. The paths the
+  Worker licenses are set by `LICENSED_PATHS_JSON`
+  ([CONFIGURATION.md](CONFIGURATION.md) §2), not by the route. If the routes
+  cover only some paths, widen them to `<host>/*` before you add the rule, or a
+  `sig` on a path no route covers skips Super Bot Fight Mode and reaches the
+  origin unchecked. Every request on the hostname then runs the Worker, which
+  passes an unsigned request outside the licensed paths on to the origin.
+- It matches `sig` exactly and in lower case, the way the Worker reads it. A match
+  that ignored case would let `?SIG=x` past the bot check, and the Worker treats
+  that address as unsigned, so a scraper with a browser's name would be served
+  the page.
+- If Super Bot Fight Mode refuses automated clients at the sitemap, add the
+  sitemap's path to the list in braces, or the Exchange cannot list the pages.
+- The skip also takes these requests past the AI crawler and agent access
+  policies, so they need no rule of their own.
+- Cloudflare logs every match of a skip rule in Security Events by default. Turn
+  the rule's logging off if that is too much.
+
+If **AI Crawl Control** blocks crawlers on the zone, it does so with a custom rule
+of its own, which the skip rule does not cover. Put that rule's expression in
+parentheses and add this after it:
+
+```
+and not (http.host eq "<host>" and (any(http.request.uri.args.names[*] eq "sig") or http.request.uri.path in {"/.well-known/fora.json" "/rsl.txt"}))
+```
+
+It is the skip rule's expression with `and not` in front. So the crawler block
+lets the same requests through on this hostname, signed requests and the two
+discovery documents, and keeps blocking everywhere else. A path added to the skip
+rule's list, such as the sitemap, goes into this list too. Cloudflare keeps the
+edit when the crawler settings change later.
+
+**What each request gets:**
+
+- an AI bot without a licence, on a licensed path: Cloudflare's answer, an HTML
+  block or challenge page, or a short JSON message from AI Crawl Control, without
+  `x-content-rules` or `x-fora-exchange`. It does not learn where to buy access. Agents that already know the discovery document,
+  such as agents that use FORA through MCP, are not affected.
+- a signed request: the Worker's answer, as in 7.1.
+- anyone who adds `sig` to an address: they pass Super Bot Fight Mode, and the
+  Worker answers `403` with a JSON body. Nothing is served, but Super Bot Fight
+  Mode no longer filters those requests.
+- the discovery documents: the publisher's own files from the origin.
+
+**Checks:**
+
+```bash
+curl -s -i -A "GPTBot/1.0" \
+  "https://<host>/your-article-path?sig=check"
+# Expect: HTTP/2 403
+#         content-type: application/json
+#         {"error":"Invalid signature","reason":"missing_exp"}
+#         That is the Worker. Any other answer means Cloudflare answered, and
+#         the rule does not match this address: an HTML page, or
+#         {"message":"Please contact the site owner for access."} from AI Crawl
+#         Control.
+
+curl -s -D - -o /dev/null -A "GPTBot/1.0" https://<host>/your-article-path
+# Expect: 403 from Cloudflare and no x-content-rules: content-type text/html,
+#         or application/json from AI Crawl Control.
+```
+
+Then run §8 Check C for the discovery document. Tell the Worker's answers from
+Cloudflare's by `content-type`, the body and the discovery headers: `server:
+cloudflare` and `cf-ray` appear on the Worker's answers too.
+
+### 7.3 Scenario 3 — CloudFront with AWS WAF Bot Control
+
+The console's AWS package is a Lambda@Edge function built from the same edge code
+as this Worker. It verifies every request that carries `sig` the same way, and it
+runs only on the cache behaviours it is associated with.
+
+**When to choose it:** the distribution's web ACL has to keep the Bot Control
+managed rule group (`AWSManagedRulesBotControlRuleSet`) on the licensed paths. The
+recommended setup is the CloudFront form of 7.1: keep Bot Control off the
+licensed paths, because its AI category blocks AI bots even when they are
+verified.
+
+**Order:** the same as 7.2. Verify the domain first, then add the statement.
+
+**The rule:** in the web ACL, edit the rule that runs Bot Control. In the rule's
+JSON, put this statement inside its `ManagedRuleGroupStatement` as the
+`ScopeDownStatement`. AWS WAF runs before the Lambda@Edge function, and Bot
+Control then inspects only the requests the statement leaves in.
+
+```json
+{
+  "NotStatement": {
+    "Statement": {
+      "OrStatement": {
+        "Statements": [
+          {
+            "AndStatement": {
+              "Statements": [
+                {
+                  "ByteMatchStatement": {
+                    "FieldToMatch": { "SingleHeader": { "Name": "host" } },
+                    "PositionalConstraint": "EXACTLY",
+                    "SearchString": "<host>",
+                    "TextTransformations": [{ "Priority": 0, "Type": "NONE" }]
+                  }
+                },
+                {
+                  "OrStatement": {
+                    "Statements": [
+                      {
+                        "ByteMatchStatement": {
+                          "FieldToMatch": { "QueryString": {} },
+                          "PositionalConstraint": "STARTS_WITH",
+                          "SearchString": "sig=",
+                          "TextTransformations": [
+                            { "Priority": 0, "Type": "NONE" }
+                          ]
+                        }
+                      },
+                      {
+                        "ByteMatchStatement": {
+                          "FieldToMatch": { "QueryString": {} },
+                          "PositionalConstraint": "CONTAINS",
+                          "SearchString": "&sig=",
+                          "TextTransformations": [
+                            { "Priority": 0, "Type": "NONE" }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "ByteMatchStatement": {
+                    "FieldToMatch": { "UriPath": {} },
+                    "PositionalConstraint": "STARTS_WITH",
+                    "SearchString": "/your-licensed-path/",
+                    "TextTransformations": [
+                      { "Priority": 0, "Type": "NORMALIZE_PATH" }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "ByteMatchStatement": {
+              "FieldToMatch": { "UriPath": {} },
+              "PositionalConstraint": "EXACTLY",
+              "SearchString": "/.well-known/fora.json",
+              "TextTransformations": [
+                { "Priority": 0, "Type": "NORMALIZE_PATH" }
+              ]
+            }
+          },
+          {
+            "ByteMatchStatement": {
+              "FieldToMatch": { "UriPath": {} },
+              "PositionalConstraint": "EXACTLY",
+              "SearchString": "/rsl.txt",
+              "TextTransformations": [
+                { "Priority": 0, "Type": "NORMALIZE_PATH" }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+- Replace `/your-licensed-path/` with the start of the path pattern of the cache
+  behaviour the function is associated with, such as `/articles/` for
+  `/articles/*`. For several cache behaviours, put one such statement per path in
+  an `OrStatement`. A request with `sig` on a path the function does not run on
+  would otherwise skip Bot Control and reach the origin with nobody checking it.
+- The statement matches `sig` in the query string case-sensitively. Do not use a
+  `SingleQueryArgument` match: AWS WAF compares that name without regard to case,
+  and the function reads `?SIG=x` as unsigned.
+- The path statements remove dot segments and repeated slashes before they
+  compare (`NORMALIZE_PATH`), as CloudFront also does before it picks a cache
+  behaviour. Without that, `/articles/../account/login?sig=x` would match the
+  licensed prefix and skip Bot Control, while CloudFront sends it to the default
+  behaviour, where the function does not run. Do not add a decoding
+  transformation such as `URL_DECODE`: a path the statement decodes and
+  CloudFront does not would skip Bot Control and be routed past the function.
+- If Bot Control refuses automated clients at the sitemap, add an `EXACTLY`
+  statement for the sitemap's path beside the two for the discovery documents.
+
+**What each request gets:**
+
+- an AI bot without a licence, on a licensed path: AWS WAF's `403`, CloudFront's
+  "Request blocked" page, without the discovery headers;
+- a signed request: the function's answer, as in 7.1;
+- anyone who adds `sig` to an address on a licensed path: they skip Bot Control,
+  and the function answers `403` with a JSON body. Each such request is a function
+  call the publisher pays for;
+- the discovery documents: the publisher's own files from the origin.
+
+Bot Control has a monthly fee per web ACL and a fee per inspected request after a
+free allowance. The scope-down statement itself costs nothing, and it lowers what
+Bot Control inspects.
+
+**Checks:** the same `curl` as in 7.2, where CloudFront's HTML page means the
+statement does not match this address, and the unsigned read, which should get
+CloudFront's `403` page.
+
+### 7.4 Search crawlers and caching
+
+Check that search crawlers are not caught by WAF managed rules. After go-live,
+look at Security Events for blocked Googlebot or Bingbot traffic and add an
+exception if needed. Otherwise the publisher loses indexing even though the
+Worker would have allowed it.
 
 Caching needs no special setup: routed requests always run the Worker first (the
 zone cache cannot answer an article request without it), and the Worker's own

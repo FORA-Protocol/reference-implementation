@@ -7,13 +7,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +39,7 @@ import (
 // of two ways. run hands the listing to importer.RunAndRecord with the rig's
 // own deps, so a scenario can watch what the walker requests or change a
 // limit; runJob runs importer.RunAll, the function the fora-import command
-// runs, with its own key file, client, lock and logger. The catalog is
+// runs, for a run that stops before it pushes. The catalog is
 // observed through DiscoverResources, the public read surface, except what it
 // does not show, which goes through the importer's repository port
 // (storedPage): whose row a page is, and a stored row whole. The listing's
@@ -66,99 +63,6 @@ const rigTerms = `{"pricing_model":"per_unit","rate":"0.05",` +
 // changes it: the currency is named, the unit is termspreset's fallback.
 var rigDenomination = termspreset.Defaults{Currency: "EUR"}
 
-// sitePages renders n page URLs under the site's /news/ section.
-func sitePages(n int) []string {
-	out := make([]string, 0, n)
-	for i := range n {
-		out = append(out, fmt.Sprintf("https://%s/news/story-%03d", importDomain, i))
-	}
-	return out
-}
-
-// handRate is what a page pushed by hand charges: another price, currency and
-// unit than the listing's licensing produces, so an offer shows at a glance
-// which of the two a page carries.
-const handRate = "0.3"
-
-// handTitle is the title of a page pushed by hand.
-const handTitle = "Pushed by hand"
-
-// handRecord is a page on the listed site as someone pushes it by hand: its
-// own terms, a title, and metadata an offer shows.
-func handRecord(path string) catalogfeed.Record {
-	return catalogfeed.Record{
-		Domain: importDomain, Path: path, Title: handTitle,
-		Terms: []catalogfeed.Term{{
-			Semantics: "enumerated", Functions: []string{"search"},
-			Pricing: &catalogfeed.Pricing{Model: "per_unit", Unit: "accesses", Rate: handRate, Currency: "USD"},
-		}},
-		ContentHash: "sha256:abc", HashMethod: "sha256",
-		Ext: json.RawMessage(`{"desk":"science"}`),
-	}
-}
-
-// sitemapOrigin is a sitemaptest.Origin serving one sitemap document, or a
-// failure, at /sitemap.xml.
-type sitemapOrigin struct{ *sitemaptest.Origin }
-
-const sitemapPath = "/sitemap.xml"
-
-func newSitemapOrigin(t *testing.T) *sitemapOrigin {
-	t.Helper()
-	return &sitemapOrigin{sitemaptest.NewOrigin(t)}
-}
-
-func (o *sitemapOrigin) url() string { return o.URL + sitemapPath }
-
-func (o *sitemapOrigin) serve(body string) { o.Doc(sitemapPath, body) }
-
-func (o *sitemapOrigin) fail(status int) { o.Fail(sitemapPath, status) }
-
-// recordingDoer wraps the guarded walker client and keeps every address it was
-// asked for, so a test can prove the importer never requested an article.
-type recordingDoer struct {
-	next sitemapwalk.HTTPDoer
-	mu   sync.Mutex
-	urls []string
-}
-
-func (d *recordingDoer) Do(req *http.Request) (*http.Response, error) {
-	d.mu.Lock()
-	d.urls = append(d.urls, req.URL.String())
-	d.mu.Unlock()
-	return d.next.Do(req)
-}
-
-func (d *recordingDoer) requested() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return append([]string(nil), d.urls...)
-}
-
-// verdictProxy sits between the importer's catalog client and the Exchange,
-// forwarding every push and letting a test act on the n-th one: revoke the
-// contributor before it is forwarded, or hold it past the listing deadline.
-// hook returns true when it answered the request itself.
-type verdictProxy struct {
-	*httptest.Server
-	calls atomic.Int32
-}
-
-func newVerdictProxy(t *testing.T, upstream string, hook func(n int, w http.ResponseWriter, r *http.Request) bool) *verdictProxy {
-	t.Helper()
-	p := &verdictProxy{}
-	forward := forwardWithoutTrailers(upstream)
-	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := int(p.calls.Add(1))
-		if hook != nil && hook(n, w, r) {
-			return
-		}
-		forward(w, r)
-	}))
-	t.Cleanup(p.Close)
-	return p
-}
-
 // importRig is one importer scenario: the harness Exchange, the listed site,
 // the authorized contributor, the sitemap origin and the importer's deps.
 type importRig struct {
@@ -174,9 +78,6 @@ type importRig struct {
 	sitemap *sitemapOrigin
 	fetch   *recordingDoer
 	deps    importer.Deps
-	// dial is where the importer's pushes are sent: the harness Exchange, or
-	// the verdictProxy in front of it once viaProxy has put one there.
-	dial string
 	// runCtx is the context of the per-listing run in progress, carrying that
 	// run's one request id, as every run of the job carries one; the rig's
 	// client reads its request id from here. Outside a run it is the harness
@@ -209,9 +110,6 @@ func newImportRig(t *testing.T, scope []string) *importRig {
 // it through a verdictProxy.
 func newImportRigWith(t *testing.T, opts importRigOptions) *importRig {
 	t.Helper()
-	// The walker's guarded client must reach the loopback sitemap origin; the
-	// opt-outs are read when the transport is built, so this runs first.
-	testutil.AllowLoopbackFetch(t)
 	h := newPushHarness(t)
 	sitemap := newSitemapOrigin(t)
 	repotest.SeedSite(t, h.ctx, h.pool, repotest.Site{
@@ -229,8 +127,7 @@ func newImportRigWith(t *testing.T, opts importRigOptions) *importRig {
 	r := &importRig{
 		t: t, h: h, kid: kid, priv: priv, keyPath: keyPath, origin: origin,
 		sitemap: sitemap,
-		fetch:   &recordingDoer{next: sitemapwalk.NewClient(rigFetchTimeout)},
-		dial:    h.server.URL,
+		fetch:   &recordingDoer{next: sitemaptest.LoopbackClient(t, rigFetchTimeout)},
 		runCtx:  h.ctx,
 	}
 	r.deps = importer.Deps{
@@ -267,21 +164,39 @@ func (r *importRig) serveManifestUncached() {
 	r.h.registerHost(importDomain, srv.URL)
 }
 
-// viaProxy re-dials the Exchange through a verdictProxy, for the per-listing
-// runs and for runJob alike.
-func (r *importRig) viaProxy(hook func(n int, w http.ResponseWriter, req *http.Request) bool) *verdictProxy {
+// viaProxy re-dials the Exchange through a verdictProxy that forwards every
+// request, so a scenario can count what reached the Exchange.
+func (r *importRig) viaProxy() *verdictProxy {
 	r.t.Helper()
-	proxy := newVerdictProxy(r.t, r.h.server.URL, hook)
-	r.deps.Client = r.importerClient(proxy.URL)
-	r.dial = proxy.URL
+	proxy := r.front(nil)
+	r.deps.Client = r.importerClient(r.h.server.URL)
 	return proxy
+}
+
+// front puts a verdictProxy in front of the harness Exchange. Clients keep
+// addressing the seat's hostname, which selects the seat; from now on that
+// hostname routes to the proxy, and the proxy reaches the Exchange's listener
+// directly.
+func (r *importRig) front(hook func(n int, w http.ResponseWriter, req *http.Request) bool) *verdictProxy {
+	r.t.Helper()
+	proxy := newVerdictProxy(r.t, exchangetest.ListenerURL(r.h.server), hook)
+	exchangetest.RouteHost(harnessExchangeDomain, proxy.Server)
+	return proxy
+}
+
+// frontURL is front for a push by hand: the URL it dials, the seat's own.
+func (r *importRig) frontURL(hook func(n int, w http.ResponseWriter, req *http.Request) bool) string {
+	r.t.Helper()
+	r.front(hook)
+	return r.h.server.URL
 }
 
 // importerClient is the catalog client the per-listing runs push through,
 // dialling exchangeURL: built by importer.NewCatalogClient, the constructor
 // importer.RunAll builds its own client with, so every scenario pushes with
 // the label production sends and with its run's one request id (runCtx). That
-// RunAll wires its client that way is proven by the runJob scenarios.
+// RunAll wires its client that way is proven on the e2e stack
+// (tests/e2e/harness/obligations/test_importer_seats.py).
 func (r *importRig) importerClient(exchangeURL string) *sdkconnect.CatalogClient {
 	r.t.Helper()
 	client, err := importer.NewCatalogClient(exchangeURL, exchangetest.SignatureAgentOrigin(r.kid), r.priv,
@@ -375,43 +290,20 @@ func (r *importRig) runListing(l repo.ImportListing) repo.ImportOutcome {
 const rigFetchTimeout = 5 * time.Second
 
 // runJob runs importer.RunAll, the function the fora-import command runs,
-// with its own key file, labelled client, advisory lock and per-listing
-// loop, against the harness Exchange at dial. It imports the seat's eligible
-// listings, which are the rig's one listing, since the harness's own sites
-// have no sitemap. The limits, the listing deadline and the denomination
-// are the rig's deps', so a scenario's change to them reaches the job. It
+// over the rig's key file, limits, listing deadline and denomination. It
 // returns the job's result and every record the job logged.
 func (r *importRig) runJob() (*testutil.LogCapture, error) {
 	r.t.Helper()
 	logs, logger := testutil.NewLogCapture()
 	err := importer.RunAll(r.h.ctx, importer.Config{
-		DSN:               sharedPG.DSN,
-		ExchangeDomain:    harnessExchangeDomain,
-		ExchangeURL:       r.dial,
-		ExchangeRecipient: harnessExchangeDomain,
-		KeyPath:           r.keyPath,
-		RequestTimeout:    rigFetchTimeout,
-		ListingTimeout:    r.deps.ListingTimeout,
-		Limits:            r.deps.Limits,
-		TermsDefaults:     r.deps.TermsDefaults,
+		DSN:            sharedPG.DSN,
+		KeyPath:        r.keyPath,
+		ListingTimeout: r.deps.ListingTimeout,
+		Limits:         r.deps.Limits,
+		TermsDefaults:  r.deps.TermsDefaults,
+		Fetch:          sitemaptest.LoopbackClient(r.t, rigFetchTimeout),
 	}, logger)
 	return logs, err
-}
-
-// recorded is the outcome the last run recorded on the listing, in the shape a
-// run returns it, so want and its partition check apply to what a job run
-// wrote.
-func (r *importRig) recorded() repo.ImportOutcome {
-	r.t.Helper()
-	li := r.lastImport()
-	out := repo.ImportOutcome{
-		Outcome: li.Outcome, Entries: li.Entries, Accepted: li.Accepted, Refused: li.Refused,
-		Unconfirmed: li.Unconfirmed, Unsent: li.Unsent, Skipped: li.Skipped,
-	}
-	if li.FailureReason != nil {
-		out.FailureReason = *li.FailureReason
-	}
-	return out
 }
 
 // lastImport reads the recorded outcome back through the listing read port.

@@ -67,6 +67,10 @@ class StackURLs(NamedTuple):
     # only: empty on host runs.
     zitadel_publishers: str = ""
     mailpit: str = ""
+    # The console under its second tenant hostname, console-b, which serves
+    # exchange-a's second seat. In-network only, and empty on a stack that gives
+    # the console no second hostname.
+    console_b: str = ""
     # The Broker on the elasticsearch catalog search. It publishes no host port,
     # and its index holds documents the stack's own seed wrote, so a host run has no
     # use for it and leaves this empty.

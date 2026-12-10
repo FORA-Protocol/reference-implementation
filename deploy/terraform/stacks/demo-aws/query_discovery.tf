@@ -1,5 +1,8 @@
 # Catalog search for the Broker (query_discovery_enabled). The Broker matches an
-# agent's free-text query against the catalog feed through a Bedrock model.
+# agent's free-text query against the catalog feeds through a Bedrock model:
+# the demo feed, which travels in the user data, and, with the music site's
+# edge deployed, the music catalog's feed, which is too large for the user data
+# and which the Broker fetches from the music hostname at start.
 #
 # The Broker authenticates with an access key of its own IAM user, written to
 # the Broker's key directory on the VM. It does not use an instance role: a
@@ -13,7 +16,9 @@ locals {
 
   query_discovery = var.query_discovery_enabled ? {
     catalog_feed          = module.query_index_feed[0].index_feed
+    catalog_feed_url      = var.deploy_edge ? "https://${local.music_publisher_fqdn}/feed/feed.jsonl" : null
     model                 = var.query_discovery_model
+    result_limit          = var.query_discovery_result_limit
     aws_region            = var.aws_region
     aws_access_key_id     = aws_iam_access_key.broker_model[0].id
     aws_secret_access_key = aws_iam_access_key.broker_model[0].secret

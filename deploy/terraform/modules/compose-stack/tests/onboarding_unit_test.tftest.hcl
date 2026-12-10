@@ -1,6 +1,6 @@
 # Rendering tests for the optional onboarding preview service. Separate from
-# render_unit_test.tftest.hcl because that file is already over the
-# repository's test-file length cap.
+# render_unit_test.tftest.hcl because that file is
+# long.
 #
 # Same properties as its siblings: `command = apply` is needed because the
 # templates interpolate random_password, and the module's only resources ARE
@@ -162,11 +162,6 @@ run "contact_form_renders_when_configured" {
   assert {
     condition     = strcontains(output.compose_yaml, "ONBOARDING_SMTP_USERNAME: \"AKIAEXAMPLEEXAMPLE\"") && strcontains(output.compose_yaml, "ONBOARDING_SMTP_PASSWORD: \"BEXAMPLEsmtppasswordEXAMPLE\"")
     error_message = "The relay credentials must be the module's smtp_user and smtp_password."
-  }
-
-  assert {
-    condition     = !strcontains(output.compose_yaml, "ONBOARDING_SMTP_ALLOW_PLAINTEXT")
-    error_message = "ONBOARDING_SMTP_ALLOW_PLAINTEXT must never render: it would send the relay password in the clear."
   }
 }
 

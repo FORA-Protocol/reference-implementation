@@ -20,35 +20,8 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/agentreg"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
-
-// defaultCatalogURIScheme is the scheme used to materialize a CatalogEntry
-// URI from the `(domain, path)` pair in a ResourceEntry message. Production
-// always uses "https"; the e2e compose stack overrides via
-// EXCHANGE_CATALOG_URI_SCHEME so catalog URIs can route through the in-network
-// http edge worker. Exported via SetCatalogURIScheme for test overrides; the
-// Exchange binary calls it once at startup from runhttp.EnvOr.
-const defaultCatalogURIScheme = "https"
-
-var catalogURIScheme atomic.Value // stores string
-
-// SetCatalogURIScheme overrides the scheme used when materializing
-// catalog URIs in entryFromProto and uriFromEntry. Call once at startup
-// (or in a test setup) with the value from EXCHANGE_CATALOG_URI_SCHEME.
-// Empty scheme falls back to defaultCatalogURIScheme.
-func SetCatalogURIScheme(scheme string) {
-	if scheme == "" {
-		scheme = defaultCatalogURIScheme
-	}
-	catalogURIScheme.Store(scheme)
-}
-
-func currentCatalogURIScheme() string {
-	if v, ok := catalogURIScheme.Load().(string); ok && v != "" {
-		return v
-	}
-	return defaultCatalogURIScheme
-}
 
 // ManifestCache is the narrow port the CatalogService needs from the shared
 // publisher-manifest cache: fetch a host's manifest (a 404 surfaces as
@@ -62,13 +35,15 @@ type ManifestCache interface {
 
 // pushCommitLimit bounds the transaction a push commits its rows in. The
 // transaction is detached from the caller's cancellation, so that a caller who
-// goes away cannot end it between its commit and the snapshot publish; this
-// limit, not the caller, is what ends a transaction a slow database stalls.
+// cancels the request cannot end it between its commit and the snapshot
+// publish; this limit, not the caller, is what ends a transaction a slow
+// database stalls.
 const pushCommitLimit = 30 * time.Second
 
 // CatalogService handles the CatalogService.PushResources RPC and owns the
-// in-memory catalog snapshot. Bootstrap loads the whole catalog once; every
-// accepted push then applies only its own committed rows to it (ADR-031).
+// in-memory catalog snapshot, which indexes every seat's rows apart. Bootstrap
+// loads the whole catalog once; every accepted push then applies only its own
+// committed rows to it (ADR-031).
 //
 // The snapshot is therefore the catalog as this process loaded it at start plus
 // every push this process committed since. A row another process writes to the
@@ -76,20 +51,12 @@ const pushCommitLimit = 30 * time.Second
 // writer of its catalog.
 type CatalogService struct {
 	repo      repo.CatalogRepo
-	tenants   repo.TenantReadRepo
 	sites     repo.PublisherDomainReadRepo
 	listings  repo.PublisherListingReadRepo
 	registry  agentreg.Registry
 	manifests ManifestCache
 	tx        db.TxRunner
-	// exchangeDomain is this Exchange's own canonical domain (EXCHANGE_DOMAIN).
-	// It does two things at push. It selects the AuthorizedExchange entry in a
-	// site's manifest from which the resource_owner_id payee is read, and it
-	// names the SEAT this deployment sells as — the fora.tenants row every
-	// pushed entry is stored under. Required: an empty value matches no manifest
-	// entry and no seat, so every push would be refused.
-	exchangeDomain string
-	snapshot       atomic.Pointer[CatalogSnapshot]
+	snapshot  atomic.Pointer[CatalogSnapshot]
 	// writeMu serializes the commit of a push's rows with the snapshot update
 	// that publishes them, so snapshots follow commit order: two pushes of one
 	// resource can never publish the earlier row last. Readers never take it.
@@ -110,8 +77,6 @@ type CatalogService struct {
 type CatalogDeps struct {
 	// Catalog persists the accepted entries.
 	Catalog repo.CatalogRepo
-	// Tenants resolves this deployment's single seat from ExchangeDomain.
-	Tenants repo.TenantReadRepo
 	// Sites resolves a pushed entry's domain to the registered site, which names
 	// the publisher the entry settles to (per ADR-026 D1).
 	Sites repo.PublisherDomainReadRepo
@@ -125,23 +90,18 @@ type CatalogDeps struct {
 	Manifests ManifestCache
 	// TxRunner opens the transaction the accepted batch commits in.
 	TxRunner db.TxRunner
-	// ExchangeDomain is this Exchange's own canonical domain (EXCHANGE_DOMAIN):
-	// the seat's hostname and the manifest entry the payee is read from.
-	ExchangeDomain string
 }
 
 // NewCatalogService constructs the service from its wiring dependencies.
 func NewCatalogService(d CatalogDeps) *CatalogService {
 	svc := &CatalogService{
-		repo:           d.Catalog,
-		tenants:        d.Tenants,
-		sites:          d.Sites,
-		listings:       d.Listings,
-		registry:       d.Registry,
-		manifests:      d.Manifests,
-		tx:             d.TxRunner,
-		exchangeDomain: d.ExchangeDomain,
-		clk:            clock.System{},
+		repo:      d.Catalog,
+		sites:     d.Sites,
+		listings:  d.Listings,
+		registry:  d.Registry,
+		manifests: d.Manifests,
+		tx:        d.TxRunner,
+		clk:       clock.System{},
 	}
 	// Never nil: discovery before Bootstrap reads an empty catalog.
 	svc.snapshot.Store(newEmptySnapshot())
@@ -169,20 +129,20 @@ func (s *CatalogService) SetSupportedProfiles(profiles []string) {
 // first. It is the only full read of the catalog; pushes apply their own rows.
 //
 // admin:cross_tenant — the ListAll read is DELIBERATELY un-tenant-filtered
-// and carries the explicit cross-tenant marker. Discovery spans every
-// publisher, so the snapshot is a single global index. Isolation is preserved at
-// the WRITE boundary: tenant_id is the seat resolved server-side from
-// EXCHANGE_DOMAIN, never a caller-supplied value, and a URI belongs to exactly
-// one row (UNIQUE(uri)), so the global read cannot surface a cross-tenant
-// shadowing. Lookup() inherits this — it returns the single owning row, never
-// another tenant's.
+// and carries the explicit cross-tenant marker: one read fills every seat's
+// part of the snapshot at once. Each row is indexed under its own tenant_id,
+// and every lookup names the seat the request selected by its Host, so a
+// request never reads another seat's rows, even where two seats store the same
+// URI.
 func (s *CatalogService) Bootstrap(ctx context.Context) error {
-	rows, err := s.repo.ListAll(ctx) // admin:cross_tenant — intentional global read; see doc above
+	// The lock covers the read too: a push that committed between the read and
+	// the store would otherwise be overwritten by rows read before its commit.
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	rows, err := s.repo.ListAll(ctx) // admin:cross_tenant — one read for every seat's index; see doc above
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	s.snapshot.Store(newEmptySnapshot().withRows(ctx, rows, s.supportedProfiles))
 	return nil
 }
@@ -254,15 +214,15 @@ func (s *CatalogService) PushResources(
 
 // commitAndPublish commits the accepted entries and applies the rows the
 // database returned to the snapshot, under writeMu so snapshots follow commit
-// order. Only this push's rows are decoded and rendered: the cost is the size of
-// the push, not of the catalog (ADR-031).
+// order. Only this push's rows are decoded and rendered: the work is as large
+// as the push, not as large as the catalog (ADR-031).
 //
-// A caller that has gone away while the push waited for writeMu gets no
+// A caller that cancelled the request while the push waited for writeMu gets no
 // transaction. Once one starts, the caller can no longer interrupt it: it runs
 // detached from the caller's cancellation, bounded by pushCommitLimit, so a
 // caller cannot cancel between the commit and its publish. The service publishes
 // the rows whenever the transaction runner reports a successful commit, also
-// when the caller has gone away meanwhile, so a push a proxy timed out is still
+// when the caller has cancelled meanwhile, so a push a proxy timed out is still
 // discoverable. Applying is pure in-memory work that cannot fail.
 func (s *CatalogService) commitAndPublish(ctx context.Context, accepted []repo.CatalogEntry) error {
 	s.writeMu.Lock()
@@ -282,10 +242,14 @@ func (s *CatalogService) commitAndPublish(ctx context.Context, accepted []repo.C
 
 // persistAccepted upserts the accepted entries in one transaction (Arch rule
 // 7: a mid-batch failure rolls the whole batch back) and returns the rows as
-// committed. The guarded upsert refuses a URI move for an existing resource_id —
-// the race-safe backstop behind the rejectURIConflicts precheck — and a push
-// that loses that race is a caller-fixable conflict, not an infrastructure
-// failure.
+// committed. The guarded upsert
+// refuses two writes, and either refusal rejects the whole push with nothing
+// persisted, as a caller error rather than an infrastructure failure. The first
+// is a URI move for an existing resource_id: the race-safe backstop behind the
+// rejectURIConflicts precheck, reached by a push that loses that race. The
+// second is a resource_id whose row belongs to another tenant. A push derives
+// every resource_id from its selected tenant, so it does not reach this one;
+// the mapping keeps the backstop a refusal should it ever fire.
 func (s *CatalogService) persistAccepted(
 	ctx context.Context,
 	accepted []repo.CatalogEntry,
@@ -308,6 +272,10 @@ func (s *CatalogService) persistAccepted(
 	if errors.Is(err, repo.ErrCatalogURIImmutable) {
 		return nil, exchange.Wrap(exchange.KindInvalidRequest, err,
 			"push rejected, nothing persisted: catalog uri is immutable for an existing resource")
+	}
+	if errors.Is(err, repo.ErrCatalogRowOfAnotherTenant) {
+		return nil, exchange.Wrap(exchange.KindInvalidRequest, err,
+			"push rejected, nothing persisted: the resource belongs to another tenant")
 	}
 	return nil, exchange.Wrap(exchange.KindInternal, err, "upsert catalog entries")
 }
@@ -341,11 +309,12 @@ func (s *CatalogService) partitionByContributor(
 		accepted = append(accepted, entry)
 	}
 	// URI-ownership gate: drop any accepted entry whose URI is already
-	// owned by a different resource_id (in the catalog or earlier in this batch).
-	// Runs after per-entry classification so it sees the materialized URIs and the
-	// tenant-scoped resource_ids, and keeps the failure a per-entry rejection
-	// rather than the batch-aborting UNIQUE(uri) violation it backstops.
-	accepted, uriRejections, err := s.rejectURIConflicts(ctx, accepted)
+	// owned by a different resource_id of the same tenant (in the catalog or
+	// earlier in this batch). Runs after per-entry classification so it sees the
+	// materialized URIs and the tenant-scoped resource_ids, and keeps the failure
+	// a per-entry rejection rather than the batch-aborting UNIQUE (tenant_id, uri)
+	// violation it backstops.
+	accepted, uriRejections, err := s.rejectURIConflicts(ctx, seat.ID, accepted)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -354,29 +323,17 @@ func (s *CatalogService) partitionByContributor(
 	return accepted, rejections, warnings, nil
 }
 
-// resolveSeat reads the one Exchange seat this deployment sells as: the
-// fora.tenants row whose domain is EXCHANGE_DOMAIN. Every entry of every push
-// is stored under it (per ADR-026 D1).
-//
-// It is read once per push, not once per entry, because the seat does not
-// depend on the entry. Resolving the seat from the request Host — which is what
-// a deployment running a second seat would need — is deliberately not done: one
-// deployment sells as exactly one seat, and a second seat is a second
-// deployment.
-//
-// A missing seat row is an operator-fixable deployment state, not a caller
-// mistake, so it surfaces as FailedPrecondition for the whole push rather than
-// as a per-entry rejection. No entry could succeed under it, and reporting it
-// per entry would tell a publisher to fix their feed.
+// resolveSeat returns the seat the push selected by its Host. Every entry of
+// the push is stored under it (per ADR-026 D1). A catalog push is new business,
+// so a seat that may not take it refuses the whole push before any entry is
+// read.
 func (s *CatalogService) resolveSeat(ctx context.Context) (repo.Tenant, error) {
-	seat, err := s.tenants.ByDomain(ctx, s.exchangeDomain)
-	if err != nil {
-		if errors.Is(err, repo.ErrTenantNotFound) {
-			return repo.Tenant{}, exchange.Newf(exchange.KindFailedPrecondition,
-				"this Exchange has no seat registered for its own domain %q; "+
-					"seed it before accepting catalog pushes", s.exchangeDomain)
-		}
-		return repo.Tenant{}, exchange.Wrap(exchange.KindInternal, err, "resolve exchange seat")
+	seat, serr := selectedTenant(ctx)
+	if serr != nil {
+		return repo.Tenant{}, serr
+	}
+	if err := tenantmap.AdmitNewBusiness(ctx); err != nil {
+		return repo.Tenant{}, err
 	}
 	return seat, nil
 }
@@ -387,12 +344,13 @@ func (s *CatalogService) resolveSeat(ctx context.Context) (repo.Tenant, error) {
 //
 // Chain order: token canonicalization (the SDK's NormalizeResourceEntry, in
 // place); the seat check against any caller-supplied tenant_id; proto→repo
-// conversion with a seat-scoped resource_id; the site lookup, which refuses an
-// unregistered domain; contributor authorization (Gate 2) and resource-owner
-// attestation, both read off the site's manifest; the remaining registration
-// gates, which check that the attested payee is the one the site is registered
-// under and that this seat lists the site as active; the SDK's ingest-tier term
-// checks (validateEntryTerms).
+// conversion with a seat-scoped resource_id, which refuses an entry whose
+// joined URI would name a host other than its domain (authorityIsDomain); the
+// site lookup, which refuses an unregistered domain; contributor authorization
+// (Gate 2) and resource-owner attestation, both read off the site's manifest;
+// the remaining registration gates, which check that the attested payee is the
+// one the site is registered under and that this seat lists the site as active;
+// the SDK's ingest-tier term checks (validateEntryTerms).
 //
 // Two ordering decisions, and they pull in opposite directions.
 //

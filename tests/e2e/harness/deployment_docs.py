@@ -20,10 +20,62 @@ The split is the same one ``publish_harness`` makes.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from .conftest import REPO_ROOT
-from .guard_harness import commit_all, init_scratch_repo, install_gate
+from .guard_harness import (
+    GIT_TIMEOUT,
+    commit_all,
+    guard_marks,
+    init_scratch_repo,
+    install_gate,
+    run_command,
+)
+
+# published-ref-allow: a test that drives a script has to name it; each suite that drives it skips when it is absent
+RELEASE_TOOL = REPO_ROOT / "release-version.sh"
+
+# The marks of a suite that drives the release tool. The tool is local-only and
+# deliberately absent from the published tree, so it is not in the runner image
+# either. Skipping keeps the suite honest where it cannot run; the host
+# per-commit tier is where it does.
+RELEASE_TOOL_MARKS = guard_marks(
+    skip_when=not RELEASE_TOOL.is_file(),
+    # published-ref-allow: the skip reason has to name what is missing
+    reason="release-version.sh is not published, so it is absent from the runner image",
+)
+
+
+def run_release(
+    repo: Path, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Drive the real release tool from inside ``repo``.
+
+    The working directory is what selects the tree — the tool resolves its
+    repository with ``git rev-parse --show-toplevel`` — so there is no argument
+    that could redirect a real run somewhere else. An inherited GIT_DIR would,
+    because git prefers it to the working directory, so the environment goes
+    through ``fixture_env`` (inside ``run_command``), which removes it.
+
+    stdin is /dev/null on purpose. The tool refuses to start when it cannot ask
+    for confirmation, and inheriting pytest's stdin would make that rule fire or
+    not depending on whether the suite was run from a terminal.
+
+    ``env`` exists only so one case can point TMPDIR at a directory it can count
+    afterwards. It selects where scratch files are written, never which tree is
+    read — the same line the shared gate runner draws around its own ``env``.
+    Callers merge rather than replace: a bare dict would drop PATH and HOME out
+    from under the tool.
+    """
+    return run_command(
+        ["bash", str(RELEASE_TOOL), *args],
+        cwd=repo,
+        stdin=subprocess.DEVNULL,
+        timeout=GIT_TIMEOUT,
+        env=env,
+    )
+
 
 # REPO_ROOT rather than a parents[N] walk: inside the runner container the
 # harness sits at /runner/harness, which has fewer parents than the host layout,

@@ -5,7 +5,7 @@ FORA did not write: the Python oracle (pyauth ``http-message-signatures`` plus a
 dictionary-member resolver, ``wba_oracle.py``) or Cloudflare's ``web-bot-auth``
 library in the ``wba-oracle-ts`` sidecar. Each signs as the test's own agent
 (``fresh_agent``), under the https origin of its own host in the agent zone; the
-capture proxy serves that agent's key directory there.
+stack's TLS front serves that agent's key directory there.
 
 The profile under test is the Web Bot Auth profile of the pinned protocol module
 ``github.com/FORA-Protocol/protocol`` (Authentication, "The Web Bot Auth
@@ -48,15 +48,15 @@ a refusal's Accept-Signature is read from the SDK's ``CallError.headers``. The l
 also reads the capture proxy's record of the sub-request the Broker sent the
 Exchange, which no answer shows.
 
-The calls go to the services' plain-http URLs. The services verify @target-uri
-against the URL they are served on, so a call through the proxy's https leg
-would be refused for a signature mismatch, which is not the property under test
-here and would mask every one that is.
+The calls go to the services' https URLs, through the stack's TLS front, as a
+deployment's calls do. Each service verifies @target-uri against the https URL
+the front reports in X-Forwarded-Proto (FORA_TRUST_PROXY_HEADERS), so a call
+signed for the URL it was sent to verifies, and a refusal here comes from the
+property under test.
 """
 
 from __future__ import annotations
 
-import os
 import secrets
 
 from collections.abc import Callable
@@ -74,6 +74,7 @@ from .identity_requests import (
     assert_auth_refusal,
     resent_discovery,
 )
+from .in_network import in_network
 from .obligation_registry import Obligation, obligation
 from .signature_fields import declared_signatures
 from .wba_conformance import (
@@ -92,8 +93,8 @@ from .wba_oracle_ts import TSOracle
 
 pytestmark = [
     pytest.mark.skipif(
-        os.environ.get("FORA_E2E_IN_NETWORK") != "1",
-        reason="the oracle sidecar and the capture proxy are reachable only in-network",
+        not in_network(),
+        reason="the oracle sidecar and the stack's TLS front are reachable only in-network",
     ),
     # Reads the seeded catalog and buys a free resource; nothing another suite reads.
     pytest.mark.stack_isolation("shared-without-cleanup"),

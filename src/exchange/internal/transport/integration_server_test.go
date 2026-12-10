@@ -32,7 +32,8 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/transport"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // ledgerCurrenciesOrDefault is the configured currency set, or the
@@ -63,7 +64,7 @@ const harnessCurrency = billing.DemoCurrency
 // with the CatalogService and ExchangeService mounts, and the Connect-JSON
 // twins built over the same signed transport. The test harness that stands a
 // database and a tenant up around it is in integration_helper_test.go, which
-// this file was split out of when the two together crossed the test-file cap.
+// this file was split out of when the two together grew too long.
 
 // harnessBrokerHost is the Broker directory host every harness configures as
 // ExchangeConfig.BrokerHost unless it names its own. A single-signature request
@@ -104,9 +105,13 @@ type exchangeServerDeps struct {
 	registry  agentreg.Registry
 	manifests service.ManifestCache
 	bill      billing.Adapter
-	signer    *signing.Ed25519Signer
-	keystore  *signing.InMemoryKeyStore
-	logger    *slog.Logger
+	// offerKey signs every seat's offers and delivery URLs.
+	offerKey ed25519.PrivateKey
+	// tenantKeys replaces the one shared offerKey with per-seat keys, for a
+	// test of which seat signs. nil gives every seat offerKey.
+	tenantKeys tenantkeys.Resolver
+	keystore   *signing.InMemoryKeyStore
+	logger     *slog.Logger
 	// httpsigKeys registers caller pubkeys with the connectserver verify
 	// middleware that wraps the mux (mirror of production wiring in
 	// cmd/server/main.go::buildWrapped). Tests that issue any /fora.* RPC
@@ -146,10 +151,6 @@ type exchangeServerDeps struct {
 	// never calls Register (production wiring is ST-5's job; the harness needs the
 	// dep now). Register tests inject their own to assert account state.
 	sor sor.Adapter
-	// defaultTenantDomain names the single tenant Register reads its
-	// activate_new_agents_by_default policy from (ADR-021 §5 decision 1). Empty for
-	// harnesses that do not exercise Register.
-	defaultTenantDomain string
 	// ledgerCurrencies are the currencies this Exchange bills in, the value
 	// cmd/server threads from the selected billing backend. nil → the
 	// single-currency default every harness in this package runs on. A
@@ -190,6 +191,12 @@ type exchangeServerDeps struct {
 	// lifetimes shortens a tenant's offer and delivery-URL lifetimes; nil is
 	// production's none.
 	lifetimes service.Lifetimes
+	// tenantHost is the seat hostname the server is addressed by, which selects
+	// the seat every request is served as. Empty → harnessExchangeDomain.
+	tenantHost string
+	// seats is a seat map the test drives itself (its clock, its checks, its
+	// rereads). nil → a map reread before every request.
+	tenants *tenantmap.Map
 }
 
 // startExchangeServer serves the Exchange's public trading surface, as
@@ -217,17 +224,23 @@ func startExchangeServer(t *testing.T, deps exchangeServerDeps) *exchangeServerF
 	deps.keystore.PutRSA(cloudFrontTestKeyRef, rsaPriv)
 
 	mux := http.NewServeMux()
-	trading := exchangetest.MountTrading(t, mux, deps.trading())
+	trading := exchangetest.MountTrading(t, mux, deps.trading(t))
 
 	// trustProxyHeaders wires the same forwarded-header rewrite production
 	// wires under FORA_TRUST_PROXY_HEADERS.
+	// Requests are addressed to the harness seat's hostname, which selects it.
+	opts := runhttp.PublicSurfaceOptions{TrustProxyHeaders: deps.trustProxyHeaders}
+	host := cmp.Or(deps.tenantHost, harnessExchangeDomain)
 	var routes http.Handler = mux
 	if deps.wrapMux != nil {
 		routes = deps.wrapMux(mux)
 	}
-	server := httptest.NewServer(transport.WrapPublicSurface(deps.logger, routes,
-		runhttp.PublicSurfaceOptions{TrustProxyHeaders: deps.trustProxyHeaders}))
-	t.Cleanup(server.Close)
+	var server *httptest.Server
+	if deps.tenants != nil {
+		server = exchangetest.ServePublicWith(t, deps.logger, deps.tenants, routes, opts, host)
+	} else {
+		server = exchangetest.ServePublic(t, deps.logger, deps.pool, routes, opts, host)
+	}
 
 	base := server.Client().Transport
 	if base == nil {
@@ -247,7 +260,8 @@ func startExchangeServer(t *testing.T, deps exchangeServerDeps) *exchangeServerF
 // trading is these deps as exchangetest composes the surface from them: the
 // harness's own Exchange domain and default Broker, and the service keystore
 // the override replaces when a test sets one.
-func (d exchangeServerDeps) trading() exchangetest.TradingDeps {
+func (d exchangeServerDeps) trading(t testing.TB) exchangetest.TradingDeps {
+	t.Helper()
 	var keys signing.KeyStore = d.keystore
 	if d.keystoreOverride != nil {
 		keys = d.keystoreOverride
@@ -258,7 +272,7 @@ func (d exchangeServerDeps) trading() exchangetest.TradingDeps {
 		Registry:            d.registry,
 		Manifests:           d.manifests,
 		Billing:             d.bill,
-		Signer:              d.signer,
+		Keys:                d.tenantKeysOr(t),
 		KeyStore:            keys,
 		JournalQueries:      d.journalQueries(),
 		ExchangeDomain:      harnessExchangeDomain,
@@ -270,7 +284,6 @@ func (d exchangeServerDeps) trading() exchangetest.TradingDeps {
 		MaxSignatures:       d.maxSignatures,
 		BrokerHost:          cmp.Or(d.brokerHost, harnessBrokerHost),
 		SoR:                 d.sor,
-		DefaultTenantDomain: d.defaultTenantDomain,
 		LedgerCurrencies:    d.ledgerCurrenciesOrDefault(),
 		DefaultAgentCredits: d.defaultAgentCredits,
 		BillingRefGen:       d.billingRefGen,
@@ -278,6 +291,14 @@ func (d exchangeServerDeps) trading() exchangetest.TradingDeps {
 		RegSchema:           d.regSchema,
 		TermsDigest:         d.termsDigest,
 	}
+}
+
+// tenantKeysOr is d.tenantKeys, or every seat signing with d.offerKey.
+func (d exchangeServerDeps) tenantKeysOr(t testing.TB) tenantkeys.Resolver {
+	if d.tenantKeys != nil {
+		return d.tenantKeys
+	}
+	return exchangetest.SharedKeys(t, d.offerKey)
 }
 
 // jsonWire is the pair of Connect-JSON clients and the capture belonging to

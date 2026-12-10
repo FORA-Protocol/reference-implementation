@@ -115,7 +115,7 @@ func SystemPrompt(vocabulary []string) string {
 	return `You convert a request for music into search tags. Reply with exactly one JSON object and nothing else,
 with these fields:
 {"include": [...], "exclude": [...], "min_bpm": null, "max_bpm": null,
- "min_duration_seconds": null, "max_duration_seconds": null}
+ "min_duration_seconds": null, "max_duration_seconds": null, "artist": null, "title": null}
 
 Rules:
 1. If the request is not asking for music, reply with empty arrays and null bounds.
@@ -134,6 +134,8 @@ Rules:
 8. A length request sets min_duration_seconds and/or max_duration_seconds, in seconds.
 9. Use null, or leave the field out, for any bound the request does not give.
    Use empty arrays when nothing applies.
+10. When the request names an artist or a track title, set "artist" or "title" to the name as written.
+   Never guess a name the request does not give, and never put a name in a tag.
 
 Examples (the tags assume they are in the vocabulary):
 Request: "slow piano piece for a wedding video, no singing"
@@ -141,6 +143,8 @@ Request: "slow piano piece for a wedding video, no singing"
 Request: "upbeat jazz between 110 and 130 BPM for my podcast, under two minutes"
 {"include": ["mood:upbeat", "genre:jazz", "use:podcast"], "exclude": [], "min_bpm": 110, "max_bpm": 130,
  "max_duration_seconds": 120}
+Request: "the track Harbour Lights by Example Ensemble"
+{"include": [], "exclude": [], "artist": "Example Ensemble", "title": "Harbour Lights"}
 Request: "a recipe for pancakes"
 {"include": [], "exclude": []}
 

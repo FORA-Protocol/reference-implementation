@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"strings"
 
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/server"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/wellknown"
 )
 
@@ -21,7 +21,7 @@ import (
 // It sits beside main.go rather than in it because the composition root is at
 // the repository's file-length cap. Nothing here is called from anywhere else.
 
-// baseCurrency is the currency this Exchange advertises in its well-known
+// exchangeBaseCurrency is the currency this Exchange advertises in its well-known
 // document: the FIRST of the configured ledger currencies. The protocol field
 // holds a single value, so the order of EXCHANGE_BILLING_LEDGER is what decides
 // it — adding a currency at the end of that list leaves the advertised value
@@ -32,8 +32,8 @@ import (
 // signs is denominated in, and only the billing adapter knows that. An unwired
 // list yields the empty string, which publishes as no base currency — wrong, but
 // visibly wrong, and it does not take the process down at boot.
-func (d muxDeps) baseCurrency() string {
-	return billing.BaseCurrency(d.ledgerCurrencies)
+func exchangeBaseCurrency(ledgerCurrencies []string) string {
+	return billing.BaseCurrency(ledgerCurrencies)
 }
 
 // exchangeSupportedProfiles is the single source of truth for the extension
@@ -45,50 +45,69 @@ func exchangeSupportedProfiles() []string {
 	return forawellknown.ExchangeProfiles()
 }
 
-func registerWellKnown(mux *http.ServeMux, d muxDeps) (server.Handlers, error) {
-	hops := exchangeMaxIntermediaryHops()
-	// Endpoint is the ExchangeService ORIGIN (e.g. http://exchange:8081), NOT a
-	// service path: the manifest's top-level endpoint (WellKnownManifest.endpoint)
-	// is what a broker's well-known resolver reads to route a re-packaged execute,
-	// and Connect appends "/fora.v1.ExchangeService/<Method>" to that origin
-	// itself. A service-path value would double the path. Sourced from
-	// EXCHANGE_PUBLIC_ORIGIN (default https://<EXCHANGE_DOMAIN>); CatalogEndpoint
-	// likewise rides the origin. HealthEndpoint is the liveness route on that
-	// same origin, served by the same listener as the RPCs, so a Broker probing
-	// it measures the address it would route to.
-	domain := exchangeDomain()
-	origin := runhttp.EnvOr("EXCHANGE_PUBLIC_ORIGIN", "https://"+domain)
-	directorySigner, err := d.offerSigner.DirectorySigner()
-	if err != nil {
-		return server.Handlers{}, fmt.Errorf("register well-known: %w", err)
-	}
-	wk, err := wellknown.New(wellknown.Config{
-		Domain:                 domain,
-		Endpoint:               origin,
-		HealthEndpoint:         strings.TrimSuffix(origin, "/") + healthzPath,
-		CatalogEndpoint:        origin,
-		BaseCurrency:           d.baseCurrency(),
-		SupportedProfiles:      exchangeSupportedProfiles(),
-		MaxIntermediaryHops:    &hops,
-		TermsURI:               d.registration.termsURI,
-		TermsDigest:            d.registration.termsDigest,
-		RegistrationDataSchema: d.registration.schema,
-		OfferKey:               d.offerSigner.PublicKey(),
-		OfferSigner:            directorySigner,
-		Clock:                  clock.System{},
-		KeyLifetime:            wellknown.OfferKeyLifetime,
-	})
+func registerWellKnown(mux *http.ServeMux, d muxDeps) error {
+	// The manifest built here is the one a seat with no terms of its own
+	// publishes, on EXCHANGE_DOMAIN. It is built at boot only so that the
+	// environment's terms pair is checked before anything is served; the served
+	// manifest is the selected seat's.
+	manifests := newTenantManifests(d.registration, d.ledgerCurrencies, d.seatAddress)
+	_, err := wellknown.New(manifests.Config(repo.Tenant{Domain: d.seatAddress.domain}))
 	if err != nil {
 		// The terms pair is the half an operator sets by hand, and its rules live
 		// in the protocol as protovalidate constraints on the manifest message.
 		// They fire two layers down and report a constraint violation on a
 		// manifest field, naming neither variable. Name them here so the boot
 		// failure points at what to edit.
-		return server.Handlers{}, fmt.Errorf("register well-known (EXCHANGE_TERMS_URI=%q EXCHANGE_TERMS_DIGEST=%q): %w",
+		return fmt.Errorf("register well-known (EXCHANGE_TERMS_URI=%q EXCHANGE_TERMS_DIGEST=%q): %w",
 			d.registration.termsURI, d.registration.termsDigest, err)
 	}
-	wk.RegisterRoutes(mux)
-	return wk, nil
+	manifests.RegisterRoutes(mux)
+	// The key directory is the selected seat's: its key files, signed by each.
+	wellknown.NewDirectory(d.tenantKeys, wellknown.OfferKeyLifetime, nil).RegisterRoutes(mux)
+	return nil
+}
+
+// newTenantManifests builds the manifest each seat publishes: the seat's own
+// domain, endpoints on that domain, and the terms TenantSettings resolves for
+// it over the environment's pair. Everything else is the same for every seat.
+// The seat map checks seats with one built from the same settings, so a seat it
+// admits has a manifest to serve.
+//
+// Endpoint is the ExchangeService ORIGIN (e.g. https://exchange.example), NOT a
+// service path: the manifest's top-level endpoint (WellKnownManifest.endpoint)
+// is what a broker's well-known resolver reads to route a re-packaged execute,
+// and Connect appends "/fora.v1.ExchangeService/<Method>" to that origin
+// itself. A service-path value would double the path. The seat EXCHANGE_DOMAIN
+// names is served from EXCHANGE_PUBLIC_ORIGIN (default https://<EXCHANGE_DOMAIN>);
+// every other seat from https://<its domain>. CatalogEndpoint likewise rides
+// the origin. HealthEndpoint is the liveness route on that same origin, served
+// by the same listener as the RPCs, so a Broker probing it measures the address
+// it would route to.
+func newTenantManifests(
+	registration registrationConfig, ledgerCurrencies []string, address seatAddress,
+) *wellknown.TenantManifests {
+	settings := service.TenantSettings{TermsURI: registration.termsURI, TermsDigest: registration.termsDigest}
+	hops := exchangeMaxIntermediaryHops()
+	current, currentOrigin := address.domain, address.origin
+	base := wellknown.Config{
+		BaseCurrency:           exchangeBaseCurrency(ledgerCurrencies),
+		SupportedProfiles:      exchangeSupportedProfiles(),
+		MaxIntermediaryHops:    &hops,
+		RegistrationDataSchema: registration.schema,
+	}
+	return wellknown.NewTenantManifests(func(t repo.Tenant) wellknown.Config {
+		origin := "https://" + t.Domain
+		if strings.EqualFold(t.Domain, current) {
+			origin = currentOrigin
+		}
+		cfg := base
+		cfg.Domain = t.Domain
+		cfg.Endpoint = origin
+		cfg.HealthEndpoint = strings.TrimSuffix(origin, "/") + healthzPath
+		cfg.CatalogEndpoint = origin
+		cfg.TermsURI, cfg.TermsDigest = settings.Terms(t)
+		return cfg
+	})
 }
 
 // exchangeMaxIntermediaryHops reads EXCHANGE_MAX_INTERMEDIARY_HOPS (default 4):
@@ -111,16 +130,13 @@ func exchangeMaxIntermediaryHops() int32 {
 }
 
 // newManifestCache builds the publisher-manifest cache over the shared
-// SSRF-guarded fetch client. Honors FORA_WELLKNOWN_{SCHEME,PORT} for
-// docker-compose / local-dev stacks; production leaves both unset (defaults to
-// https + scheme-default port). ExpectRole pins every fetched manifest to
-// ROLE_PUBLISHER so a misrouted document (e.g. an agent or exchange manifest)
-// is rejected at the cache.
+// SSRF-guarded fetch client. Every manifest is fetched over https on the port
+// the host names. ExpectRole pins every fetched manifest to ROLE_PUBLISHER so a
+// misrouted document (e.g. an agent or exchange manifest) is rejected at the
+// cache.
 func newManifestCache(client forawellknown.HTTPDoer) *forawellknown.Cache {
 	return forawellknown.NewCache(forawellknown.CacheOptions{
 		Client:     client,
-		Scheme:     runhttp.EnvOr("FORA_WELLKNOWN_SCHEME", "https"),
-		Port:       runhttp.EnvOr("FORA_WELLKNOWN_PORT", ""),
 		ExpectRole: forawellknown.RolePublisher,
 	})
 }

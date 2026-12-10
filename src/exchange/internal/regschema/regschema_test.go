@@ -184,7 +184,9 @@ func TestEmptyObjectIsAPublishedSchema(t *testing.T) {
 		t.Fatalf("Load(\"{}\"): %v", err)
 	}
 	if s == nil {
-		t.Fatal(`Load("{}") returned no schema — an empty object is a published schema that requires nothing, not an absent one`)
+		t.Fatal(
+			`Load("{}") returned no schema — an empty object is a published schema that requires nothing, not an absent one`,
+		)
 	}
 	if s.Document() == nil {
 		t.Error(`Load("{}") publishes no document — the account_registration block would be absent`)
@@ -252,7 +254,10 @@ func TestSizeCapIsMeasuredOnTheServedBytes(t *testing.T) {
 		t.Fatalf("marshal the published document: %v", err)
 	}
 	if len(served) > 16384 {
-		t.Fatalf("the served form is %d bytes, over the cap — the fixture does not separate the two measurements", len(served))
+		t.Fatalf(
+			"the served form is %d bytes, over the cap — the fixture does not separate the two measurements",
+			len(served),
+		)
 	}
 }
 

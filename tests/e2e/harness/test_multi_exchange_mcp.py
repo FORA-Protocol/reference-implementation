@@ -38,10 +38,10 @@ beside exchange-c's compose block, which is the other place it can be broken.
 
 WHAT THIS SUITE CANNOT SEE, said plainly rather than left to be assumed:
 
-- The ``terms_digest`` a registration echoes is not observable from outside. The
-  exchange stores it, but no RPC returns it, so nothing here can read it back.
-  The echo is asserted in the Go integration suite, which reads the stored value
-  through the exchange's own repository.
+- The ``terms_digest`` a registration echoes. The exchange stores it, but no RPC
+  returns it, so nothing here can read it back. The Register the identity service
+  sent is read off the capture proxy in ``obligations/test_mcp_account_wire.py``,
+  which asserts the echoed digest there.
 - Which layer refused a payload that misses a published member. The identity
   adapter pre-checks it against the exchange's schema and the exchange enforces
   the same schema, but the service sends a tool error as text alone, so the two
@@ -56,20 +56,20 @@ import pytest
 
 from .conftest import StackURLs
 from .mcp_client import McpSession, ToolResult, mcp_session
-from .protocol_documents import manifest_at
+from .mcp_helpers import status_entry
+from .protocol_documents import published_registration
 from .seed import SeededFixture
+from .seed_accounts import REGISTRATION_DATA
 from .exchanges import (
     EXCHANGE_A_DOMAIN,
     EXCHANGE_B_DOMAIN,
     EXCHANGE_C_DOMAIN,
-    exchange_url,
 )
 
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
-# The two source markers fora_status puts on every entry. An agent reads this
-# field first, because it decides how much the rest of the entry is worth.
-_FROM_EXCHANGE = "exchange"
+# The source marker fora_status puts on an entry from the agent's own notes,
+# rather than from the Exchange (status_entry requires the Exchange's own).
 _FROM_LOCAL_HINT = "local_hint"
 
 
@@ -82,10 +82,8 @@ def _published_requirements(stack: StackURLs, domain: str) -> dict:
     it tells the agent to do. A copy of the schema here would still pass if the
     exchange stopped publishing one.
     """
-    manifest = manifest_at(exchange_url(stack, domain)).message
-    block = manifest.account_registration
-    schema: dict = (block.data_schema if block is not None else None) or {}
-    assert schema, f"{domain} publishes no registration schema: {manifest}"
+    schema, _digest = published_registration(stack, domain)
+    assert schema, f"{domain} publishes no registration schema"
     return schema
 
 
@@ -104,11 +102,7 @@ def _fields_for(schema: dict) -> dict[str, str]:
     payload nobody chose — but it is the opposite of what a reader would assume
     from "built from the schema", so it is stated rather than implied.
     """
-    values = {
-        "company_name": "Stoa Press",
-        "billing_email": "billing@stoa.example",
-        "vat_id": "DE811234567",
-    }
+    values = {**REGISTRATION_DATA, "vat_id": "DE811234567"}
     required = schema.get("required") or []
     missing = [member for member in required if member not in values]
     assert not missing, f"the suite has no value for required members {missing}"
@@ -192,10 +186,7 @@ async def test_register_and_status_across_three_exchanges(
             (EXCHANGE_B_DOMAIN, True),
             (EXCHANGE_C_DOMAIN, False),
         ):
-            entry = _entry_for(
-                _entries(await mcp.call("fora_status", {"exchange": domain})), domain
-            )
-            assert entry["source"] == _FROM_EXCHANGE, entry
+            entry = await status_entry(mcp, domain)
             assert entry["registered"] is want_registered, (
                 f"{domain} reports registered={entry['registered']}, want {want_registered}: {entry}"
             )
@@ -239,10 +230,7 @@ async def test_both_status_modes_carry_the_same_entry_shape(
             "fora_register",
             {"exchange": EXCHANGE_A_DOMAIN, "fields": {"company_name": "Stoa Press"}},
         )
-        named = _entry_for(
-            _entries(await mcp.call("fora_status", {"exchange": EXCHANGE_A_DOMAIN})),
-            EXCHANGE_A_DOMAIN,
-        )
+        named = await status_entry(mcp, EXCHANGE_A_DOMAIN)
         hint = _entry_for(_entries(await mcp.call("fora_status", {})), EXCHANGE_A_DOMAIN)
 
     assert set(named) == set(hint), (
@@ -251,6 +239,12 @@ async def test_both_status_modes_carry_the_same_entry_shape(
     assert named["source"] != hint["source"], (
         f"both modes marked their entry {named['source']!r}; the marker is what tells them apart"
     )
+    # The tool says it reports nothing about what an Exchange requires to register,
+    # so no member of either entry may carry a schema, terms or requirements.
+    for member in named:
+        assert not any(word in member for word in ("schema", "terms", "requirement")), (
+            f"fora_status carries {member!r}, which reports what an Exchange requires"
+        )
 
 
 async def test_an_exchange_domain_is_case_insensitive(
@@ -307,10 +301,7 @@ async def test_an_exchange_domain_is_case_insensitive(
         )
 
         # The other spelling still finds the same account.
-        named = _entry_for(
-            _entries(await mcp.call("fora_status", {"exchange": EXCHANGE_B_DOMAIN})),
-            EXCHANGE_B_DOMAIN,
-        )
+        named = await status_entry(mcp, EXCHANGE_B_DOMAIN)
         after = await _hint_domains(mcp)
 
     assert named["registered"] is True, f"the account opened as {upper} was not found: {named}"
@@ -361,10 +352,7 @@ async def test_register_is_refused_when_the_payload_misses_a_published_member(
     assert required, f"exchange-c's schema requires nothing, so nothing can be missing: {schema}"
 
     async with mcp_session(compose_stack, mcp_bearer) as mcp:
-        before = _entry_for(
-            _entries(await mcp.call("fora_status", {"exchange": EXCHANGE_C_DOMAIN})),
-            EXCHANGE_C_DOMAIN,
-        )
+        before = await status_entry(mcp, EXCHANGE_C_DOMAIN)
         assert before["registered"] is False, (
             f"exchange-c is reserved as a never-registered target and something "
             f"registered at it, so this test cannot tell a refusal from a no-op: {before}"
@@ -376,10 +364,7 @@ async def test_register_is_refused_when_the_payload_misses_a_published_member(
             {"exchange": EXCHANGE_C_DOMAIN, "fields": {"unrelated": "value"}},
         )
 
-        after = _entry_for(
-            _entries(await mcp.call("fora_status", {"exchange": EXCHANGE_C_DOMAIN})),
-            EXCHANGE_C_DOMAIN,
-        )
+        after = await status_entry(mcp, EXCHANGE_C_DOMAIN)
 
     # The exchange's own answer, fetched now. False the moment the refused
     # payload was signed and sent instead.

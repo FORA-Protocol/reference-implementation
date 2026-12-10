@@ -1,6 +1,6 @@
 # ADR-021 — How `billing_ref` (the account id) is generated and stored
 
-**Status:** Proposed (2026-07-09) · D5 amended and open question 1 resolved (2026-07-13) · D6 added (2026-07-13) · D6 partly superseded (2026-07-14)
+**Status:** Proposed (2026-07-09) · D5 amended and open question 1 resolved (2026-07-13) · D6 added (2026-07-13) · D6 partly superseded (2026-07-14) · D3 superseded by ADR-026 amendment (2026-10-30) S2
 **Amendment (2026-08-18):** The one denial reason this ADR wrote for both refusals became two.
 `DENIAL_REASON_BILLING_REF_INACTIVE` no longer exists: an agent with no `billing_ref` is denied
 `DENIAL_REASON_ACCOUNT_NOT_REGISTERED`, whose remedy is to call `Register`, and an account the SoR
@@ -97,6 +97,14 @@ because `billing_ref` is an account id, and the ledger only *uses* it — it doe
 Exchange gives the same new id to both the SoR (`OnRegister`) and the ledger (`EnsureAccount`).
 
 ### D3 — Kept as a new optional column on `fora.agents`, read on the request the Exchange already makes
+
+> **Superseded by ADR-026 amendment (2026-10-30) S2.** One deployment now hosts several seats, and an
+> agent registers with each seat separately. The `billing_ref` is no longer kept on the agent's row: it
+> is kept in `fora.agent_registrations`, one row per (seat, agent), together with the terms digest that
+> registration accepted. The paid path still reads it in the one query that loads the agent row, by
+> joining the selected seat's registration to it, so the "no extra read" property below still holds.
+> The `billing_ref` and `accepted_terms_digest` columns on `fora.agents` remain as copied, unused
+> columns. The text below records the original decision.
 
 The subdomain → `billing_ref` link is kept in the Exchange's own database, as a new **optional
 `billing_ref` column on the `fora.agents` table** — the table that already holds the agent's subdomain

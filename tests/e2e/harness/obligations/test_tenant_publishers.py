@@ -31,7 +31,6 @@ module passes again on a stack it has already run on (ADR-028 D7).
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
@@ -75,6 +74,7 @@ from ..defects import (
 from ..evidence_oracle import verify_evidence
 from ..exchanges import EXCHANGE_A_DOMAIN
 from ..fresh_agent import AgentFactory, FreshAgent
+from ..in_network import in_network
 from ..obligation_registry import Obligation, obligation
 from ..poll import poll_until
 from ..publisher_accounts import PublisherFactory, PublisherSession
@@ -154,7 +154,7 @@ def seat(
     compose_stack: StackURLs,
     seeded: SeededFixture,  # noqa: ARG001 — ordering: registration needs the seed's seat
 ) -> Iterator[Seat]:
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1" or not compose_stack.sites:
+    if not in_network() or not compose_stack.sites:
         pytest.skip("a fresh publisher signs in through the provider, in-network only")
     factory = PublisherFactory(compose_stack)
     yield Seat(
@@ -430,7 +430,7 @@ def test_each_publisher_opens_its_own_sale_and_not_the_others(
             detail.evidence,
             exchange=EXCHANGE_A_DOMAIN,
             exchange_origin=compose_stack.exchange,
-            agent_origin=f"http://{buyer.host}",
+            agent_origin=f"https://{buyer.host}",
         )
         assert verdict.holds, f"{tenant.name}'s own sale: {verdict}"
         foreign = page_answer(

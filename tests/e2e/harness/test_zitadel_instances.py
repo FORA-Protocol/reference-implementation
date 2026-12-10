@@ -31,7 +31,6 @@ signs up a new address, because the runner reuses the stack.
 
 from __future__ import annotations
 
-import os
 import re
 import secrets
 import uuid
@@ -43,7 +42,8 @@ import pytest
 from .conftest import StackURLs
 from .console_login import home_page, redirects_to_sign_in, sign_in
 from .identity_signup import BOB_USER, provider_login_page, provision_agent
-from .mailbox import Mailbox
+from .in_network import in_network
+from .mailbox import Mailbox, Message
 from .provider_login import (
     Browser,
     ProviderLoginError,
@@ -51,6 +51,7 @@ from .provider_login import (
     asks_for_password,
     asks_to_accept_terms,
     asset_url,
+    header_logo_urls,
     is_login_page,
     page_host,
     page_language,
@@ -61,7 +62,7 @@ from .provider_login import (
 
 pytestmark = [
     pytest.mark.skipif(
-        os.environ.get("FORA_E2E_IN_NETWORK") != "1",
+        not in_network(),
         reason="the provider is reachable only in-network (FORA_E2E_IN_NETWORK=1)",
     ),
     # ADR-008 D5 — declare stack-isolation contract.
@@ -75,7 +76,7 @@ PUBLISHERS = "FORA Publishers"
 # background differs per set: the light set is the email palette (the console's
 # panels), the dark set is the sign-in page.
 PALETTE = {
-    "primary": "rgb(79, 109, 245)",
+    "primary": "rgb(61, 88, 214)",
     "warn": "rgb(255, 138, 128)",
 }
 BACKGROUND = {":root": "rgb(18, 18, 26)", ".lgn-dark-theme": "rgb(10, 10, 15)"}
@@ -85,8 +86,8 @@ REFUSED_PASSWORD = "the password submit did not redirect"
 
 
 @pytest.fixture
-def mailbox(compose_stack: StackURLs) -> Mailbox:
-    return Mailbox(compose_stack.mailpit)
+def mailbox(compose_stack: StackURLs) -> Mailbox[Message]:
+    return Mailbox(compose_stack.mailpit, Message.from_api)
 
 
 def _new_address() -> str:
@@ -133,7 +134,7 @@ def test_a_developer_session_signs_nobody_in_at_the_console(identity_ready: Stac
 
 def test_one_address_holds_a_developer_and_a_publisher_account(
     identity_ready: StackURLs,
-    mailbox: Mailbox,
+    mailbox: Mailbox[Message],
 ) -> None:
     stack = identity_ready
     address = _new_address()
@@ -187,5 +188,12 @@ def test_each_instance_shows_its_own_side(identity_ready: StackURLs, language: s
                 assert f"--zitadel-color-{name}-500: {value}" in block.group(1), (theme, name)
         assert TEXT_COLOUR in css
 
-        logo = browser.fetch(asset_url(publisher_login, "policy/label/logo", attribute="src"))
-        assert logo.status == 200 and logo.content_type == "image/png", logo.content_type
+        # The pages are always dark and show the dark logo, the lockup as SVG;
+        # the emails show the light one, a PNG, because mail clients show no SVG.
+        logos = header_logo_urls(publisher_login)
+        for theme, content_type in (("dark", "image/svg+xml"), ("light", "image/png")):
+            logo = browser.fetch(logos[theme])
+            assert logo.status == 200 and logo.content_type == content_type, (
+                theme,
+                logo.content_type,
+            )

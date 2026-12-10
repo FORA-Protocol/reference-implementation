@@ -213,7 +213,10 @@ func TestTransactionEvidence_ReflectsAcceptedReport(t *testing.T) {
 	_, baseURL := startAdminServer(t, h, "127.0.0.0/8")
 
 	txID, billingID := executeTransactionFor(t, h, 100)
-	if _, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-evidence-1", txID, billingID, &forav1.Usage{ConsumedQuantity: 100}))); err != nil {
+	if _, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-evidence-1", txID, billingID, &forav1.Usage{ConsumedQuantity: 100})),
+	); err != nil {
 		t.Fatalf("report usage: %v", err)
 	}
 

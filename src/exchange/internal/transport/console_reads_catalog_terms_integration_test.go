@@ -142,8 +142,10 @@ func (p *publisherConsole) publisherTerms(t *testing.T, s seller) consoleapi.Pub
 	if bps, ok := body["fee_rate_bps"].(float64); ok {
 		out.FeeRateBps = int(bps)
 	}
-	if tol, ok := policy["quantity_tolerance"].(float64); ok {
-		out.ReportingPolicy.QuantityTolerance = tol
+	// A usage report is never refused for its quantity, so the terms carry no
+	// quantity tolerance to show: the key must be absent, not zero.
+	if tol, ok := policy["quantity_tolerance"]; ok {
+		t.Errorf("the publisher's terms carry a quantity_tolerance %v, want none", tol)
 	}
 	if w, ok := policy["window_seconds"].(float64); ok {
 		out.ReportingPolicy.WindowSeconds = int32(w)
@@ -163,7 +165,7 @@ func (p *publisherConsole) publisherTerms(t *testing.T, s seller) consoleapi.Pub
 // TestConsoleReads_TermsAreTheSeatDefaultsFilledIn sets the seat's rate
 // through the admin RPC and leaves its reporting policy empty. The publisher is
 // shown that rate and the policy the Exchange actually holds agents to: no
-// required fields, a 20% quantity tolerance, and a 24-hour window.
+// required fields and a 24-hour window.
 func TestConsoleReads_TermsAreTheSeatDefaultsFilledIn(t *testing.T) {
 	p := startPublisherConsole(t, 0)
 	admin, _ := p.h.adminSurface(t)
@@ -174,7 +176,7 @@ func TestConsoleReads_TermsAreTheSeatDefaultsFilledIn(t *testing.T) {
 	want := consoleapi.PublisherTerms{
 		FeeRateBps: 750, FeeRateSource: consoleapi.FeeRateSourceTenant,
 		ReportingPolicy: consoleapi.ReportingPolicy{
-			RequiredFields: []string{}, QuantityTolerance: 0.2, WindowSeconds: 86400,
+			RequiredFields: []string{}, WindowSeconds: 86400,
 		},
 	}
 	assertTerms(t, got, want)
@@ -191,9 +193,9 @@ func TestConsoleReads_TermsCarryTheSeatPolicyAndThePublisherOverride(t *testing.
 		RequiredFields: []string{"billing_id"}, QuantityTolerance: &tolerance, WindowSeconds: &window,
 	})
 	s := p.newSeller(t, "stoa")
-	// The deprecated quantity_tolerance set above is not read, so the seat keeps
-	// the default the console shows for a policy that states none.
-	policy := consoleapi.ReportingPolicy{RequiredFields: []string{"billing_id"}, QuantityTolerance: 0.2, WindowSeconds: 3600}
+	// The deprecated quantity_tolerance set above is accepted and ignored, so the
+	// terms the publisher reads carry no tolerance at all.
+	policy := consoleapi.ReportingPolicy{RequiredFields: []string{"billing_id"}, WindowSeconds: 3600}
 
 	assertTerms(t, p.publisherTerms(t, s), consoleapi.PublisherTerms{
 		FeeRateBps: e2eFeeBps, FeeRateSource: consoleapi.FeeRateSourceTenant, ReportingPolicy: policy,
@@ -211,8 +213,7 @@ func assertTerms(t *testing.T, got, want consoleapi.PublisherTerms) {
 			got.FeeRateBps, got.FeeRateSource, want.FeeRateBps, want.FeeRateSource)
 	}
 	g, w := got.ReportingPolicy, want.ReportingPolicy
-	if !slices.Equal(g.RequiredFields, w.RequiredFields) || g.QuantityTolerance != w.QuantityTolerance ||
-		g.WindowSeconds != w.WindowSeconds {
+	if !slices.Equal(g.RequiredFields, w.RequiredFields) || g.WindowSeconds != w.WindowSeconds {
 		t.Errorf("reporting policy = %+v, want %+v", g, w)
 	}
 }

@@ -160,7 +160,10 @@ func TestComp_UnmappedConstructsFlag(t *testing.T) {
 	}
 
 	client := h.signedCat(callerID, priv)
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{entry})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{entry})),
+	)
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}
@@ -208,7 +211,11 @@ func assertCompForaUnmapped(t *testing.T, o *forav1.Offer) {
 	}
 	got := stringList(unmappedVal)
 	if !slices.Equal(got, wantUnmapped) {
-		t.Errorf("comp.ext.fora_unmapped = %v, want %v (sorted, deduped; mapped commercial/US absent, result-based restriction:user_type present)", got, wantUnmapped)
+		t.Errorf(
+			"comp.ext.fora_unmapped = %v, want %v (sorted, deduped; mapped commercial/US absent, result-based restriction:user_type present)",
+			got,
+			wantUnmapped,
+		)
 	}
 
 	// CONFORMANCE: fora_unmapped under opaque Package.ext must not trip the oracle.

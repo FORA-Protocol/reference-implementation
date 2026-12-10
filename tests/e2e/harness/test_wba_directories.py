@@ -49,13 +49,12 @@ Surfaces: the directories' public https URLs; the Broker's Resolve and
 ExecuteTransaction for the arrange step; the edges' content URLs, and the Lambda
 runtime's invoke endpoint, for the fetch.
 
-In-network only: the capture proxy's https leg and the oracle sidecar publish no
-host port.
+In-network only: the stack's TLS front and the oracle sidecar publish no host
+port.
 """
 
 from __future__ import annotations
 
-import os
 import secrets
 from dataclasses import dataclass
 
@@ -69,6 +68,7 @@ from .e2e_catalog import SeededFixture
 from .edge_fetch import present
 from .exchanges import EXCHANGE_B_DOMAIN
 from .fresh_agent import FreshAgent
+from .in_network import in_network
 from .lambda_edge import (
     ARTICLE_PATH,
     PUBLISHER,
@@ -78,7 +78,7 @@ from .lambda_edge import (
     viewer_request_event,
 )
 from .obligation_registry import Obligation, obligation
-from .protocol_documents import wba_directory_at
+from .protocol_documents import plain_wba_directory_at
 from .stack_urls import StackURLs
 from .wba_conformance import (
     EXPECTED_JWK_ALG,
@@ -95,13 +95,13 @@ from .wba_oracle_ts import TSOracle
 
 pytestmark = [
     pytest.mark.skipif(
-        os.environ.get("FORA_E2E_IN_NETWORK") != "1",
-        reason="the capture proxy's https leg and the oracle sidecar are reachable only in-network",
+        not in_network(),
+        reason="the stack's TLS front and the oracle sidecar are reachable only in-network",
     ),
     pytest.mark.stack_isolation("shared-without-cleanup"),
 ]
 
-# Every participant directory the capture proxy serves over https. "agent"
+# Every participant directory served over https through the stack's TLS front. "agent"
 # stands for the agent subdomain this session signed up at the identity service,
 # known only at run time. The fixed identities share one key-directories service,
 # so each of their names is checked: the check verifies the response signature
@@ -146,8 +146,10 @@ def test_the_key_directories_service_serves_no_keys_under_its_own_name() -> None
     A request under any other name must not fall through to one of them: a
     verifier would then hold a key under a name the key does not belong to.
     """
+    # The service's own name is in no hosts file, so it reaches the service itself,
+    # which answers plain http.
     with pytest.raises(DocumentNotFoundError):
-        wba_directory_at(f"http://{KEY_DIRECTORIES_SERVICE}")
+        plain_wba_directory_at(f"http://{KEY_DIRECTORIES_SERVICE}")
 
 
 @pytest.mark.parametrize("host", _DIRECTORY_HOSTS)

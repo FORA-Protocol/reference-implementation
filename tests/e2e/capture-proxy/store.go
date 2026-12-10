@@ -30,13 +30,12 @@ type Record struct {
 	// Seq numbers the records in arrival order, from 1.
 	Seq  int64     `json:"seq"`
 	Time time.Time `json:"time"`
-	// Scheme is the leg the request arrived on: "http", or "https" on the TLS
-	// listener.
+	// Scheme is the scheme the client used, as the TLS front reports it.
 	Scheme string `json:"scheme"`
 	// Target is the Host the caller sent the request to, as host:port.
 	Target string `json:"target"`
-	// CallerAddress is the address the request came from, and CallerNames the
-	// names the network's DNS gives it: the caller's container.
+	// CallerAddress is the client's address, as the TLS front reports it, and
+	// CallerNames the names the network's DNS gives it: the caller's container.
 	CallerAddress string   `json:"caller_address"`
 	CallerNames   []string `json:"caller_names"`
 	Method        string   `json:"method"`
@@ -50,6 +49,11 @@ type Record struct {
 	MessageType   string          `json:"message_type,omitempty"`
 	Message       json.RawMessage `json:"message,omitempty"`
 	DecodeProblem string          `json:"decode_problem,omitempty"`
+	// Dropped says an armed fault dropped the request, so it was not forwarded.
+	Dropped bool `json:"dropped,omitempty"`
+	// Held says an armed fault held the request: it was forwarded once the
+	// hold's time was up, or never, if its caller gave up first.
+	Held bool `json:"held,omitempty"`
 }
 
 // size is what a record counts against maxRecordBytes.

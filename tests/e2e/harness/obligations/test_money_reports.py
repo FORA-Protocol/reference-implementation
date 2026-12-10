@@ -40,7 +40,6 @@ from ..catalog_calls import HOME_SEAT, accepted, contributor, fresh_entry
 from ..catalog_push import PRICING_MODEL_PER_UNIT, license_term
 from ..defects import (
     LATE_REPORT_ACCEPTED,
-    REPORT_REFUSED_FOR_QUANTITY,
     REUSED_REPORT_KEY_ANSWERED,
     USAGE_REPORT_REFUSAL_UNTYPED,
 )
@@ -324,20 +323,7 @@ def _push_metered(stack: StackURLs, *, rate: float, estimate: int | None) -> str
     return entry.uri
 
 
-def _file_whatever_quantity(agent: FreshAgent, report: UsageReport) -> None:
-    try:
-        _file(agent, report, EXCHANGE_A_DOMAIN)
-    except CallError as refused:
-        REPORT_REFUSED_FOR_QUANTITY.check(
-            refused.code != "invalid_argument",
-            f"a report of {report.usage.consumed_quantity if report.usage else None} was "
-            f"refused: {refused}",
-        )
-        raise
-
-
 @obligation(Obligation.MONEY_029)
-@REPORT_REFUSED_FOR_QUANTITY.mark
 def test_a_report_is_accepted_whatever_quantity_it_reports(
     compose_stack: StackURLs,
     seeded: SeededFixture,  # noqa: ARG001 — ordering: the seed registers the catalog contributor
@@ -356,10 +342,12 @@ def test_a_report_is_accepted_whatever_quantity_it_reports(
             _buy(fresh_agent, uri, EXCHANGE_A_DOMAIN),
             _buy(fresh_agent, uri, EXCHANGE_A_DOMAIN),
         )
-        _file_whatever_quantity(
-            fresh_agent, _report(above, exchange=EXCHANGE_A_DOMAIN, quantity=100)
+        _file(
+            fresh_agent, _report(above, exchange=EXCHANGE_A_DOMAIN, quantity=100), EXCHANGE_A_DOMAIN
         )
-        _file_whatever_quantity(fresh_agent, _report(below, exchange=EXCHANGE_A_DOMAIN, quantity=1))
+        _file(
+            fresh_agent, _report(below, exchange=EXCHANGE_A_DOMAIN, quantity=1), EXCHANGE_A_DOMAIN
+        )
 
 
 @obligation(Obligation.MONEY_030)
@@ -392,7 +380,6 @@ def test_a_window_change_applies_only_to_obligations_minted_after_it(
 
 
 @obligation(Obligation.MONEY_029)
-@REPORT_REFUSED_FOR_QUANTITY.mark
 def test_a_report_without_an_estimate_is_accepted_whatever_quantity_it_reports(
     compose_stack: StackURLs,
     seeded: SeededFixture,  # noqa: ARG001 — ordering: the seed registers the catalog contributor
@@ -406,4 +393,4 @@ def test_a_report_without_an_estimate_is_accepted_whatever_quantity_it_reports(
     uri = _push_metered(compose_stack, rate=0.10, estimate=None)
     fresh_agent.fund(EXCHANGE_A_DOMAIN)
     item = _buy(fresh_agent, uri, EXCHANGE_A_DOMAIN)
-    _file_whatever_quantity(fresh_agent, _report(item, exchange=EXCHANGE_A_DOMAIN, quantity=3))
+    _file(fresh_agent, _report(item, exchange=EXCHANGE_A_DOMAIN, quantity=3), EXCHANGE_A_DOMAIN)

@@ -18,13 +18,17 @@ func TestHelperMain(t *testing.T) { testutil.RunMainAsHelper(t, main) }
 // says what each case can observe on this boot path.
 func TestLogLevelSetting(t *testing.T) {
 	t.Parallel()
-	testutil.AssertLogLevelContract(t, testutil.LogLevelContract{
-		Command: func(ctx context.Context) *exec.Cmd {
-			return exec.CommandContext(ctx, os.Args[0])
-		},
-		Helper:    "TestHelperMain",
-		Var:       "BROKER_LOG_LEVEL",
-		ExitEvent: "broker.exit",
-		DSNVar:    "BROKER_DSN",
-	})
+	testutil.AssertLogLevelContract(t, testutil.LogLevelContract{Boot: brokerBoot, Var: "BROKER_LOG_LEVEL"})
+}
+
+// brokerBoot runs the Broker's main() in a child for a boot test.
+var brokerBoot = testutil.Boot{
+	Command: func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0])
+	},
+	Helper:    "TestHelperMain",
+	ExitEvent: "broker.exit",
+	DSNVar:    "BROKER_DSN",
+	// The identity key is read before the database, so every child has one.
+	Required: []string{"BROKER_ED25519_SEED=" + testIdentitySeed},
 }

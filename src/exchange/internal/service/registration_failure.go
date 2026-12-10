@@ -11,8 +11,8 @@ import (
 // registrationFailureByKind maps the Exchange's registration-refusal kinds onto
 // the canonical proto RegistrationFailureReason vocabulary (ADR-019). Only kinds
 // that represent a refused registration appear here; every other Register
-// failure — the payload bounds, an unseeded default tenant, a SoR, ledger or
-// internal fault — is absent and carries only a transport code plus the shared
+// failure — the payload bounds, a seat that may not take new business, a SoR,
+// ledger or internal fault — is absent and carries only a transport code plus the shared
 // reasonless ErrorDetail envelope.
 //
 // This is the SINGLE source of truth for the registration-failure vocabulary,

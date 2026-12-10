@@ -21,6 +21,7 @@ import (
 func TestTigerBeetleAuthorize_NotRepresentableAmount(t *testing.T) {
 	adapter, _ := newTBAdapter("notrepr", time.Minute)
 	_, err := adapter.Authorize(context.Background(), billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "0.000000001", "USD"), Quantity: 1,
 		IdempotencyKey: "notrepr", ResourceOwnerID: confResourceOwner,
 	})

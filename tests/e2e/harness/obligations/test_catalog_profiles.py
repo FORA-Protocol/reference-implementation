@@ -292,7 +292,7 @@ def test_the_broker_answers_an_unknown_critical_ext_key_unknown_critical_extensi
 
 def _track(name: str) -> str:
     """A track of the music publisher's feed, which the Broker's catalog search indexes."""
-    return f"http://{DEMO_MUSIC_DOMAIN}/tracks/{name}.mp3"
+    return f"https://{DEMO_MUSIC_DOMAIN}/tracks/{name}.mp3"
 
 
 def _music_search(agent: FreshAgent, **fields: Any) -> Any:

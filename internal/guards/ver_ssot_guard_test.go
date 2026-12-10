@@ -154,6 +154,14 @@ var omissionAllowlist = map[string]string{
 	"src/broker/internal/xclient/pool_constructor_test.go": "empty query handed to a deliberately short-circuited transport; the call is expected to fail",
 }
 
+// omissionAllowlistCeiling is the size omissionAllowlist may not exceed. Lower
+// it with the change that removes an entry; never raise it.
+const omissionAllowlistCeiling = 2
+
+// literalAllowlistCeiling is the size literalAllowlist may not exceed, on the
+// same rule.
+const literalAllowlistCeiling = 2
+
 // literalAllowlist names the files whose bare Ver literals are not stamps. Only
 // this guard qualifies: its own meta-cases have to spell the offending form to
 // prove the matcher sees it.
@@ -344,10 +352,11 @@ func TestVerIsNeverOmitted(t *testing.T) {
 	}
 }
 
-// TestVerAllowlistEntriesAreUsedAndNecessary fails when an entry in EITHER
-// allowlist names a file that no longer exists, or one the check it exempts would
-// not flag anyway. Without this an entry outlives its cause and quietly exempts a
-// file that later starts authoring messages.
+// TestVerAllowlistEntriesAreUsedAndNecessary holds EITHER allowlist to the
+// shared exemption rules (assertExemptionsOnlyShrink): no more than its
+// ceiling, a reason on each entry, a file that exists, and one the check it
+// exempts would still flag. Without this an entry outlives its cause and
+// quietly exempts a file that later starts authoring messages.
 func TestVerAllowlistEntriesAreUsedAndNecessary(t *testing.T) {
 	t.Parallel()
 
@@ -355,35 +364,16 @@ func TestVerAllowlistEntriesAreUsedAndNecessary(t *testing.T) {
 	messages := verBearingMessages(t)
 	fset := token.NewFileSet()
 
-	for rel, reason := range literalAllowlist {
-		if reason == "" {
-			t.Errorf("%s: literal-allowlisted with no reason", rel)
-		}
-		src, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
-			t.Errorf("%s: literal-allowlisted but unreadable (%v) — drop the entry if the file is gone", rel, err)
-			continue
-		}
-		if countVerLiteral(string(src)) == 0 {
-			t.Errorf("%s: literal-allowlisted but carries no bare Ver literal — "+
-				"the entry is no longer necessary and should be dropped", rel)
-		}
-	}
-
-	for rel, reason := range omissionAllowlist {
-		if reason == "" {
-			t.Errorf("%s: allowlisted with no reason", rel)
-		}
-		file, err := parser.ParseFile(fset, filepath.Join(root, rel), nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Errorf("%s: allowlisted but unreadable (%v) — drop the entry if the file is gone", rel, err)
-			continue
-		}
-		if len(verOmissionSites(file, messages)) == 0 {
-			t.Errorf("%s: allowlisted but the check would not flag it — the entry is "+
-				"no longer necessary and should be dropped", rel)
-		}
-	}
+	assertExemptionsOnlyShrink(t, "literalAllowlist", literalAllowlist, literalAllowlistCeiling,
+		func(rel string) bool {
+			src, err := os.ReadFile(filepath.Join(root, rel))
+			return err == nil && countVerLiteral(string(src)) > 0
+		})
+	assertExemptionsOnlyShrink(t, "omissionAllowlist", omissionAllowlist, omissionAllowlistCeiling,
+		func(rel string) bool {
+			file, err := parser.ParseFile(fset, filepath.Join(root, rel), nil, parser.SkipObjectResolution)
+			return err == nil && len(verOmissionSites(file, messages)) > 0
+		})
 }
 
 // TestVerLiteralMatcher_MetaTests pins the literal matcher itself: a bare

@@ -96,7 +96,9 @@ const discoverCore = "Find licensable offers for one or more URLs, or by a free-
 	"Returns one group per requested URL, each carrying that URL's offers. A query returns " +
 	"one group per resource it matched, best match first; whether a query can match " +
 	"anything depends on how the Broker is configured, and a query that matches nothing " +
-	"comes back with a reason. A URL with nothing licensable comes back as an empty group " +
+	"comes back with a reason. A search returns a bounded number of resources, best first, " +
+	"and says nothing about the ones past that bound: to see others, narrow the search. " +
+	"A URL with nothing licensable comes back as an empty group " +
 	"with a reason, never silently dropped. When URLs are given, the URLs are used and " +
 	"the query and search_filters are not. Pass an offer back unchanged to license it. " +
 	"search_filters narrows a search with required constraints, with or without a query. " +
@@ -118,16 +120,25 @@ const discoverSchemaKeys = "The search_filters keys this deployment applies, and
 const discoverMusicKeys = "Whether the Broker applies search_filters depends on its configured " +
 	"catalog search: a Broker whose search does not apply them refuses the request as " +
 	"unimplemented. " +
-	"fora-music-v1 keys: music.isrc (a 12-character upper-case ISRC without hyphens, " +
-	"or an array of them); music.genre, music.mood, music.instruments, music.suitable_for " +
-	"(a lower-case label or an array of labels); music.energy (low, medium or high, or an " +
-	"array of them); music.vocals (true or false); music.bpm_range and " +
-	"music.duration_seconds_range (a string \"MIN-MAX\", \"MIN-\" or \"-MAX\", " +
-	"inclusive, e.g. \"90-120\"). An array means any of its values; every key must " +
-	"match. A key the profile does not define is ignored by the tag-based search, and " +
-	"by a Broker with no catalog search, which refuses only the profile's own keys. With " +
-	"the tag-based search and a query: BPM and duration ranges in the query " +
-	"are intersected with the filter ranges, and tracks the query excludes are removed. " +
-	"If some filtered tracks match the query's wanted tags, only those matching the most " +
-	"of them are returned; otherwise every track that passes the filters and the " +
-	"query's exclusions and ranges is returned."
+	"fora-music-v1 keys. Exact identifiers, each one value or an array of them: music.isrc " +
+	"(12 upper-case characters without hyphens), music.upc (12 to 14 digits), music.grid " +
+	"(18 characters without hyphens), music.iswc (T and 10 digits). Lower-case labels, each " +
+	"a label or an array of labels: music.genre, music.subgenres, music.mood, " +
+	"music.themes, music.instruments, music.suitable_for. music.energy: low, medium or high, " +
+	"or an array of them. music.parental_warning: explicit, explicit_edited or " +
+	"not_explicit, or an array of them. music.label: a record label name, matched " +
+	"ignoring case, or an array of names. music.language: a BCP 47 tag, matched ignoring " +
+	"case, where \"pt\" also matches \"pt-BR\"; or an array of tags. music.vocals and " +
+	"music.contains_ai: true or false. music.bpm_range and music.duration_seconds_range: a " +
+	"string \"MIN-MAX\", \"MIN-\" or \"-MAX\", inclusive, e.g. \"90-120\". " +
+	"music.release_date_range: \"START/END\", \"START/\" or \"/END\" with dates YYYY, " +
+	"YYYY-MM or YYYY-MM-DD, e.g. \"2015/2019\"; the separator is \"/\", and a year or " +
+	"month covers its whole period. An array means any of its values; every key must " +
+	"match, and a track without the field does not match. A key the profile does not " +
+	"define is ignored by the tag-based search, and by a Broker with no catalog search, " +
+	"which refuses only the profile's own keys. With the tag-based search, an artist or a " +
+	"track title named in the query restricts the result to that artist's tracks or that " +
+	"track. Tracks are ranked by how many of the query's wanted attributes they match, " +
+	"then by URL; tracks the query excludes are removed, and BPM and duration ranges in " +
+	"the query are intersected with the filter ranges. When a search returns as many " +
+	"tracks as it can, add search_filters to narrow it."

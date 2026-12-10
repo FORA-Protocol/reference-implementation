@@ -33,7 +33,7 @@ pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 
 # epicurus: PER_UNIT 0.0001/characters USD; individual; geo[US,GB].
-_RESOURCE_URI = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
+_RESOURCE_URI = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
 _EXPECTED_RATE = 0.0001
 _CURRENCY = "USD"
 

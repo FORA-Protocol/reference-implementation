@@ -1,6 +1,6 @@
 # ADR-022 — Exchange Admin Transport Plane
 
-**Status:** Accepted
+**Status:** Accepted; **amended 2026-11-20** — the usage-report quantity tolerance is retired: `quantity_tolerance` is accepted and ignored, and nothing stores a tolerance. See the [Amendment (2026-11-20)](#amendment-2026-11-20--the-quantity-tolerance-is-retired) section.
 
 ---
 
@@ -134,6 +134,24 @@ off the public ingress — are **deployment-side work, out of scope here**. **mT
 (dropped from the v1 auth model). *Handoff caveat:* if the admin port is ever fronted with
 a proxy, `RemoteAddr`
 becomes the proxy address and the allowlist goes vacuous — bind directly, do not front.
+
+## Amendment (2026-11-20) — the quantity tolerance is retired
+
+The pinned protocol never refuses a usage report for its quantity: the reported quantity
+is unrestricted, and `fora.admin.v1.ReportingPolicy.quantity_tolerance` is deprecated,
+"accepted and ignored". The Exchange follows it:
+
+- `SetReportingPolicy` accepts `quantity_tolerance` and ignores it: it is not stored,
+  audited or echoed. Its `[0, 1]` bound in §1 stays, as a wire rule of the deprecated field
+  that the validating interceptor still enforces.
+- §7's clause that `quantity_tolerance = 0` means exact match no longer applies: no
+  setting makes the Exchange refuse a report for its quantity. The rest of §7, full-replace
+  semantics, stands.
+- No reporting obligation stores a tolerance; migration 000060 drops
+  `reporting_obligations.quantity_tolerance`. The obligation keeps the estimate the agent
+  bought under, beside the quantity it reports.
+
+Everything else in this ADR stands.
 
 ## Consequences
 

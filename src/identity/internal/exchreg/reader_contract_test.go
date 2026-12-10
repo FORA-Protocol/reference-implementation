@@ -64,9 +64,8 @@ func TestResolveRegistrationRequirements_EveryRefusalCarriesBothVocabularies(t *
 			arrange: func(t *testing.T) (*exchreg.Reader, string) {
 				origin := exchangeServing(t, testutil.FullRegistration)
 				reader, err := exchreg.New(exchreg.Config{
-					Fetch:  rwtestutil.Client(),
-					Scheme: "http",
-					Allow:  func(string) bool { return false },
+					Fetch: rwtestutil.Client(),
+					Allow: func(string) bool { return false },
 				})
 				if err != nil {
 					t.Fatalf("exchreg.New: %v", err)

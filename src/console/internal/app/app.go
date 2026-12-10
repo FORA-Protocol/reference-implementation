@@ -6,7 +6,6 @@ package app
 import (
 	"crypto/ed25519"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/exchangeclient"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/setup"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/web"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/wizard"
 )
@@ -58,6 +58,10 @@ type Config struct {
 	// DashboardPageSize is how many rows a dashboard list page shows. Zero is
 	// dashboard.DefaultPageSize, the Exchange's own default page.
 	DashboardPageSize int
+	// Tenants selects the tenant of every request from its Host. It is
+	// required: every route except the health check and the key directory
+	// runs behind it.
+	Tenants *tenant.Map
 }
 
 // SiteReader is what the console needs from a reader of publishers' sites. It
@@ -81,6 +85,9 @@ func Build(cfg Config) (http.Handler, error) {
 	if cfg.Exchange == nil {
 		return nil, errors.New("app: an Exchange client is required")
 	}
+	if cfg.Tenants == nil {
+		return nil, errors.New("app: a tenant map is required")
+	}
 	if len(cfg.SigningKey) != ed25519.PrivateKeySize {
 		return nil, errors.New("app: the console's Ed25519 signing key is required")
 	}
@@ -102,8 +109,7 @@ func Build(cfg Config) (http.Handler, error) {
 		return nil, err
 	}
 	signin, err := auth.New(auth.Config{
-		Upstream:     cfg.Upstream,
-		PublicOrigin: cfg.PublicOrigin,
+		Upstream: cfg.Upstream,
 		RenderSignedOut: func(w http.ResponseWriter, r *http.Request) {
 			renderer.RenderMessage(w, r, http.StatusOK, "Signed out",
 				"You are signed out.", auth.LoginPath, "Sign in")
@@ -128,32 +134,28 @@ func Build(cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	protect, err := crossOriginProtection(cfg.PublicOrigin, renderer)
-	if err != nil {
-		return nil, err
-	}
-	return reqctx.RequestIDMiddleware(cfg.Logger, protect.Handler(routes(signin, h, directory))), nil
+	protect := crossOriginProtection(renderer)
+	return reqctx.RequestIDMiddleware(cfg.Logger, protect.Handler(routes(signin, h, directory, cfg.Tenants))), nil
 }
 
 // consoleHandlers wires the service layer and the transports over it: the
 // console's own pages, the read of the account's registrations in front of
-// them, the dashboard's pages, and the wizard's JSON routes.
+// them, the dashboard's pages, the wizard's JSON routes, and the static files.
 func consoleHandlers(cfg Config, renderer *web.Renderer, clk clock.Clock) (handlers, error) {
 	bundles := setup.NewBuilder(cfg.Deployment, cfg.Pages, cfg.Exchange)
 	svc, err := wizard.New(wizard.Config{
-		Registry:       cfg.Exchange,
-		Bundles:        bundles,
-		Detector:       cfg.Detector,
-		Pages:          cfg.Pages,
-		SupportEmail:   cfg.Deployment.SupportEmail,
-		DefaultRate:    cfg.DefaultRate,
-		ExchangeDomain: cfg.Deployment.ExchangeDomain,
+		Registry:     cfg.Exchange,
+		Bundles:      bundles,
+		Detector:     cfg.Detector,
+		Pages:        cfg.Pages,
+		SupportEmail: cfg.Deployment.SupportEmail,
+		DefaultRate:  cfg.DefaultRate,
 	})
 	if err != nil {
 		return handlers{}, err
 	}
 	resumer := wizard.NewResumer(svc)
-	sites := wizard.NewSites(cfg.Exchange, bundles, cfg.Deployment.ExchangeDomain)
+	sites := wizard.NewSites(cfg.Exchange, bundles)
 	dash := dashboard.NewService(cfg.Exchange.Reads(), clk, cfg.DashboardPageSize)
 	pages, err := web.New(web.Config{
 		Renderer:  renderer,
@@ -177,7 +179,11 @@ func consoleHandlers(cfg Config, renderer *web.Renderer, clk clock.Clock) (handl
 	if err != nil {
 		return handlers{}, err
 	}
-	return handlers{pages: pages, registrations: registrations, dash: dashPages, api: api}, nil
+	static, err := web.NewStaticHandler()
+	if err != nil {
+		return handlers{}, err
+	}
+	return handlers{pages: pages, registrations: registrations, dash: dashPages, api: api, static: static}, nil
 }
 
 // crossOriginProtection refuses every state-changing request a browser sends
@@ -191,16 +197,14 @@ func consoleHandlers(cfg Config, renderer *web.Renderer, clk clock.Clock) (handl
 // them on every cross-origin POST, so such a request is either not from a
 // browser or from this console's own origin.
 //
-// The console's own public origin is trusted explicitly. Behind a proxy that
-// rewrites the Host header, an older browser's Origin would otherwise not match
-// the Host the console sees, and the publisher's own pages would be refused.
-func crossOriginProtection(publicOrigin string, renderer *web.Renderer) (*http.CrossOriginProtection, error) {
+// No origin is trusted beyond the request's own Host. The console serves every
+// tenant from one process and selects the tenant from the Host, so the proxy
+// must pass the Host through unchanged, and an Origin naming another tenant's
+// hostname is refused like any other site. A trusted origin would be trusted
+// on every hostname, so one tenant's pages could change another tenant's
+// records.
+func crossOriginProtection(renderer *web.Renderer) *http.CrossOriginProtection {
 	protect := http.NewCrossOriginProtection()
-	if publicOrigin != "" {
-		if err := protect.AddTrustedOrigin(publicOrigin); err != nil {
-			return nil, fmt.Errorf("app: the console's public origin: %w", err)
-		}
-	}
 	protect.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, web.APIPrefix) {
 			web.APICrossOrigin(w, r)
@@ -209,7 +213,7 @@ func crossOriginProtection(publicOrigin string, renderer *web.Renderer) (*http.C
 		renderer.RenderMessage(w, r, http.StatusForbidden, "Refused",
 			"That request came from another site, so nothing was changed.", web.DomainsPath, "Back to your domains")
 	}))
-	return protect, nil
+	return protect
 }
 
 // healthz answers the container probe. It reports that the process is serving,

@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // The endpoint is stateless: every POST is served on its own, with no session
@@ -22,62 +20,6 @@ const newProtocol = "2026-07-28"
 // legacyVersions are the MCP versions older than the stateless one that the
 // endpoint still serves.
 var legacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
-
-// TestProtocolMatrix_EveryToolAnswersOnEverySupportedVersion lists the tools and
-// calls all five on each supported version. A legacy version is driven twice:
-// through the SDK client, which opens with initialize, and as bare POSTs with no
-// handshake. The stateless version is driven through the SDK client, which opens
-// with server/discover, and as bare POSTs carrying only per-request metadata.
-func TestProtocolMatrix_EveryToolAnswersOnEverySupportedVersion(t *testing.T) {
-	for _, v := range legacyVersions {
-		t.Run(v+"/initialize", func(t *testing.T) { assertEveryToolAnswers(t, v, true) })
-		t.Run(v+"/no-handshake", func(t *testing.T) { assertEveryToolAnswers(t, v, false) })
-	}
-	t.Run(newProtocol+"/discover", func(t *testing.T) { assertEveryToolAnswers(t, newProtocol, true) })
-	t.Run(newProtocol+"/no-handshake", func(t *testing.T) { assertEveryToolAnswers(t, newProtocol, false) })
-}
-
-func assertEveryToolAnswers(t *testing.T, version string, viaSDK bool) {
-	f := newFixture(t)
-	calls := armEveryTool(t, f)
-	a := f.provision(t, "dev-one")
-
-	var c mcpClient = &rawClient{f: f, bearer: a.Token, version: version}
-	if viaSDK {
-		session := f.connectVia(t, bearerTransport{token: a.Token}, version)
-		if got := session.InitializeResult().ProtocolVersion; got != version {
-			t.Fatalf("the session negotiated %q, want %q", got, version)
-		}
-		c = sdkClient{session}
-	}
-
-	want := make([]string, 0, len(calls))
-	for _, call := range calls {
-		want = append(want, call.name)
-	}
-	got := c.tools(t)
-	slices.Sort(want)
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Errorf("tools/list = %v, want %v", got, want)
-	}
-
-	for _, call := range calls {
-		var out struct {
-			RequestID string `json:"request_id"`
-		}
-		if err := json.Unmarshal(c.call(t, call.name, call.args), &out); err != nil {
-			t.Fatalf("%s: decode result: %v", call.name, err)
-		}
-		if out.RequestID == "" {
-			t.Errorf("%s returned no request_id", call.name)
-		}
-	}
-	if n := len(f.exchange.Calls()); n == 0 {
-		t.Error("no call reached the Exchange; the tools answered without doing their work")
-	}
-	assertNoBearerLeaked(t, f.broker, f.exchange, f.issuer)
-}
 
 // TestDiscover_AdvertisesEverySupportedVersionAndTheTools sends the stateless
 // protocol's server/discover, which a 2026-07-28 client calls before anything
@@ -178,45 +120,6 @@ func TestTransport_RefusesAnUnsupportedProtocolVersion(t *testing.T) {
 	}
 }
 
-// mcpClient is the two ways these tests speak MCP: the SDK client, and bare POSTs.
-type mcpClient interface {
-	tools(t *testing.T) []string
-	// call runs one tool, fails the test if the tool reported an error, and
-	// returns its structured result.
-	call(t *testing.T, name string, args map[string]any) json.RawMessage
-}
-
-type sdkClient struct{ session *mcpsdk.ClientSession }
-
-func (c sdkClient) tools(t *testing.T) []string {
-	t.Helper()
-	res, err := c.session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	names := make([]string, 0, len(res.Tools))
-	for _, tool := range res.Tools {
-		names = append(names, tool.Name)
-	}
-	return names
-}
-
-func (c sdkClient) call(t *testing.T, name string, args map[string]any) json.RawMessage {
-	t.Helper()
-	res, err := c.session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: name, Arguments: args})
-	if err != nil {
-		t.Fatalf("call %s: %v", name, err)
-	}
-	if res.IsError {
-		t.Fatalf("call %s reported an error: %s", name, textOf(res))
-	}
-	raw, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		t.Fatalf("marshal %s result: %v", name, err)
-	}
-	return raw
-}
-
 // rawClient speaks MCP as bare JSON-RPC POSTs at one protocol version: no
 // initialize, no session id. On the stateless version each request carries the
 // per-request metadata that version requires instead of a handshake.
@@ -225,40 +128,6 @@ type rawClient struct {
 	bearer  string
 	version string
 	n       int
-}
-
-func (c *rawClient) tools(t *testing.T) []string {
-	t.Helper()
-	var res struct {
-		Tools []struct {
-			Name string `json:"name"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(c.rpc(t, "tools/list", nil), &res); err != nil {
-		t.Fatalf("decode tools/list: %v", err)
-	}
-	names := make([]string, 0, len(res.Tools))
-	for _, tool := range res.Tools {
-		names = append(names, tool.Name)
-	}
-	return names
-}
-
-func (c *rawClient) call(t *testing.T, name string, args map[string]any) json.RawMessage {
-	t.Helper()
-	var res struct {
-		IsError           bool            `json:"isError"`
-		StructuredContent json.RawMessage `json:"structuredContent"`
-		Content           json.RawMessage `json:"content"`
-	}
-	raw := c.rpc(t, "tools/call", map[string]any{"name": name, "arguments": args})
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("decode %s result: %v", name, err)
-	}
-	if res.IsError {
-		t.Fatalf("call %s reported an error: %s", name, res.Content)
-	}
-	return res.StructuredContent
 }
 
 // rpc sends one request and returns its result. It fails the test on any HTTP

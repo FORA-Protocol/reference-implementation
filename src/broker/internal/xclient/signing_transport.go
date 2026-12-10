@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/FORA-Protocol/protocol/sdk/go/core"
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/configuredfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraauth"
 )
 
@@ -38,7 +38,7 @@ type relayKeyFile struct {
 // derived pubkey). The relay's keyid is the RFC 7638 thumbprint of the derived
 // public key; any kid in the file is ignored.
 func LoadRelayKey(path string) (*RelayKey, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // operator-controlled path
+	data, err := configuredfile.Read(path)
 	if err != nil {
 		return nil, fmt.Errorf("xclient: read broker relay key %s: %w", path, err)
 	}

@@ -89,8 +89,20 @@ func TestSearch_ParamsContract(t *testing.T) {
 			map[string]any{"news.language": "el"},
 			`{"id":"fora-catalog","params":{"query":"central bank","limit":10,"filters":{"news":{"language":"el"}}}}`,
 		},
-		{"empty filters are no filters member", false, "q", map[string]any{}, `{"id":"fora-catalog","params":{"query":"q","limit":10}}`},
-		{"a template file is sent as source", true, "q", nil, `{"source":"{\"size\":\"{{limit}}\"}","params":{"query":"q","limit":10}}`},
+		{
+			"empty filters are no filters member",
+			false,
+			"q",
+			map[string]any{},
+			`{"id":"fora-catalog","params":{"query":"q","limit":10}}`,
+		},
+		{
+			"a template file is sent as source",
+			true,
+			"q",
+			nil,
+			`{"source":"{\"size\":\"{{limit}}\"}","params":{"query":"q","limit":10}}`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,7 +175,12 @@ func TestSearch_HitPath(t *testing.T) {
 		ok   bool
 	}{
 		{"_source.url", "_source.url", map[string]any{"_source": map[string]any{"url": urlA}}, true},
-		{"a projected field is an array", "fields.url", map[string]any{"fields": map[string]any{"url": []any{urlA, urlB}}}, true},
+		{
+			"a projected field is an array",
+			"fields.url",
+			map[string]any{"fields": map[string]any{"url": []any{urlA, urlB}}},
+			true,
+		},
 		{"a nested object", "_source.links.canonical", map[string]any{
 			"_source": map[string]any{"links": map[string]any{"canonical": urlA}},
 		}, true},
@@ -177,7 +194,12 @@ func TestSearch_HitPath(t *testing.T) {
 		{"null", "_source.url", map[string]any{"_source": map[string]any{"url": nil}}, false},
 		{"a bare path", "_source.url", map[string]any{"_source": map[string]any{"url": "/articles/a"}}, false},
 		{"no scheme", "_source.url", map[string]any{"_source": map[string]any{"url": "publisher.example/a"}}, false},
-		{"not a URL", "_source.url", map[string]any{"_source": map[string]any{"url": "https://publisher.example/%zz"}}, false},
+		{
+			"not a URL",
+			"_source.url",
+			map[string]any{"_source": map[string]any{"url": "https://publisher.example/%zz"}},
+			false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -246,7 +268,12 @@ func TestSearch_Results(t *testing.T) {
 func TestSearch_HitPastTheLimitIsNotRead(t *testing.T) {
 	t.Parallel()
 	es := essearchtest.NewServer(t)
-	es.Script(essearchtest.Reply{URLs: []string{urlA}, Hits: []map[string]any{{"_id": "bad", "_source": map[string]any{"url": 42}}}})
+	es.Script(
+		essearchtest.Reply{
+			URLs: []string{urlA},
+			Hits: []map[string]any{{"_id": "bad", "_source": map[string]any{"url": 42}}},
+		},
+	)
 	cfg := es.Config()
 	cfg.Limit = 1
 	got, err := newSearcher(t, cfg).Search(context.Background(), "q", none)
@@ -260,7 +287,13 @@ func TestSearch_ForeignFiltersAreRefused(t *testing.T) {
 	t.Parallel()
 	es := essearchtest.NewServer(t)
 	for name, f := range map[string]catalogsearch.Filters{"another vocabulary's value": foreign{}, "no value": nil} {
-		if _, err := newSearcher(t, es.Config()).Search(context.Background(), "q", f); !errors.Is(err, catalogsearch.ErrForeignFilters) {
+		if _, err := newSearcher(
+			t,
+			es.Config(),
+		).Search(context.Background(), "q", f); !errors.Is(
+			err,
+			catalogsearch.ErrForeignFilters,
+		) {
 			t.Errorf("%s: err = %v, want catalogsearch.ErrForeignFilters", name, err)
 		}
 	}
@@ -380,7 +413,11 @@ func TestSearch_FailuresAreUnavailable(t *testing.T) {
 		{"an empty object", essearchtest.Reply{RawBody: `{}`}, "not a search result"},
 		{"no hit list", essearchtest.Reply{RawBody: `{"_shards":{"failed":0},"hits":{}}`}, "not a search result"},
 		{"no shard report", essearchtest.Reply{RawBody: `{"hits":{"hits":[]}}`}, "not a search result"},
-		{"a body over the read cap", essearchtest.Reply{RawBody: `{"pad":"` + strings.Repeat("x", 1<<20) + `"}`}, "over 1 MiB"},
+		{
+			"a body over the read cap",
+			essearchtest.Reply{RawBody: `{"pad":"` + strings.Repeat("x", 1<<20) + `"}`},
+			"over 1 MiB",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

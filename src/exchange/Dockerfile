@@ -70,7 +70,11 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
       -o /out/exchange ./src/exchange/cmd/server \
  && go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
-      -o /out/fora-import ./src/exchange/cmd/fora-import
+      -o /out/fora-import ./src/exchange/cmd/fora-import \
+ && go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
+      -o /out/fora-seat ./src/exchange/cmd/fora-seat \
+ && go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
+      -o /out/fora-migrate ./src/exchange/cmd/fora-migrate
 
 # The e2e stack's binaries: the server built with the e2e tag, which compiles in
 # the control service. Only the `e2e` target below copies from this stage.
@@ -81,7 +85,11 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -p ${GO_BUILD_P} -tags e2e -trimpath -ldflags="-s -w" \
       -o /out/exchange ./src/exchange/cmd/server \
  && go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
-      -o /out/fora-import ./src/exchange/cmd/fora-import
+      -o /out/fora-import ./src/exchange/cmd/fora-import \
+ && go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
+      -o /out/fora-seat ./src/exchange/cmd/fora-seat \
+ && go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
+      -o /out/fora-migrate ./src/exchange/cmd/fora-migrate
 
 FROM gcr.io/distroless/base-debian12:nonroot AS runtime
 
@@ -102,6 +110,8 @@ ENTRYPOINT ["/exchange"]
 FROM runtime AS e2e
 COPY --from=builder-e2e /out/exchange /exchange
 COPY --from=builder-e2e /out/fora-import /fora-import
+COPY --from=builder-e2e /out/fora-seat /fora-seat
+COPY --from=builder-e2e /out/fora-migrate /fora-migrate
 
 # The production image, and the default target because it is the last stage.
 FROM runtime AS production
@@ -110,3 +120,9 @@ COPY --from=builder /out/exchange /exchange
 # compose bundle runs it as its own service (a separate key mount) on a timer,
 # so a deployment pulls one image and the two binaries cannot drift apart.
 COPY --from=builder /out/fora-import /fora-import
+# The seat setup program ships the same way: the host's seat setup script runs
+# it as a one-shot service as root, with the seat directory mounted.
+COPY --from=builder /out/fora-seat /fora-seat
+# The schema step-down ships the same way, so the image of a release holds the
+# down migrations that put its schema back for the release before it.
+COPY --from=builder /out/fora-migrate /fora-migrate

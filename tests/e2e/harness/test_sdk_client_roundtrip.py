@@ -68,7 +68,7 @@ from .signature_fields import declared_signatures
 # epicurus: PER_UNIT 0.0001/characters USD — a PAID resource, deliberately. The
 # report path needs an obligation to record, and the philosophy URI the
 # multi-exchange suites share (socrates) is FREE.
-_RESOURCE_URI = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
+_RESOURCE_URI = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
 
 #: One discoverable URI per Exchange, and which Exchange publishes it.
 #:
@@ -284,10 +284,8 @@ def test_sdk_client_walks_the_paid_path(
         # against it, so a report that omits it is refused as a
         # billing_id mismatch rather than recorded.
         billing_id=item.billing_id,
-        # consumed_quantity is left at its default 0, which every Exchange
-        # accepts. The reference Exchange drops the record-level estimate
-        # epicurus states, so its obligation records zero and its validator
-        # refuses a positive quantity against it. What this test proves is
+        # consumed_quantity is left at its default 0: an Exchange accepts a
+        # report whatever quantity it states, and what this test proves is
         # WHERE the report landed; the quantity is incidental to that.
     )
     reported = _call(reporter.report_usage, report)

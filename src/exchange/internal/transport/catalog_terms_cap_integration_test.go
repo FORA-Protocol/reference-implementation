@@ -31,7 +31,13 @@ func pricedTerms(n int) []*forav1.LicenseTerm {
 	for range n {
 		out = append(out, &forav1.LicenseTerm{
 			Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
-			Pricing:   &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.07", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)},
+			Pricing: &forav1.Pricing{
+				Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+				Rate:              "0.07",
+				Currency:          "USD",
+				Unit:              proto.String("accesses"),
+				EstimatedQuantity: proto.Int32(1),
+			},
 		})
 	}
 	return out
@@ -81,11 +87,14 @@ func TestPushResources_TermsCardinalityCap(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-				Domain: h.publisherDom,
-				Path:   tc.path,
-				Terms:  pricedTerms(tc.count),
-			}})))
+			resp, err := client.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+					Domain: h.publisherDom,
+					Path:   tc.path,
+					Terms:  pricedTerms(tc.count),
+				}})),
+			)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("want refusal, got accepted=%d (terms count=%d)", resp.Msg.GetAccepted(), tc.count)
@@ -125,7 +134,16 @@ func TestPushResources_TermsCapMixedBatch(t *testing.T) {
 	const invalidPath = "/cap/mixed-over"
 
 	// SUCCESS leg: the within-cap entry pushed ALONE is accepted + discoverable.
-	solo, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{Domain: h.publisherDom, Path: soloPath, Terms: pricedTerms(2)}})))
+	solo, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(
+			newPushRequest(
+				h.tenantID,
+				callerID,
+				[]*forav1.ResourceEntry{{Domain: h.publisherDom, Path: soloPath, Terms: pricedTerms(2)}},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("solo within-cap push: %v", err)
 	}
@@ -138,10 +156,13 @@ func TestPushResources_TermsCapMixedBatch(t *testing.T) {
 
 	// FAILURE leg: within-cap + over-cap sibling → the whole submission is
 	// refused at the wire; NEITHER persists.
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{
-		{Domain: h.publisherDom, Path: validPath, Terms: pricedTerms(2)},
-		{Domain: h.publisherDom, Path: invalidPath, Terms: pricedTerms(capacity + 1)},
-	})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{
+			{Domain: h.publisherDom, Path: validPath, Terms: pricedTerms(2)},
+			{Domain: h.publisherDom, Path: invalidPath, Terms: pricedTerms(capacity + 1)},
+		})),
+	)
 	if err == nil {
 		t.Fatalf("want whole-submission refusal, got accepted=%d", resp.Msg.GetAccepted())
 	}

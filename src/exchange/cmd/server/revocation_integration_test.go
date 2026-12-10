@@ -12,14 +12,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 	"github.com/FORA-Protocol/protocol/sdk/go/resolvers"
-	"go.uber.org/goleak"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
@@ -44,7 +42,7 @@ func TestWellKnownAwareResolver_RevokesThroughMiddleware(t *testing.T) {
 	priv, key := testutil.NewSigningKey(brokerRelaySeed, now.Add(-time.Hour), now.Add(1000*time.Hour))
 	tp := testutil.MustThumbprintKey(t, key)
 
-	origin := testutil.NewTLSOrigin(nil)
+	origin := testutil.NewOrigin(nil)
 	t.Cleanup(origin.Close)
 	// The broker's WBA directory carries the relay key + a directory-level
 	// revocation_url the Loader polls.
@@ -108,7 +106,7 @@ func TestWellKnownAwareResolver_RevokedKeyOverridesFallthroughDelegate(t *testin
 	// fall-through delegate — the delegate that must NOT get the last word.
 	fallthroughDelegate := helpers.NewStaticKeyResolver(map[string]ed25519.PublicKey{tp: pub})
 
-	origin := testutil.NewTLSOrigin(nil)
+	origin := testutil.NewOrigin(nil)
 	t.Cleanup(origin.Close)
 	f := testutil.WBAFile(key)
 	f.RevocationUrl = testutil.Ptr(origin.RevocationURL())
@@ -120,7 +118,13 @@ func TestWellKnownAwareResolver_RevokedKeyOverridesFallthroughDelegate(t *testin
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	resolver := wellKnownAwareResolver(ctx, origin.DirectoryOrigin(), fallthroughDelegate, origin.HTTPClient(), slog.Default())
+	resolver := wellKnownAwareResolver(
+		ctx,
+		origin.DirectoryOrigin(),
+		fallthroughDelegate,
+		origin.HTTPClient(),
+		slog.Default(),
+	)
 	srv := newHTTPSigServer(t, resolver)
 
 	// Active + resolvable by the fall-through delegate: verifies.
@@ -167,7 +171,7 @@ func TestWellKnownAwareResolver_ExpiredWindowRejectsDespiteFallthroughDelegate(t
 	// delegate that must not get the last word on a lapsed key.
 	fallthroughDelegate := helpers.NewStaticKeyResolver(map[string]ed25519.PublicKey{tp: pub})
 
-	origin := testutil.NewTLSOrigin(nil)
+	origin := testutil.NewOrigin(nil)
 	t.Cleanup(origin.Close)
 	f := testutil.WBAFile(key)
 	f.RevocationUrl = testutil.Ptr(origin.RevocationURL())
@@ -180,7 +184,13 @@ func TestWellKnownAwareResolver_ExpiredWindowRejectsDespiteFallthroughDelegate(t
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	resolver := wellKnownAwareResolver(ctx, origin.DirectoryOrigin(), fallthroughDelegate, origin.HTTPClient(), slog.Default())
+	resolver := wellKnownAwareResolver(
+		ctx,
+		origin.DirectoryOrigin(),
+		fallthroughDelegate,
+		origin.HTTPClient(),
+		slog.Default(),
+	)
 	srv := newHTTPSigServer(t, resolver)
 
 	// The window verdict is synchronous at resolve time — no poller wait.
@@ -210,7 +220,7 @@ func TestWellKnownAwareResolver_FailsClosedOnFetchFailure(t *testing.T) {
 	fallthroughDelegate := helpers.NewStaticKeyResolver(map[string]ed25519.PublicKey{tp: pub})
 
 	t.Run("fetch failure fails closed despite a resolving fall-through delegate", func(t *testing.T) {
-		origin := testutil.NewTLSOrigin(nil)
+		origin := testutil.NewOrigin(nil)
 		t.Cleanup(origin.Close)
 		origin.SetWBAStatus(http.StatusInternalServerError) // every WBA lookup → ErrFetch
 
@@ -239,13 +249,19 @@ func TestWellKnownAwareResolver_FailsClosedOnFetchFailure(t *testing.T) {
 	})
 
 	t.Run("an agent's request never depends on the Broker's directory", func(t *testing.T) {
-		origin := testutil.NewTLSOrigin(nil)
+		origin := testutil.NewOrigin(nil)
 		t.Cleanup(origin.Close)
 		origin.SetWBAStatus(http.StatusInternalServerError)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		resolver := wellKnownAwareResolver(ctx, origin.DirectoryOrigin(), fallthroughDelegate, origin.HTTPClient(), slog.Default())
+		resolver := wellKnownAwareResolver(
+			ctx,
+			origin.DirectoryOrigin(),
+			fallthroughDelegate,
+			origin.HTTPClient(),
+			slog.Default(),
+		)
 		srv := newHTTPSigServer(t, resolver)
 
 		// Signed by an agent naming its own directory: resolved by the per-agent
@@ -259,7 +275,7 @@ func TestWellKnownAwareResolver_FailsClosedOnFetchFailure(t *testing.T) {
 	})
 
 	t.Run("a Broker signature whose key the Broker's directory lacks is refused", func(t *testing.T) {
-		origin := testutil.NewTLSOrigin(nil)
+		origin := testutil.NewOrigin(nil)
 		t.Cleanup(origin.Close)
 		// A valid WBA directory that lists a DIFFERENT key: the signature named
 		// the Broker, so no other directory may answer for it, however a later
@@ -270,7 +286,13 @@ func TestWellKnownAwareResolver_FailsClosedOnFetchFailure(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		resolver := wellKnownAwareResolver(ctx, origin.DirectoryOrigin(), fallthroughDelegate, origin.HTTPClient(), slog.Default())
+		resolver := wellKnownAwareResolver(
+			ctx,
+			origin.DirectoryOrigin(),
+			fallthroughDelegate,
+			origin.HTTPClient(),
+			slog.Default(),
+		)
 		srv := newHTTPSigServer(t, resolver)
 
 		if status := signedDiscoverStatus(t, srv, origin.DirectoryOrigin(), tp, priv); status != http.StatusUnauthorized {
@@ -300,7 +322,7 @@ func TestWellKnownAwareResolver_ACallerThatLeftCannotAbortTheBrokerLookup(t *tes
 	const event = "exchange.httpsig.broker_wellknown_unavailable"
 
 	t.Run("a healthy Broker is looked up to the end and raises no alert", func(t *testing.T) {
-		origin := testutil.NewTLSOrigin(nil)
+		origin := testutil.NewOrigin(nil)
 		t.Cleanup(origin.Close)
 		origin.SetWBA(testutil.MarshalWBA(testutil.WBAFile(key)))
 		origin.SetWBASigners(priv)
@@ -318,7 +340,7 @@ func TestWellKnownAwareResolver_ACallerThatLeftCannotAbortTheBrokerLookup(t *tes
 	})
 
 	t.Run("a Broker that fails is still reported, with its own error", func(t *testing.T) {
-		origin := testutil.NewTLSOrigin(nil)
+		origin := testutil.NewOrigin(nil)
 		t.Cleanup(origin.Close)
 		origin.SetWBAStatus(http.StatusInternalServerError)
 		logs, resolver := brokerLookupUnderTest(t, origin)
@@ -372,7 +394,7 @@ func TestWellKnownAwareResolver_RevokedFallthroughOnlyKeyRejected(t *testing.T) 
 	// whether the revocation channel still rejects it.
 	fallthroughDelegate := helpers.NewStaticKeyResolver(map[string]ed25519.PublicKey{tp: pub})
 
-	origin := testutil.NewTLSOrigin(nil)
+	origin := testutil.NewOrigin(nil)
 	t.Cleanup(origin.Close)
 	// The broker directory lists a DIFFERENT key (so tp is ErrKeyUnknown at the
 	// directory) but its revocation list revokes tp.
@@ -385,13 +407,28 @@ func TestWellKnownAwareResolver_RevokedFallthroughOnlyKeyRejected(t *testing.T) 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	resolver := wellKnownAwareResolver(ctx, origin.DirectoryOrigin(), fallthroughDelegate, origin.HTTPClient(), slog.Default())
+	resolver := wellKnownAwareResolver(
+		ctx,
+		origin.DirectoryOrigin(),
+		fallthroughDelegate,
+		origin.HTTPClient(),
+		slog.Default(),
+	)
 	srv := newHTTPSigServer(t, resolver)
 
 	if status := signedDiscoverStatus(t, srv, origin.DirectoryOrigin(), tp, priv); status != http.StatusUnauthorized {
-		t.Fatalf("revoked directory-absent key: status = %d, want 401 (revocation must gate the fall-through delegate)", status)
+		t.Fatalf(
+			"revoked directory-absent key: status = %d, want 401 (revocation must gate the fall-through delegate)",
+			status,
+		)
 	}
-	if _, err := resolver.Resolve(helpers.WithSignatureAgent(ctx, origin.DirectoryOrigin()), tp); !errors.Is(err, resolvers.ErrKeyRevoked) {
+	if _, err := resolver.Resolve(
+		helpers.WithSignatureAgent(ctx, origin.DirectoryOrigin()),
+		tp,
+	); !errors.Is(
+		err,
+		resolvers.ErrKeyRevoked,
+	) {
 		t.Fatalf("revoked directory-absent key: err = %v, want resolvers.ErrKeyRevoked from the Broker's own list", err)
 	}
 	// Revocation is scoped to the signer. The SAME key, signed by an agent that
@@ -427,7 +464,7 @@ func TestWellKnownAwareResolver_DebouncesUnknownThumbprintBurst(t *testing.T) {
 	priv, key := testutil.NewSigningKey(brokerRelaySeed, now.Add(-time.Hour), now.Add(1000*time.Hour))
 	tp := testutil.MustThumbprintKey(t, key)
 
-	origin := testutil.NewTLSOrigin(nil)
+	origin := testutil.NewOrigin(nil)
 	t.Cleanup(origin.Close)
 	origin.SetWBA(testutil.MarshalWBA(testutil.WBAFile(key)))
 	origin.SetWBASigners(priv)
@@ -475,11 +512,11 @@ func TestWellKnownAwareResolver_SkipsCrossHostRevocationURL(t *testing.T) {
 
 	// The revocation authority lives on a DIFFERENT host (a second origin, so a
 	// different port ⇒ a different Host) than the directory.
-	revOrigin := testutil.NewTLSOrigin(nil)
+	revOrigin := testutil.NewOrigin(nil)
 	t.Cleanup(revOrigin.Close)
 	revOrigin.SetRevocation(testutil.MarshalRevocation(time.Unix(2000, 0), tp))
 
-	origin := testutil.NewTLSOrigin(nil)
+	origin := testutil.NewOrigin(nil)
 	t.Cleanup(origin.Close)
 	f := testutil.WBAFile(key)
 	f.RevocationUrl = testutil.Ptr(revOrigin.RevocationURL()) // cross-host
@@ -510,7 +547,7 @@ func TestWellKnownAwareResolver_ClampsFutureAsOfSkew(t *testing.T) {
 	tp := testutil.MustThumbprintKey(t, key)
 	farFuture := now.Add(365 * 24 * time.Hour) // way past the 300s skew ceiling
 
-	origin := testutil.NewTLSOrigin(nil)
+	origin := testutil.NewOrigin(nil)
 	t.Cleanup(origin.Close)
 	f := testutil.WBAFile(key)
 	f.RevocationUrl = testutil.Ptr(origin.RevocationURL())
@@ -544,7 +581,7 @@ func TestWellKnownAwareResolver_IgnoresRolledBackAsOf(t *testing.T) {
 	priv, key := testutil.NewSigningKey(brokerRelaySeed, now.Add(-time.Hour), now.Add(1000*time.Hour))
 	tp := testutil.MustThumbprintKey(t, key)
 
-	origin := testutil.NewTLSOrigin(nil)
+	origin := testutil.NewOrigin(nil)
 	t.Cleanup(origin.Close)
 	f := testutil.WBAFile(key)
 	f.RevocationUrl = testutil.Ptr(origin.RevocationURL())
@@ -671,56 +708,4 @@ func signedDiscoverStatus(t *testing.T, srv *httptest.Server, agent, keyid strin
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode
-}
-
-// TestBuildHTTPSigDeps_FailsClosedWithoutRevocationURL pins fail-closed boot:
-// with EXCHANGE_BROKER_WELLKNOWN_URL unset, the Exchange MUST refuse to boot
-// rather than proceed fail-open with only the per-agent well-known path (a key
-// the Broker revoked would otherwise keep verifying). The success path (URL
-// set) is covered by the other tests in this file that drive
-// wellKnownAwareResolver.
-// TestBuildHTTPSigDeps_RefusesABrokerDirectoryThatIsNotHTTPS pins the boot
-// refusal of a Broker named by a URL that is not https or names no origin: a key
-// directory is only fetched over https, and such a Broker could match no
-// Signature-Agent member, so every relay would be refused while the Exchange
-// looked healthy.
-func TestBuildHTTPSigDeps_RefusesABrokerDirectoryThatIsNotHTTPS(t *testing.T) {
-	for _, raw := range []string{"http://broker/.well-known/fora.json", "broker", "https:///.well-known/fora.json"} {
-		t.Setenv("EXCHANGE_BROKER_WELLKNOWN_URL", raw)
-		ctx, cancel := context.WithCancel(context.Background())
-		_, _, _, err := buildHTTPSigDeps(ctx, slog.Default(), http.DefaultClient)
-		cancel()
-		if err == nil || !strings.Contains(err.Error(), "EXCHANGE_BROKER_WELLKNOWN_URL") {
-			t.Errorf("EXCHANGE_BROKER_WELLKNOWN_URL=%q: err = %v, want a boot refusal naming it", raw, err)
-		}
-	}
-}
-
-func TestBuildHTTPSigDeps_FailsClosedWithoutRevocationURL(t *testing.T) {
-	// EXCHANGE_BROKER_WELLKNOWN_URL is the revocation authority; unset it so the
-	// fail-closed guard is what the composition hits. os.Unsetenv (not t.Setenv,
-	// which cannot clear a variable) is safe here because this test does not run
-	// in parallel and the variable is unset in the default test environment.
-	if err := os.Unsetenv("EXCHANGE_BROKER_WELLKNOWN_URL"); err != nil {
-		t.Fatalf("unset well-known url: %v", err)
-	}
-
-	// The guard must refuse BEFORE the per-agent resolver starts its poller
-	// goroutine: goleak snapshots the goroutines alive at this instant and
-	// fails the test if the refused boot left a new one behind. Swapping the
-	// guard back below the poller start turns exactly that leak — the cancel
-	// in Cleanup runs only after the check, so it cannot hide the regression,
-	// while still reaping the goroutine afterwards so a failing run does not
-	// poison later tests.
-	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-
-	_, _, _, err := buildHTTPSigDeps(ctx, slog.Default(), http.DefaultClient)
-	if err == nil {
-		t.Fatal("buildHTTPSigDeps: expected a non-nil error when EXCHANGE_BROKER_WELLKNOWN_URL is unset, got nil (fail-open boot)")
-	}
-	if !strings.Contains(err.Error(), "EXCHANGE_BROKER_WELLKNOWN_URL") {
-		t.Fatalf("buildHTTPSigDeps error = %q, want it to name EXCHANGE_BROKER_WELLKNOWN_URL", err)
-	}
 }

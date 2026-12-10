@@ -11,6 +11,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -25,19 +27,26 @@ const elasticsearchPassword = "integration-throwaway"
 
 // SharedElasticsearch is one single-node cluster brought up once per package,
 // with security on as a production cluster has it. The module gives a node of
-// this version plain http and no CA. It has no snapshot, so Reset removes what
-// the previous test created: the Elasticsearch analogue of SharedRedis FLUSHDB.
+// this version plain http and no CA, and the Broker speaks only https to a
+// cluster, so the node is reached through a TLS front: an in-process reverse
+// proxy that serves the httptest certificate and forwards each request to the
+// node unchanged. The cluster has no snapshot, so Reset removes what the
+// previous test created: the Elasticsearch analogue of SharedRedis FLUSHDB.
 //
 // Its helpers are fixture lifecycle, standing in for the index owner, whose
 // writes are outside the code under test. They speak to the node through one
 // small superuser call with none of the Broker client's bounds, so the fixture
 // cannot quietly share the code it is used to test.
 type SharedElasticsearch struct {
-	// Address is the http base URL; Username and Password are the superuser.
+	// Address is the https base URL of the TLS front, which serves the httptest
+	// certificate: httptesttls.CAFile is its trust root as a file. Username and
+	// Password are the superuser.
 	Address  string
 	Username string
 	Password string
 
+	// node is the node's own http base URL, which the fixture's helpers use.
+	node    string
 	http    *http.Client
 	indices []string
 	scripts []string
@@ -50,7 +59,43 @@ type SharedElasticsearch struct {
 // setting is stated: the API-key tests need it, as a deployment of that version
 // does.
 func StartSharedElasticsearch(ctx context.Context, logger *slog.Logger) (*SharedElasticsearch, func(), error) {
-	c, err := tcstart.Run(ctx, func(ctx context.Context) (*tcelasticsearch.ElasticsearchContainer, error) {
+	c, err := startElasticsearch(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("start elasticsearch: %w", err)
+	}
+	node, err := url.Parse(c.Settings.Address)
+	if err != nil {
+		_ = c.Terminate(context.Background())
+		return nil, nil, fmt.Errorf("elasticsearch address: %w", err)
+	}
+	front := StartTLSFront(node)
+	cleanup := func() {
+		front.Close()
+		if termErr := c.Terminate(context.Background()); termErr != nil {
+			logger.Warn("terminate elasticsearch", "err", termErr)
+		}
+	}
+	return &SharedElasticsearch{
+		Address:  front.URL,
+		Username: c.Settings.Username,
+		Password: c.Settings.Password,
+		node:     c.Settings.Address,
+		http:     &http.Client{},
+	}, cleanup, nil
+}
+
+// elasticsearchStarts bounds the starts of a node that did not answer in time.
+// The module waits a fixed 60 seconds for the node to answer, and a loaded CI
+// host can take longer than that to boot the JVM. A node that misses the wait
+// on every start fails the package.
+const elasticsearchStarts = 3
+
+// notReady is the module's error when the node did not answer within its wait.
+// Only this error starts the node again; any other start failure is returned.
+const notReady = "wait until ready"
+
+func startElasticsearch(ctx context.Context) (*tcelasticsearch.ElasticsearchContainer, error) {
+	start := func(ctx context.Context) (*tcelasticsearch.ElasticsearchContainer, error) {
 		return tcelasticsearch.Run(ctx, ElasticsearchImage,
 			tcelasticsearch.WithPassword(elasticsearchPassword),
 			testcontainers.WithEnv(map[string]string{
@@ -60,28 +105,25 @@ func StartSharedElasticsearch(ctx context.Context, logger *slog.Logger) (*Shared
 				"xpack.security.authc.api_key.enabled": "true",
 			}),
 		)
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("start elasticsearch: %w", err)
 	}
-	cleanup := func() {
-		if termErr := c.Terminate(context.Background()); termErr != nil {
-			logger.Warn("terminate elasticsearch", "err", termErr)
+	for attempt := 1; ; attempt++ {
+		c, err := tcstart.Run(ctx, start)
+		if err == nil || attempt == elasticsearchStarts || !strings.Contains(err.Error(), notReady) || ctx.Err() != nil {
+			return c, err
 		}
+		// On stderr, as tcstart reports its retries: a slow host should be visible.
+		fmt.Fprintf(os.Stderr, "elasticsearch: start %d of %d did not answer in time: %v\n",
+			attempt, elasticsearchStarts, err)
+		// Best-effort; the testcontainers reaper removes anything left over.
+		_ = testcontainers.TerminateContainer(c)
 	}
-	return &SharedElasticsearch{
-		Address:  c.Settings.Address,
-		Username: c.Settings.Username,
-		Password: c.Settings.Password,
-		http:     &http.Client{},
-	}, cleanup, nil
 }
 
 // call sends one request as the superuser and returns the status and the body.
 func (s *SharedElasticsearch) call(
 	ctx context.Context, method, path, contentType string, body []byte,
 ) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, s.Address+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, s.node+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}

@@ -106,6 +106,11 @@ BOOTSTRAP_SRC="${REPO_ROOT}/deploy/zitadel/bootstrap"
 # to /opt/fora/zitadel-bootstrap.sh; the upload removes that leftover.
 VM_BOOTSTRAP="/opt/fora/zitadel-bootstrap"
 VM_BOOTSTRAP_OLD="/opt/fora/zitadel-bootstrap.sh"
+# The repository's key writer the provisioning sources (scripts/lib/
+# private-key.sh), uploaded beside it and mounted at /scripts/lib, where
+# every stack mounts it.
+KEY_WRITER_SRC="${REPO_ROOT}/scripts/lib/private-key.sh"
+VM_BOOTSTRAP_LIB="/opt/fora/zitadel-bootstrap-lib"
 BOOTSTRAP_VOLUME="${VM_COMPOSE_PROJECT}_zitadelbootstrap"
 COMPOSE_NETWORK="${VM_COMPOSE_PROJECT}_default"
 CURL_IMAGE="curlimages/curl:8.11.1"
@@ -215,16 +220,18 @@ console_files() {
     "${SSH_CMD[@]}" "sudo sh -c 'cat ${VM_CONSOLE_OIDC}/console_client_id ${VM_CONSOLE_OIDC}/console_client_secret 2>/dev/null | sha256sum'"
 }
 
-# secure_console_dir — root owns the console's directory and both files, and
-# the console's group may read them; nobody else on the VM can. Run before the
-# provisioning, so the files are never written into a directory others can
-# enter, and after it, because the provisioning container creates them owned by
-# root with mode 0644.
+# secure_console_dir — root owns the console's directory and the console's
+# group may enter it; nobody else on the VM can. Run before the provisioning, so
+# the files are never written into a directory others can enter, and after it.
+# The files themselves are the bootstrap's to get right: it writes each one
+# through scripts/lib/private-key.sh's write_service_key, which gives the empty
+# temporary file root:65532 mode 0640 before the secret is written into it, and
+# it rewrites one an earlier run left with another owner or mode
+# (deploy/zitadel/bootstrap/bootstrap.sh), so nothing here changes a file's mode.
 secure_console_dir() {
     "${SSH_CMD[@]}" "sudo mkdir -p ${VM_CONSOLE_OIDC} \
-        && sudo chown -R root:${CONSOLE_GID} ${VM_CONSOLE_OIDC} \
-        && sudo chmod 0750 ${VM_CONSOLE_OIDC} \
-        && sudo find ${VM_CONSOLE_OIDC} -type f -exec chmod 0640 {} +"
+        && sudo chown root:${CONSOLE_GID} ${VM_CONSOLE_OIDC} \
+        && sudo chmod 0750 ${VM_CONSOLE_OIDC}"
 }
 
 # put_secret PATH — writes standard input to a root-only file on the VM. The
@@ -261,20 +268,28 @@ wait_for_http "zitadel" "${ZITADEL_URL}/.well-known/openid-configuration" 200
 ALICE_PASSWORD="${ALICE_PASSWORD:-$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9')Aa1!}"
 
 echo "== upload the provisioning directory =="
+# upload_dir TARGET [AND_THEN] — the tar stream on standard input, unpacked on
+# the VM into TARGET. A tar stream over the existing ssh connection rather than
+# scp: SSH_CMD is a whole command line, and rewriting it into scp's argument
+# shape is a parsing job with no upside. It is unpacked beside the target and
+# moved into place, so a run that breaks off midway leaves the previous copy
+# whole. root owns the copy and only root can enter it. AND_THEN, when given,
+# is one more remote command, run only once the copy is in place.
+upload_dir() {
+    "${SSH_CMD[@]}" "sudo rm -rf $1.new && sudo mkdir -m 0700 $1.new \
+        && sudo tar -C $1.new --no-same-owner -xf - \
+        && sudo chmod 0700 $1.new \
+        && sudo rm -rf $1 && sudo mv $1.new $1${2:+ && $2}"
+}
 # The directory's tracked files only: in an operator's checkout it can hold
 # other files, ignored ones included, and a System API private key left there
-# must never reach the VM. A tar stream over the existing ssh connection
-# rather than scp: SSH_CMD is a whole command line, and rewriting it into
-# scp's argument shape is a parsing job with no upside. It is unpacked beside
-# the target and moved into place, so a run that breaks off midway leaves the
-# previous copy whole. root owns the copy and only root can enter it.
-# COPYFILE_DISABLE keeps macOS tar from adding its ._ metadata files.
-git -C "${BOOTSTRAP_SRC}" ls-files -z | COPYFILE_DISABLE=1 tar -C "${BOOTSTRAP_SRC}" --null -T - -cf - | "${SSH_CMD[@]}" \
-    "sudo rm -rf ${VM_BOOTSTRAP}.new && sudo mkdir -m 0700 ${VM_BOOTSTRAP}.new \
-        && sudo tar -C ${VM_BOOTSTRAP}.new --no-same-owner -xf - \
-        && sudo chmod 0700 ${VM_BOOTSTRAP}.new \
-        && sudo rm -rf ${VM_BOOTSTRAP} && sudo mv ${VM_BOOTSTRAP}.new ${VM_BOOTSTRAP} \
-        && sudo rm -f ${VM_BOOTSTRAP_OLD}"
+# must never reach the VM. COPYFILE_DISABLE keeps macOS tar from adding its ._
+# metadata files.
+git -C "${BOOTSTRAP_SRC}" ls-files -z | COPYFILE_DISABLE=1 tar -C "${BOOTSTRAP_SRC}" --null -T - -cf - \
+    | upload_dir "${VM_BOOTSTRAP}" "sudo rm -f ${VM_BOOTSTRAP_OLD}"
+# The key writer the provisioning writes its credentials files through.
+COPYFILE_DISABLE=1 tar -C "$(dirname "${KEY_WRITER_SRC}")" -cf - "$(basename "${KEY_WRITER_SRC}")" \
+    | upload_dir "${VM_BOOTSTRAP_LIB}"
 
 # ── developers ──────────────────────────────────────────────────────────────
 # Provisioning runs INSIDE the compose network, dialling Zitadel directly at
@@ -316,7 +331,7 @@ identity_before="$(identity_files)"
 "${SSH_CMD[@]}" \
     "sudo docker run --rm ${CURL_RUN[*]} --network ${COMPOSE_NETWORK} \
         -v ${BOOTSTRAP_VOLUME}:/bootstrap \
-        -v ${VM_BOOTSTRAP}:/zitadel:ro \
+        -v ${VM_BOOTSTRAP}:/zitadel:ro -v ${VM_BOOTSTRAP_LIB}:/scripts/lib:ro \
         $(printf '%q ' "${DEVELOPERS_ENV[@]}") \
         ${CURL_IMAGE} /zitadel/bootstrap.sh" 2>&1 >/dev/null | provisioning_log
 identity_after="$(identity_files)"
@@ -373,7 +388,7 @@ if [ -n "${CONSOLE_LOGIN_URL}" ]; then
     "${SSH_CMD[@]}" \
         "sudo docker run --rm ${CURL_RUN[*]} --network ${COMPOSE_NETWORK} \
             -v ${VM_PUBLISHERS}:/publishers -v ${VM_CONSOLE_OIDC}:/console-oidc \
-            -v ${VM_BOOTSTRAP}:/zitadel:ro \
+            -v ${VM_BOOTSTRAP}:/zitadel:ro -v ${VM_BOOTSTRAP_LIB}:/scripts/lib:ro \
             $(printf '%q ' "${PUBLISHERS_ENV[@]}") \
             ${CURL_IMAGE} /zitadel/publishers.sh; \
         status=\$?; sudo rm -f ${VM_SECRETS}; exit \${status}" 2>&1 >/dev/null | provisioning_log

@@ -9,7 +9,10 @@
 #     without the admin's password, stops before any request;
 #   * the instance check comes before any write: the publishers role refuses
 #     an instance not named fora-publishers, the developers role refuses that
-#     one, and neither writes anything;
+#     one, and neither writes anything; an instance read Zitadel answers 503
+#     (its gateway not yet reaching its server) is retried within WAIT_SECONDS
+#     and the run goes on, and one still 503 after WAIT_SECONDS stops the run
+#     with 2 within that bound, having written nothing;
 #   * developers: only fora-identity, with Development mode from its own
 #     addresses; a fora-console client and its files in OUT_DIR are removed,
 #     unless REMOVE_CONSOLE_CLIENT=0 (any other value removes them); the three
@@ -51,9 +54,14 @@ fail() { echo "zitadel bootstrap guard test FAILED: $1" >&2; exit 1; }
 
 mkdir -p "${work}/bin"
 ln -s "${REPO_ROOT}/deploy/terraform/scripts/tests/lib/zitadel-curl-stub.sh" "${work}/bin/curl"
+. "$(dirname "${BASH_SOURCE[0]}")/lib/guard.sh"
+link_owner_stub "${work}/bin"
 # The answers, like Zitadel v3.4.9's, with a distinct client id and secret per
 # client. Switches:
 #   STUB_INSTANCE     the instance name GET /admin/v1/instances/me reports
+#   STUB_INSTANCE_UNAVAILABLE  N: the first N instance reads answer 503, as a
+#                     Zitadel whose gateway cannot reach its server yet; always:
+#                     every one does
 #   STUB_APPS_EXIST   1: every client create answers 409 and the search finds it
 #   STUB_CONSOLE_APP  present: a fora-console client exists in the instance
 #   STUB_UPDATE       ok (default), unchanged or refused: the client update
@@ -98,7 +106,14 @@ route() {
     case "${method} ${path}" in
         "GET /management/v1/orgs/me") answer 200 '{"org":{"id":"org-1"}}' ;;
         "GET /admin/v1/instances/me")
-            answer 200 "{\"instance\":{\"id\":\"inst-1\",\"details\":{\"sequence\":\"1\"},\"name\":\"${STUB_INSTANCE:-fora-poc}\"}}" ;;
+            reads=$(( $(cat "${STUB_DIR}/instance-reads" 2>/dev/null || echo 0) + 1 ))
+            echo "${reads}" > "${STUB_DIR}/instance-reads"
+            unavailable="${STUB_INSTANCE_UNAVAILABLE:-0}"
+            if [ "${unavailable}" = always ] || { [ "${unavailable}" != always ] && [ "${reads}" -le "${unavailable}" ]; }; then
+                answer 503 '{"code":14,"message":"connection error: desc = \"transport: Error while dialing: dial tcp [::1]:8080: connect: connection refused\""}'
+            else
+                answer 200 "{\"instance\":{\"id\":\"inst-1\",\"details\":{\"sequence\":\"1\"},\"name\":\"${STUB_INSTANCE:-fora-poc}\"}}"
+            fi ;;
         "POST /management/v1/projects/p1/apps/oidc")
             if [ "${STUB_APPS_EXIST:-0}" = 1 ]; then exists
             else answer 200 "{\"appId\":\"app-${name}\", \"clientId\":\"${name}-client\", \"clientSecret\":\"${name}-secret\"}"; fi ;;
@@ -178,7 +193,7 @@ EOF
 # OUT_DIR and CONSOLE_OUT_DIR persist between runs (reset_dirs clears them).
 # stdout to out.txt, stderr to err.txt. Returns its status.
 run_bootstrap() {
-    rm -f "${work}/requests.json" "${work}/out.txt" "${work}/err.txt"
+    rm -f "${work}/requests.json" "${work}/out.txt" "${work}/err.txt" "${work}/instance-reads"
     touch "${work}/requests.json"
     env -u CONSOLE_OUT_DIR -u EXTRA_REDIRECT_URIS -u EXTRA_CONSOLE_REDIRECT_URIS -u ZITADEL_INSTANCE_ROLE \
         -u ROTATE_CLIENT_SECRET -u ZITADEL_ADMIN_PASSWORD -u ZITADEL_ADMIN_PASSWORD_FILE -u GOOGLE_CLIENT_ID \
@@ -253,6 +268,24 @@ logged "needs the instance 'fora-publishers'"
 must_exit 2 "${dev[@]}" STUB_INSTANCE=fora-publishers
 logged "pointed at the publisher instance"
 [ "$(writes)" = "[]" ] || fail "the developers role wrote to the publisher instance: $(writes)"
+# Zitadel answered the readiness check and its gateway still cannot reach its
+# server for the instance read: the read is retried, the reason logged once,
+# and the run goes on.
+instance_reads() { requests 'map(select(.path == "/admin/v1/instances/me")) | length'; }
+must_run "${dev[@]}" STUB_INSTANCE_UNAVAILABLE=2
+logged "reading the instance answered 503, Zitadel is not serving it yet"
+[ "$(grep -c "reading the instance answered" "${work}/err.txt")" = 1 ] || fail "the retry was not logged once: $(cat "${work}/err.txt")"
+[ "$(instance_reads)" = 3 ] || fail "two 503s then a 200 took $(instance_reads) instance reads"
+logged "provisioning the developers side"
+# Still unavailable after WAIT_SECONDS: the run stops with 2 within that bound
+# (3 seconds of slack for the rest of the run), one read a second, having
+# written nothing.
+started="${SECONDS}"
+must_exit 2 "${dev[@]}" STUB_INSTANCE_UNAVAILABLE=always WAIT_SECONDS=3
+[ $((SECONDS - started)) -le 6 ] || fail "a Zitadel that stays unavailable held the run $((SECONDS - started))s, past WAIT_SECONDS=3"
+logged "was still unavailable after 3s (503)"
+[ "$(instance_reads)" = 4 ] || fail "a 3s wait made $(instance_reads) instance reads, want 4"
+[ "$(writes)" = "[]" ] || fail "a run that could not read the instance wrote: $(writes)"
 
 # ── developers ────────────────────────────────────────────────────────────────
 
@@ -439,6 +472,21 @@ mkdir -p "${work}/out"; printf 'fora-identity-client\n' > "${work}/out/identity_
 must_run "${dev[@]}" STUB_APPS_EXIST=1
 logged "app fora-identity kept its secret"
 expect_file "${work}/out/identity_client_secret" id-secret
+# Those files were left by an earlier run with the caller's umask (0644, not
+# root:65532): the same values are written again, through the key writer, and
+# come out root:65532 mode 0640.
+logged "wrote ${work}/out/identity_client_id and ${work}/out/identity_client_secret"
+for f in identity_client_id identity_client_secret; do
+    owner="$(STUB_DIR="${work}" "${work}/bin/stat" -c '%u:%g %a' "${work}/out/${f}")"
+    [ "${owner}" = "0:65532 640" ] || fail "${f} is ${owner} after the run, expected 0:65532 640"
+done
+# The key writer's temporary file is renamed into place, so nothing is left
+# beside the credentials. It is created exclusively under a fresh name, so no
+# file an earlier run left beside them can receive a secret; the key writer's
+# own guard (tests/e2e/harness/test_guards_key_writers.py) plants a link at
+# that name and proves it.
+[ "$(ls -A "${work}/out" | paste -sd' ' -)" = "identity_client_id identity_client_secret" ] \
+    || fail "a file was left beside the credentials: $(ls -A "${work}/out" | paste -sd' ' -)"
 
 # ── the look and language ─────────────────────────────────────────────────────
 
@@ -477,15 +525,16 @@ expect_texts() { # SIDE
     ' >/dev/null || fail "password-change email lost its security instructions"
 }
 
-# A fresh developer instance: light pages and emails, compact dark wordmark,
-# Instrument Sans, audience-specific copy and one policy activation.
+# A fresh developer instance: light pages and emails, the lockup for light
+# backgrounds as logo, the compact seal as icon, Instrument Sans,
+# audience-specific copy and one policy activation.
 reset_state
 must_run "${dev[@]}"
 [ "$(branding_writes)" = "$(look_writes)" ] || fail "developers look on a fresh instance: $(branding_writes)"
-[ "$(body_of PUT /admin/v1/policies/label)" = '{"primaryColor":"#4f6df5","backgroundColor":"#fafafa","warnColor":"#cd3d56","fontColor":"#12121a","primaryColorDark":"#2073c4","backgroundColorDark":"#111827","warnColorDark":"#ff3b5b","fontColorDark":"#ffffff","hideLoginNameSuffix":false,"disableWatermark":false,"themeMode":"THEME_MODE_LIGHT"}' ] \
+[ "$(body_of PUT /admin/v1/policies/label)" = '{"primaryColor":"#3d58d6","backgroundColor":"#fafafa","warnColor":"#cd3d56","fontColor":"#12121a","primaryColorDark":"#2073c4","backgroundColorDark":"#111827","warnColorDark":"#ff3b5b","fontColorDark":"#ffffff","hideLoginNameSuffix":false,"disableWatermark":false,"themeMode":"THEME_MODE_LIGHT"}' ] \
     || fail "developers colors: $(body_of PUT /admin/v1/policies/label)"
-same_bytes logo fora-wordmark-dark.png; same_bytes icon fora-mark-black.png
-same_bytes logo_dark fora-wordmark.png; same_bytes icon_dark fora-mark-white.png
+same_bytes logo fora-lockup-small-on-light.png; same_bytes icon fora-mark-small-512.png
+same_bytes logo_dark fora-lockup-small-on-dark.svg; same_bytes icon_dark fora-mark-small-512.png
 same_bytes font instrument-sans.ttf
 expect_texts "FORA Developers"
 logged "languages applied (English only)"; logged "label policy applied (activated)"
@@ -501,7 +550,7 @@ done
 
 # A deleted developer font is restored and the change activated.
 rm -f "${work}/state/assets/font"
-STUB_DIR="${work}" STUB_ROUTES="${work}/routes.sh" "${work}/bin/curl" -s -o /dev/null -w '%{http_code}' -X POST \
+STUB_DIR="${work}" STUB_ROUTES="${work}/routes.sh" "${work}/bin/curl" -s --max-time 30 -o /dev/null -w '%{http_code}' -X POST \
     http://zitadel:8080/admin/v1/policies/label/_activate >/dev/null
 must_run "${dev[@]}"
 [ "$(branding_writes)" = '["POST /assets/v1/instance/policy/label/font","POST /admin/v1/policies/label/_activate"]' ] \
@@ -514,14 +563,15 @@ must_run "${dev[@]}"
     || fail "developer email body drift: $(branding_writes)"
 
 # A fresh publisher instance: console panel colors in emails, native dark controls,
-# the wordmark logo, white mark icon, Instrument Sans and FORA publisher email copy.
+# the lockup for dark backgrounds (the PNG for emails, the SVG for the pages),
+# the compact seal as icon, Instrument Sans and FORA publisher email copy.
 reset_state
 must_run "${pub[@]}"
 [ "$(branding_writes)" = "$(look_writes)" ] || fail "publishers look on a fresh instance: $(branding_writes)"
-[ "$(body_of PUT /admin/v1/policies/label)" = '{"primaryColor":"#4f6df5","backgroundColor":"#12121a","warnColor":"#ff8a80","fontColor":"#e8e8f0","primaryColorDark":"#4f6df5","backgroundColorDark":"#0a0a0f","warnColorDark":"#ff8a80","fontColorDark":"#e8e8f0","hideLoginNameSuffix":false,"disableWatermark":false,"themeMode":"THEME_MODE_DARK"}' ] \
+[ "$(body_of PUT /admin/v1/policies/label)" = '{"primaryColor":"#3d58d6","backgroundColor":"#12121a","warnColor":"#ff8a80","fontColor":"#e8e8f0","primaryColorDark":"#3d58d6","backgroundColorDark":"#0a0a0f","warnColorDark":"#ff8a80","fontColorDark":"#e8e8f0","hideLoginNameSuffix":false,"disableWatermark":false,"themeMode":"THEME_MODE_DARK"}' ] \
     || fail "publishers colors: $(body_of PUT /admin/v1/policies/label)"
-for asset in logo logo_dark; do same_bytes "${asset}" fora-wordmark.png; done
-for asset in icon icon_dark; do same_bytes "${asset}" fora-mark-white.png; done
+same_bytes logo fora-lockup-small-on-dark.png; same_bytes logo_dark fora-lockup-small-on-dark.svg
+for asset in icon icon_dark; do same_bytes "${asset}" fora-mark-small-512.png; done
 same_bytes font instrument-sans.ttf
 expect_texts "FORA Publishers"
 
@@ -540,25 +590,26 @@ for field in title subject preHeader greeting text buttonText footerText; do
     cmp -s "${work}/expected-init.json" "${work}/state/text-init.json" || fail "${field} was not restored"
 done
 
-# Upgrade the previous publisher palette and square logos through the same path.
+# Upgrade a previous publisher palette and previous logos through the same path:
+# any other image stands for the logos an earlier release uploaded.
 put_state "${work}/state/label.json" '.backgroundColor = "#0a0a0f"'
-for asset in logo logo_dark; do cp -f "${BRANDING}/fora-mark-white.png" "${work}/state/assets/${asset}"; done
-STUB_DIR="${work}" STUB_ROUTES="${work}/routes.sh" "${work}/bin/curl" -s -o /dev/null -w '%{http_code}' -X POST \
+for asset in logo logo_dark; do cp -f "${BRANDING}/fora-lockup-small-on-light.png" "${work}/state/assets/${asset}"; done
+STUB_DIR="${work}" STUB_ROUTES="${work}/routes.sh" "${work}/bin/curl" -s --max-time 30 -o /dev/null -w '%{http_code}' -X POST \
     http://zitadel:8080/admin/v1/policies/label/_activate >/dev/null
 must_run "${pub[@]}"
 [ "$(branding_writes)" = '["PUT /admin/v1/policies/label","POST /assets/v1/instance/policy/label/logo","POST /assets/v1/instance/policy/label/logo/dark","POST /admin/v1/policies/label/_activate"]' ] \
     || fail "the previous publisher branding was not upgraded: $(branding_writes)"
 jq -e '.policy.backgroundColor == "#12121a"' "${work}/state/active.json" >/dev/null \
     || fail "the publisher email background was not restored and activated"
-for asset in logo logo_dark; do same_bytes "${asset}" fora-wordmark.png; done
+same_bytes logo fora-lockup-small-on-dark.png; same_bytes logo_dark fora-lockup-small-on-dark.svg
 
-cp "${BRANDING}/fora-mark-black.png" "${work}/state/assets/icon_dark"
-STUB_DIR="${work}" STUB_ROUTES="${work}/routes.sh" "${work}/bin/curl" -s -o /dev/null -w '%{http_code}' -X POST \
+cp "${BRANDING}/fora-lockup-small-on-dark.png" "${work}/state/assets/icon_dark"
+STUB_DIR="${work}" STUB_ROUTES="${work}/routes.sh" "${work}/bin/curl" -s --max-time 30 -o /dev/null -w '%{http_code}' -X POST \
     http://zitadel:8080/admin/v1/policies/label/_activate >/dev/null
 must_run "${pub[@]}"
 [ "$(branding_writes)" = '["POST /assets/v1/instance/policy/label/icon/dark","POST /admin/v1/policies/label/_activate"]' ] \
     || fail "a drifted asset: $(branding_writes)"
-same_bytes icon_dark fora-mark-white.png
+same_bytes icon_dark fora-mark-small-512.png
 
 # A label policy update Zitadel refuses for any other reason stops the run
 # before the titles and emails.
@@ -571,4 +622,4 @@ reset_state
 must_exit 1 "${pub[@]}" STUB_MESSAGE=refused
 logged "setting the init email's text failed (400)"
 [ "$(calls_to '/text/message/verifyemail/en')" = 0 ] || fail "the run went on after a refused email update"
-echo "zitadel bootstrap guard test passed (role, password and instance checked first; developers and publishers clients, users and exports; console client removal; secret kept, replaced or refused; admin password set once, the variable over the file; the instance's Host on every request; publishers.sh's order; each side's look applied once, re-applied only on drift)"
+echo "zitadel bootstrap guard test passed (role, password and instance checked first; an unavailable instance read retried within a bound; developers and publishers clients, users and exports; console client removal; secret kept, replaced or refused; admin password set once, the variable over the file; the instance's Host on every request; publishers.sh's order; each side's look applied once, re-applied only on drift)"

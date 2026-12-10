@@ -62,7 +62,7 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 2147483647,
-      "description": "Estimated quantity in the metering unit. For text this is roughly word_count * 1.32."
+      "description": "The resource's size in the metering unit of its per-unit terms. A metered offer whose term states no estimate of its own carries it, and the purchase is charged estimate times rate. 0 states none."
     },
     "content_hash": {
       "type": "string",

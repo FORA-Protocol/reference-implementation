@@ -38,8 +38,8 @@ _NOT_IN_CATALOG = "OFFER_ABSENCE_REASON_NOT_IN_CATALOG"
 _EXCHANGE_METHOD = "DISCOVERY_METHOD_EXCHANGE"
 
 # socrates: FREE EUR academic/EU. heraclitus: FREE EUR (no user-type), EU.
-_KNOWN_URI_A = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/socrates.txt"
-_KNOWN_URI_B = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/heraclitus.txt"
+_KNOWN_URI_A = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/socrates.txt"
+_KNOWN_URI_B = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/heraclitus.txt"
 
 
 @obligation(Obligation.BROWSE_003, negative=True)
@@ -51,7 +51,7 @@ def test_mixed_batch_groups_known_offers_and_not_in_catalog_reason(
     """Batch DiscoverResources returns per-URI offer groups for known + unseeded demo URIs."""
     fresh_agent.fund(EXCHANGE_A_DOMAIN)
     client = fresh_agent.exchange(EXCHANGE_A_DOMAIN)
-    unseeded_uri = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/never-seeded-{uuid.uuid4().hex}.txt"
+    unseeded_uri = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/never-seeded-{uuid.uuid4().hex}.txt"
     uris = [_KNOWN_URI_A, _KNOWN_URI_B, unseeded_uri]
     result = client.discover(resource_query(EXCHANGE_A_DOMAIN, uris))
     groups = one_group_per_uri(result, uris, "batch discovery")

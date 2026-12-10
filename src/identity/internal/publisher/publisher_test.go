@@ -238,7 +238,10 @@ func TestMalformedSubdomainSkipsBackend(t *testing.T) {
 
 func TestBackendUnavailableMapsToErrUnavailable(t *testing.T) {
 	t.Parallel()
-	svc := newSvc(t, publisher.Config{Keys: &stubKeys{err: keystore.ErrUnavailable}, Cards: &stubCards{err: directory.ErrCardNotFound}})
+	svc := newSvc(
+		t,
+		publisher.Config{Keys: &stubKeys{err: keystore.ErrUnavailable}, Cards: &stubCards{err: directory.ErrCardNotFound}},
+	)
 	if _, err := svc.Directory(context.Background(), validSub); !errors.Is(err, publisher.ErrUnavailable) {
 		t.Fatalf("Directory err = %v, want ErrUnavailable", err)
 	}
@@ -325,7 +328,10 @@ func TestCachedUntilTTLThenRebuilds(t *testing.T) {
 	t.Parallel()
 	clk := clock.NewDeterministic(anchor)
 	keys := &stubKeys{keys: []keystore.Key{aKey(t)}}
-	svc := newSvc(t, publisher.Config{Keys: keys, Cards: &stubCards{err: directory.ErrCardNotFound}, TTL: 60 * time.Second, Clock: clk})
+	svc := newSvc(
+		t,
+		publisher.Config{Keys: keys, Cards: &stubCards{err: directory.ErrCardNotFound}, TTL: 60 * time.Second, Clock: clk},
+	)
 
 	_, _ = svc.Directory(context.Background(), validSub)
 	_, _ = svc.Directory(context.Background(), validSub)
@@ -375,7 +381,10 @@ func TestCacheExpiryClampedToKeyWindow(t *testing.T) {
 	// Key expires in 60s; TTL is far longer. The entry must expire with the key.
 	shortLived := keyWithWindow(t, anchor.Add(-time.Hour), anchor.Add(60*time.Second))
 	keys := &stubKeys{keys: []keystore.Key{shortLived}}
-	svc := newSvc(t, publisher.Config{Keys: keys, Cards: &stubCards{err: directory.ErrCardNotFound}, TTL: time.Hour, Clock: clk})
+	svc := newSvc(
+		t,
+		publisher.Config{Keys: keys, Cards: &stubCards{err: directory.ErrCardNotFound}, TTL: time.Hour, Clock: clk},
+	)
 
 	if _, err := svc.Directory(context.Background(), validSub); err != nil {
 		t.Fatalf("initial Directory: %v", err)

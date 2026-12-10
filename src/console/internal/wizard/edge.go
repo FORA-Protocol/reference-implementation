@@ -6,8 +6,11 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
+
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/pagefetch"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // EdgeState is what we can tell about a site's edge package from outside.
@@ -23,9 +26,11 @@ const (
 	// so nothing is guarding it.
 	EdgeAbsent EdgeState = "absent"
 	// EdgeBlockedByOther means something refused the request, but not our
-	// package. A bot firewall in front of the site does this, and it is worth
-	// telling apart: the publisher's content is unreachable to agents either
-	// way, but only one of the two can sell it.
+	// package. Bot protection in front of the site does this, and it is worth
+	// telling apart. Most often AI agents never reach the package, so none of
+	// them can buy. It can also be a publisher who keeps that protection on
+	// with a rule that lets signed requests through: the package is then in
+	// place, but this check asks without a signature, so it cannot see it.
 	EdgeBlockedByOther EdgeState = "blocked_by_other"
 	// EdgeOtherExchange means our package answered, and it is configured to
 	// sell through a different exchange than this one. A publisher who rebuilt
@@ -37,13 +42,14 @@ const (
 
 // contentRulesHeader is what the package names its discovery document in
 // every refusal. It is the signal this check reads, because it is ours: a
-// status code alone proves nothing, since a bot firewall answers 403 too.
-const contentRulesHeader = "X-Content-Rules"
+// status code alone proves nothing, since a bot firewall answers 403 too. The
+// value is the SDK's ContentRulesHeader.
+const contentRulesHeader = helpers.ContentRulesHeader
 
 // exchangeHeader is the second thing the package says: which exchange it sends
 // refused agents to. It is read only after the first header has identified the
-// package as ours, never on its own.
-const exchangeHeader = "X-FORA-Exchange"
+// package as ours, never on its own. The value is the SDK's ExchangeHeader.
+const exchangeHeader = helpers.ExchangeHeader
 
 // browserUserAgent is what the second check calls itself: an ordinary visitor.
 //
@@ -55,8 +61,9 @@ const exchangeHeader = "X-FORA-Exchange"
 const browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
 
-// wellKnownPath is where a publisher's discovery document is served.
-const wellKnownPath = "/.well-known/fora.json"
+// wellKnownPath is where a publisher's discovery document is served. The value
+// is the SDK's WellKnownPath.
+const wellKnownPath = helpers.WellKnownPath
 
 // agentUserAgent is what the agent check and the document check call
 // themselves.
@@ -271,7 +278,7 @@ func (s *Service) checkEdge(ctx context.Context, target, domain string) EdgeStat
 		// which exchange it sends agents to, because a package built from an
 		// older configuration is correct in every other way and sells
 		// somewhere else.
-		if named := probe.Header.Get(exchangeHeader); named != "" && !namesExchange(named, s.exchangeDomain) {
+		if named := probe.Header.Get(exchangeHeader); named != "" && !namesExchange(named, exchangeEndpointHost(ctx)) {
 			return EdgeOtherExchange
 		}
 		return EdgeDeployed
@@ -286,14 +293,26 @@ func (s *Service) checkEdge(ctx context.Context, target, domain string) EdgeStat
 	}
 }
 
-// namesExchange reports whether the address the package announces is this
-// deployment's exchange.
+// exchangeEndpointHost is the host, with its port, of the Exchange address the
+// generated package is built with: the tenant's ExchangeURL. It can carry a
+// port the tenant's Exchange hostname does not, so the package is compared
+// against what it was given.
+func exchangeEndpointHost(ctx context.Context) string {
+	t, _ := tenant.FromContext(ctx)
+	if u, err := url.Parse(t.ExchangeURL); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return t.ExchangeDomain
+}
+
+// namesExchange reports whether the address the package announces is the
+// Exchange of the request's tenant.
 //
 // The comparison is on host, because the package announces an origin and the
 // console knows a hostname. A port is part of the host and is compared with it:
 // two exchanges on one host and different ports are two exchanges.
-func namesExchange(announced, exchangeDomain string) bool {
-	if exchangeDomain == "" {
+func namesExchange(announced, domain string) bool {
+	if domain == "" {
 		// Nothing to compare against. Reporting a mismatch here would tell a
 		// publisher their package is wrong on the strength of a setting we did
 		// not have.
@@ -303,7 +322,7 @@ func namesExchange(announced, exchangeDomain string) bool {
 	if u, err := url.Parse(announced); err == nil && u.Host != "" {
 		host = u.Host
 	}
-	return strings.EqualFold(strings.TrimSpace(host), strings.TrimSpace(exchangeDomain))
+	return strings.EqualFold(strings.TrimSpace(host), strings.TrimSpace(domain))
 }
 
 // licensedProbePath picks the path to ask about.
@@ -337,8 +356,11 @@ func edgeMessage(state EdgeState) string {
 		return "Your package answered, but it sends agents to a different exchange than this one. " +
 			"Deploy the package from this page again."
 	case EdgeBlockedByOther:
-		return "Something at your site refused us, but it was not your package. " +
-			"A bot firewall in front of the site does this, and it blocks paying agents too."
+		return "Something at your site refused us, but it was not your package: " +
+			"bot protection in front of your site answered first. " +
+			"Let AI agents through to your package, which refuses the ones without a licence itself. " +
+			"If you keep that protection on, let them through until your domain is verified, " +
+			"then add the rule under If your CDN blocks bots."
 	default:
 		return "We could not reach your site to check just now."
 	}

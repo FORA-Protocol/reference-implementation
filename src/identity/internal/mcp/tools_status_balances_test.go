@@ -72,16 +72,3 @@ func TestStatus_NoAccountIsAnEmptyBalanceList(t *testing.T) {
 	f.exchange.statusResp = &forav1.GetAccountStatusResponse{Ver: helpers.ProtocolVersion}
 	assertEmptyBalances(t, "an account that does not exist", statusAt(t, f))
 }
-
-func TestStatus_HintsCarryAnEmptyBalanceList(t *testing.T) {
-	f := newFixture(t)
-	a := f.provision(t, "dev-one")
-	session := f.connect(t, a.Token)
-	callTool[registerResult](t, session, "fora_register", registerArgsAt(f.exchange.Domain(t)))
-
-	out := callTool[statusResult](t, session, "fora_status", nil)
-	if len(out.Accounts) != 1 {
-		t.Fatalf("status returned %d hints, want 1", len(out.Accounts))
-	}
-	assertEmptyBalances(t, "a local hint", out.Accounts[0])
-}

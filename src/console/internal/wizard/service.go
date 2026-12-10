@@ -22,6 +22,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/exchangeclient"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/refusal"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/setup"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // Reader is what reading a person's registrations takes from the Exchange: the
@@ -114,8 +115,6 @@ type Config struct {
 	SupportEmail string
 	// DefaultRate fills the price field in when a publisher chooses to charge.
 	DefaultRate string
-	// ExchangeDomain is what a previewed offer says it is sold by.
-	ExchangeDomain string
 }
 
 // Service is the add-a-domain wizard's steps -- the domain step's lookup and
@@ -136,8 +135,6 @@ type Service struct {
 	// point -- the publisher sets what they charge -- but it cannot be zero,
 	// which the term builder refuses as a free term written the long way.
 	defaultRate string
-	// exchangeDomain is what the previewed offer says it is sold by.
-	exchangeDomain string
 }
 
 // New builds the wizard.
@@ -149,14 +146,21 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("wizard: a setup-file builder is required")
 	}
 	return &Service{
-		registry:       cfg.Registry,
-		bundles:        cfg.Bundles,
-		detector:       cfg.Detector,
-		pages:          cfg.Pages,
-		supportEmail:   strings.TrimSpace(cfg.SupportEmail),
-		defaultRate:    defaultRateOr(cfg.DefaultRate),
-		exchangeDomain: cfg.ExchangeDomain,
+		registry:     cfg.Registry,
+		bundles:      cfg.Bundles,
+		detector:     cfg.Detector,
+		pages:        cfg.Pages,
+		supportEmail: strings.TrimSpace(cfg.SupportEmail),
+		defaultRate:  defaultRateOr(cfg.DefaultRate),
 	}, nil
+}
+
+// exchangeDomain is the Exchange domain of the tenant of the request ctx
+// belongs to: what a previewed offer says it is sold by, and what a deployed
+// edge package must name. It is empty for a context without a tenant.
+func exchangeDomain(ctx context.Context) string {
+	t, _ := tenant.FromContext(ctx)
+	return t.ExchangeDomain
 }
 
 // defaultRateOr falls back to the smallest amount that is not free.

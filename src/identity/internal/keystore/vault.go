@@ -90,11 +90,8 @@ func (s *VaultStore) Active(ctx context.Context, subdomain string) (Key, error) 
 	if err != nil {
 		return Key{}, err
 	}
-	now := s.clk.Now()
-	for _, k := range keys {
-		if !now.Before(k.Window.NotBefore) && now.Before(k.Window.NotAfter) {
-			return k, nil
-		}
+	if active := ActiveKeys(keys, s.clk.Now()); len(active) > 0 {
+		return active[0], nil
 	}
 	return Key{}, fmt.Errorf("%w: no active key for %q", ErrNotFound, subdomain)
 }

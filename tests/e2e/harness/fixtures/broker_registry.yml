@@ -10,6 +10,13 @@
 # what refuses the relay there is exchange-d's own seat, so the Broker has to
 # reach exchange-d for the refusal to come from it.
 #
+# tenant-seat-a2 is exchange-a's second seat, a hosted seat on the same
+# process. Its id is its tenant id, the way the seat registry file names a
+# hosted seat. Its endpoint is the origin exchange-a publishes for it,
+# https://<its domain>, which the capture proxy forwards to exchange-a. The
+# third seat, tenant-seat-a3, is absent on purpose: a test publishes it at
+# runtime through the Broker's seat registry file.
+#
 # The last two entries are not Exchanges the stack sells through. They are
 # identities of the misbehaving-exchange service, the impostor the Broker's
 # fault-path suites buy through (harness/misbehaving_exchange.py):
@@ -22,37 +29,43 @@
 exchanges:
   - id: ex-demo
     domain: "exchange:8081"
-    endpoint: "http://exchange:8081"
+    endpoint: "https://exchange:8081"
     trust_level: VERIFIED
     priority: 10
     supported_profiles: [fora-news-v1, fora-comp-v1, fora-music-v1]
   - id: ex-demo-b
     domain: "exchange-b:8081"
-    endpoint: "http://exchange-b:8081"
+    endpoint: "https://exchange-b:8081"
     trust_level: VERIFIED
     priority: 10
     supported_profiles: [fora-news-v1, fora-comp-v1, fora-music-v1]
   - id: ex-demo-c
     domain: "exchange-c:8081"
-    endpoint: "http://exchange-c:8081"
+    endpoint: "https://exchange-c:8081"
     trust_level: VERIFIED
     priority: 10
     supported_profiles: [fora-news-v1, fora-comp-v1, fora-music-v1]
   - id: ex-demo-d
     domain: "exchange-d:8081"
-    endpoint: "http://exchange-d:8081"
+    endpoint: "https://exchange-d:8081"
+    trust_level: VERIFIED
+    priority: 10
+    supported_profiles: [fora-news-v1, fora-comp-v1, fora-music-v1]
+  - id: tenant-seat-a2
+    domain: "second-seat.exchange.example"
+    endpoint: "https://second-seat.exchange.example"
     trust_level: VERIFIED
     priority: 10
     supported_profiles: [fora-news-v1, fora-comp-v1, fora-music-v1]
   - id: ex-misbehaving
     domain: "misbehaving-exchange:8081"
-    endpoint: "http://misbehaving-exchange:8081"
+    endpoint: "https://misbehaving-exchange:8081"
     trust_level: VERIFIED
     priority: 10
     supported_profiles: [fora-news-v1]
   - id: ex-unapproved
     domain: "unapproved-exchange:8081"
-    endpoint: "http://unapproved-exchange:8081"
+    endpoint: "https://unapproved-exchange:8081"
     trust_level: DISCOVERED
     priority: 10
     supported_profiles: [fora-news-v1]

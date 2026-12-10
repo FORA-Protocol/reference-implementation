@@ -28,6 +28,7 @@ import (
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 )
 
 // verifiedSubscription is the evidence a verified chain leaves behind: the
@@ -62,10 +63,14 @@ func (s *ExchangeService) verifySubscription(
 		return nil, exchange.Newf(exchange.KindDelegationInvalid,
 			"record %s: request proved no holder key", trust.RecordID)
 	}
+	tenant, serr := selectedTenant(ctx)
+	if serr != nil {
+		return nil, serr
+	}
 	vd, err := helpers.VerifyDelegation(helpers.DelegationInput{
 		Token:          token,
 		TrustedIssuers: trust.Issuers,
-		Audience:       s.cfg.Exchange,
+		Audience:       tenant.Domain,
 		Holder:         holder,
 		Now:            s.clk.Now(),
 	})
@@ -96,6 +101,12 @@ type discoveryGate struct {
 	// term can be presented.
 	holder   string
 	verdicts map[string]*verifiedSubscription
+	// exchange is the domain of the seat the request selected, which every
+	// offer names; profiles are the projection profiles to render.
+	exchange string
+	profiles []string
+	// signer is the selected seat's signing key, which signs every offer.
+	signer *signing.Ed25519Signer
 }
 
 // newDiscoveryGate reads the verified transport identity off ctx. Discovery

@@ -1,9 +1,9 @@
-/* FORA website palette and header: https://fora-protocol.org/ (2026-10-07).
+/* FORA website palette and brand kit: https://fora-protocol.org/brand/.
    Keep Zitadel's form layout and behavior; the proxy serves this on publishers only. */
 @import url("zitadel.css?fora-original=1");
 
 body.lgn-app-background {
-  --zitadel-color-primary: #4f6df5;
+  --zitadel-color-primary: #3d58d6;
   --zitadel-color-primary-contrast: #fff;
   --zitadel-color-text: #e8e8f0;
   --zitadel-color-input-background: #12121a;
@@ -34,18 +34,9 @@ body.lgn-app-background {
   justify-content: flex-start;
 }
 
-.lgn-header::before {
-  content: "fora protocol";
-  color: #e8e8f0;
-  font-family: var(--zitadel-font-family), -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 1.125rem;
-  font-weight: 600;
-  letter-spacing: -.03em;
-  line-height: 1.25;
-}
-
 .lgn-header .lgn-logo {
-  display: none;
+  height: 28px;
+  margin: 0;
 }
 
 .lgn-max-width-wrapper {
@@ -60,13 +51,16 @@ body.lgn-app-background {
   color: #a5a5b8;
 }
 
-a,
+/* Zitadel's own link selector: a bare "a" would not outrank it. */
+a:not(.lgn-stroked-button):not(.lgn-button):not(.lgn-raised-button):not(.lgn-idp),
+a:not(.lgn-stroked-button):not(.lgn-button):not(.lgn-raised-button):not(.lgn-idp):hover,
+a:not(.lgn-stroked-button):not(.lgn-button):not(.lgn-raised-button):not(.lgn-idp):active,
 .lgn-button.lgn-primary:not([disabled]) {
   color: #9aaeff;
 }
 
 .lgn-raised-button.lgn-primary:not([disabled]):hover {
-  background-color: #3d58d6;
+  background-color: #4f6df5;
 }
 
 :focus-visible {

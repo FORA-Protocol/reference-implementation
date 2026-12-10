@@ -19,10 +19,6 @@ This is the only module that runs the CLI.
 
 from __future__ import annotations
 
-import os
-
-import pytest
-
 from ._compose import exec_in_service, running_service_env
 
 #: The compose service the CLI runs in, and where its image puts the binary.
@@ -33,12 +29,6 @@ _CLI = "/identity-operator"
 #: the identity service applies when IDENTITY_DIRECTORY_TTL is unset
 #: (``publisher.DefaultTTL``).
 _DEFAULT_DOCUMENT_TTL_S = 300.0
-
-
-def require_operator_cli() -> None:
-    """Skip unless this run can reach the identity container through the Docker socket."""
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1":
-        pytest.skip("the operator CLI runs inside the identity container (FORA_E2E_IN_NETWORK=1)")
 
 
 def revoke_agent_key(subdomain: str, thumbprint: str) -> None:

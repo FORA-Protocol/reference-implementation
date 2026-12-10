@@ -150,7 +150,13 @@ func thumbprintOrEmpty(pub ed25519.PublicKey) string {
 // directory the signature's member names.
 func verifyFORA(t *testing.T, got captured, keys map[string]ed25519.PublicKey) (*helpers.VerifiedRequest, error) {
 	t.Helper()
-	return helpers.VerifyRequestResolved(context.Background(), got.req, got.body, directoryKeys(keys), helpers.VerifyOptions{})
+	return helpers.VerifyRequestResolved(
+		context.Background(),
+		got.req,
+		got.body,
+		directoryKeys(keys),
+		helpers.VerifyOptions{},
+	)
 }
 
 // TestRoundTrip_FORATargetSignsUnderTheWebBotAuthProfile pins what a FORA

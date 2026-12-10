@@ -190,3 +190,78 @@ run "wrong_region_provider_fails_the_plan" {
 
   expect_failures = [aws_lambda_function.edge]
 }
+
+run "no_s3_origin_by_default" {
+  command = plan
+
+  # The empty default must render the distribution a caller without a bucket
+  # already has: one custom origin, no access control.
+  assert {
+    condition     = length(aws_cloudfront_distribution.this.origin) == 1 && length(aws_cloudfront_origin_access_control.s3) == 0
+    error_message = "Without s3_origin the distribution keeps its one custom origin and creates no origin access control"
+  }
+}
+
+run "s3_origin_adds_a_private_origin_behind_the_same_function" {
+  command = plan
+
+  variables {
+    s3_origin = {
+      bucket_regional_domain_name = "audio.s3.us-east-1.amazonaws.com"
+      path_patterns               = ["/tracks/*", "/feed/*"]
+    }
+  }
+
+  # The access control's id is only known after apply; the origin set needs
+  # it to be planned element by element.
+  override_resource {
+    target          = aws_cloudfront_origin_access_control.s3
+    override_during = plan
+    values = {
+      id = "E0000000OACEXAMPLE"
+    }
+  }
+
+  assert {
+    condition     = length(aws_cloudfront_distribution.this.origin) == 2 && length(aws_cloudfront_origin_access_control.s3) == 1
+    error_message = "s3_origin adds a second origin and its origin access control"
+  }
+
+  assert {
+    condition = one([
+      for o in aws_cloudfront_distribution.this.origin : o.domain_name if o.origin_id == "demo-s3"
+    ]) == "audio.s3.us-east-1.amazonaws.com"
+    error_message = "The S3 origin must point at the bucket's regional domain"
+  }
+
+  assert {
+    condition = (
+      aws_cloudfront_origin_access_control.s3[0].origin_access_control_origin_type == "s3" &&
+      aws_cloudfront_origin_access_control.s3[0].signing_behavior == "always"
+    )
+    error_message = "CloudFront must sign every request to the bucket, so the bucket can stay private"
+  }
+
+  assert {
+    condition = (
+      [for b in aws_cloudfront_distribution.this.ordered_cache_behavior : b.path_pattern] == ["/tracks/*", "/feed/*"] &&
+      alltrue([for b in aws_cloudfront_distribution.this.ordered_cache_behavior : b.target_origin_id == "demo-s3"])
+    )
+    error_message = "One ordered behavior per path pattern routes it to the S3 origin"
+  }
+
+  # The S3 paths must not become a way around the signed-URL check.
+  assert {
+    condition = (
+      alltrue([for b in aws_cloudfront_distribution.this.ordered_cache_behavior : (
+        length(b.lambda_function_association) == 1 &&
+        alltrue([
+          for assoc in b.lambda_function_association :
+          assoc.event_type == "viewer-request" && assoc.include_body == false
+        ]) &&
+        length(b.trusted_key_groups) == 0
+      )])
+    )
+    error_message = "Every S3 behavior runs the same viewer-request function as the default behavior"
+  }
+}

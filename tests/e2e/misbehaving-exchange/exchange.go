@@ -123,7 +123,7 @@ func (x *impostor) ExecuteTransaction(
 			return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
 		case <-x.clk.After(stallFor):
 		}
-	case modeHonest, modeFewer, modeMore:
+	case modeHonest, modeFewer, modeMore, modeForeign:
 	}
 	answer := x.answer(sub)
 	switch f.mode {
@@ -133,6 +133,8 @@ func (x *impostor) ExecuteTransaction(
 		extra := proto.CloneOf(answer.Items[len(answer.Items)-1])
 		extra.OfferId = "offer-nobody-sent"
 		answer.Items = append(answer.Items, extra)
+	case modeForeign:
+		answer.Items[0].OfferId = "offer-nobody-sent"
 	case modeHonest, modeRefuse, modeDrop, modeStall:
 	}
 	return connect.NewResponse(answer), nil
@@ -167,7 +169,7 @@ func (x *impostor) answer(sub *forav1.TransactionRequest) *forav1.TransactionRes
 			},
 			DeliveryMethod:    offer.GetDeliveryMethod(),
 			ExpiresAt:         timestamppb.New(x.clk.Now().Add(offerLifetime)),
-			RetrievalEndpoint: proto.String("http://" + offer.GetExchange() + "/delivery/" + transaction),
+			RetrievalEndpoint: proto.String("https://" + offer.GetExchange() + "/delivery/" + transaction),
 		})
 	}
 	return &forav1.TransactionResponse{Ver: helpers.ProtocolVersion, Items: items}

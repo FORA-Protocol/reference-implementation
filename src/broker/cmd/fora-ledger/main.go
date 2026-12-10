@@ -1,3 +1,8 @@
+// Package main implements fora-ledger: it reads what the Exchange, the Broker
+// and the edge recorded about one executed transaction and renders the
+// evidence chain that internal/evidencechain builds from those three views, on
+// the terminal or as an HTML report. With -listen it serves the public evidence
+// page instead: a form that takes a transaction id and shows the reduced chain.
 package main
 
 import (
@@ -11,9 +16,16 @@ import (
 	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/evidencechain"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 )
 
+// defaultListenAddr is where the health probe looks when FORA_LEDGER_ADDR is
+// unset. The CLI mode has no listener and never runs the probe.
+const defaultListenAddr = ":8086"
+
 func main() {
+	runhttp.MaybeHealthcheck("FORA_LEDGER_ADDR", defaultListenAddr)
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "fora-ledger: %v\n", err)
 		os.Exit(1)
@@ -24,11 +36,13 @@ func main() {
 // flags and the environment only — nothing about a deployment is compiled in,
 // so this binary carries no host, account or profile belonging to anyone.
 type Config struct {
+	// Listen is the serve mode's address; empty runs the CLI once.
+	Listen        string
 	TransactionID string
 	AdminURL      string
 	BrokerDBURL   string
 	BrokerWindow  time.Duration
-	EdgeLogGroup  string
+	EdgeLogGroups []string
 	EdgeRegions   []string
 	EdgeSkew      time.Duration
 	Timeout       time.Duration
@@ -36,16 +50,18 @@ type Config struct {
 	Output        Output
 }
 
-// defaultEdgeRegions are the points of presence swept for a delivery record
-// when the operator names none. Lambda@Edge logs land in the region of the POP
-// that served the request, so a sweep can only cover the places a run is likely
-// to have been served from — this is not an exhaustive POP list, and a request
-// served elsewhere needs its region added via the flag. The tool says so when
-// it finds nothing rather than reporting the delivery as missing.
+// defaultEdgeRegions are the regions swept for a delivery record when the
+// operator names none. Lambda@Edge logs land in the region that served the
+// request: the regions of CloudFront's regional edge caches, which are the
+// first thirteen here, and eu-north-1, which an earlier list carried. A
+// download served from London, for example, is logged in eu-west-2. A region
+// AWS adds later needs the flag. The tool says so when it finds nothing rather
+// than reporting the delivery as missing.
 var defaultEdgeRegions = []string{
-	"us-east-1", "us-east-2", "us-west-2",
-	"eu-west-1", "eu-central-1", "eu-north-1",
-	"ap-southeast-1", "ap-northeast-1",
+	"us-east-1", "us-east-2", "us-west-1", "us-west-2",
+	"eu-west-1", "eu-west-2", "eu-central-1",
+	"ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-southeast-1", "ap-southeast-2",
+	"sa-east-1", "eu-north-1",
 }
 
 func run(args []string, stdout io.Writer) error {
@@ -53,14 +69,22 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Listen != "" {
+		serve(cfg)
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
 
-	sources, err := Gather(ctx, cfg)
+	broker, pool := openBrokerLeg(ctx, cfg, nil)
+	if pool != nil {
+		defer pool.Close()
+	}
+	sources, err := Gather(ctx, cfg, broker, newEdgeLeg(cfg, nil))
 	if err != nil {
 		return err
 	}
-	return emit(ctx, stdout, cfg.Output, BuildLedger(sources))
+	return emit(ctx, stdout, cfg.Output, evidencechain.BuildLedger(sources))
 }
 
 func parseConfig(args []string) (Config, error) {
@@ -71,7 +95,9 @@ func parseConfig(args []string) (Config, error) {
 		_, _ = fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
 	}
-	tx := fs.String("tx", os.Getenv("TX"), "transaction id to render (required)")
+	listen := fs.String("listen", os.Getenv("FORA_LEDGER_ADDR"),
+		"serve the public evidence page on this address, e.g. :8086, instead of rendering one transaction")
+	tx := fs.String("tx", os.Getenv("TX"), "transaction id to render (required unless -listen)")
 	adminURL := fs.String("admin-url", os.Getenv("FORA_ADMIN_URL"),
 		// 8082 is the Exchange's ADMIN_ADDR default, so a tunnel that forwards
 		// the admin port unchanged lands here. An operator reads this line while
@@ -80,15 +106,15 @@ func parseConfig(args []string) (Config, error) {
 		"Exchange admin base URL, typically a local tunnel, e.g. http://127.0.0.1:8082")
 	brokerDB := fs.String("broker-db", os.Getenv("BROKER_DB_URL"),
 		"Broker Postgres DSN, typically through a tunnel; omit to skip the routing leg")
-	logGroup := fs.String("edge-log-group", os.Getenv("FORA_EDGE_LOG_GROUP"),
-		"CloudWatch log group of the edge function; omit to skip the delivery leg")
+	logGroups := fs.String("edge-log-group", os.Getenv("FORA_EDGE_LOG_GROUP"),
+		"comma-separated CloudWatch log groups of the edge functions, one per site; omit to skip the delivery leg")
 	regions := fs.String("edge-regions", os.Getenv("FORA_EDGE_REGIONS"),
 		"comma-separated regions to sweep for the delivery record")
 	window := fs.Duration("broker-window", time.Hour,
 		"how far before the transaction to look for the Broker's routing decision")
 	skew := fs.Duration("edge-skew", 5*time.Minute,
 		"clock-skew margin applied before the transaction when searching edge logs")
-	timeout := fs.Duration("timeout", 2*time.Minute, "overall deadline for the whole run")
+	timeout := fs.Duration("timeout", 2*time.Minute, "overall deadline for the whole run, or for one page with -listen")
 	format := fs.String("format", formatText, "output format: text (to stdout) or html (to a file)")
 	output := fs.String("output", "",
 		"html only: where to write the report; defaults to ledger-<tx>-<UTC stamp>.html in the current directory")
@@ -98,10 +124,10 @@ func parseConfig(args []string) (Config, error) {
 	}
 
 	cfg := Config{
-		TransactionID: *tx, AdminURL: *adminURL,
+		Listen: *listen, TransactionID: *tx, AdminURL: *adminURL,
 		BrokerDBURL: *brokerDB, BrokerWindow: *window,
-		EdgeLogGroup: *logGroup, EdgeRegions: splitRegions(*regions), EdgeSkew: *skew,
-		Timeout: *timeout, AWS: CLIRunner{},
+		EdgeLogGroups: splitList(*logGroups), EdgeRegions: splitRegions(*regions), EdgeSkew: *skew,
+		Timeout: *timeout, AWS: &SDKRunner{},
 		Output: Output{
 			Format: *format, Path: *output, Open: *open,
 			openBrowser: openBrowser, now: clock.System{}.Now,
@@ -114,6 +140,9 @@ func parseConfig(args []string) (Config, error) {
 // edge log group is a narrower chain, not an error: the operator may not have a
 // tunnel open, and the rendered gap says which leg is missing and why.
 func validate(cfg Config) error {
+	if cfg.Listen != "" {
+		return validateServe(cfg)
+	}
 	var missing []string
 	if cfg.TransactionID == "" {
 		missing = append(missing, "-tx / TX")
@@ -136,18 +165,46 @@ func validate(cfg Config) error {
 	return nil
 }
 
+// validateServe refuses every setting the page would silently ignore. The
+// transaction id comes from each visitor and the page is always HTML on the
+// response.
+func validateServe(cfg Config) error {
+	if cfg.AdminURL == "" {
+		return errors.New("missing required settings: -admin-url / FORA_ADMIN_URL")
+	}
+	var refused []string
+	if cfg.TransactionID != "" {
+		refused = append(refused, "-tx / TX")
+	}
+	if cfg.Output.Format != formatText {
+		refused = append(refused, "-format")
+	}
+	if cfg.Output.Path != "" {
+		refused = append(refused, "-output")
+	}
+	if !cfg.Output.Open {
+		refused = append(refused, "-open")
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("-listen serves the page and does not take: %s", strings.Join(refused, ", "))
+	}
+	return nil
+}
+
 func splitRegions(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return defaultEdgeRegions
+	if out := splitList(raw); len(out) > 0 {
+		return out
 	}
+	return defaultEdgeRegions
+}
+
+// splitList reads a comma-separated flag value into its non-empty entries.
+func splitList(raw string) []string {
 	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			out = append(out, trimmed)
+	for _, v := range strings.Split(raw, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
 		}
-	}
-	if len(out) == 0 {
-		return defaultEdgeRegions
 	}
 	return out
 }
@@ -164,12 +221,19 @@ stored keys, with no live service involved.
 
 The Exchange admin plane and the Broker database are reachable from inside a
 deployment only, so both are normally addressed through a tunnel. The edge leg
-shells out to the aws CLI and uses whatever credentials it already resolves.
+reads CloudWatch Logs with the AWS SDK's default credentials: a profile or SSO
+session on a workstation, the instance role inside the deployment.
 
   fora-ledger -tx <transaction-id>
   fora-ledger -tx <transaction-id> -format html [-output report.html] [-open=false]
+  fora-ledger -listen :8086 -admin-url <url> [-broker-db <dsn>] [-edge-log-group <groups>]
 
 Text goes to stdout. HTML is written to a self-contained file, its absolute
 path is printed, and the default browser is opened on it unless -open=false.
+
+With -listen the tool serves the public evidence page: a visitor pastes a
+transaction id and reads the same chain as the HTML report. Without a log
+group the page states that the edge leg is not read.
+"fora-ledger healthcheck" probes that server's /healthz.
 
 `

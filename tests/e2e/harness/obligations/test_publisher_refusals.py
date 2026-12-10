@@ -34,7 +34,7 @@ from ..conftest import StackURLs
 from ..console_client import Wizard, wizard_call_status
 from ..console_login import NEW_DOMAIN_PATH
 from ..console_dashboard import catalog, registered_sites
-from ..exchanges import EXCHANGE_A_DOMAIN
+from ..exchanges import EXCHANGE_A_DOMAIN, seat_tenant_id
 from ..fresh_agent import FreshAgent
 from ..importer import COMPLETE, run_import
 from ..obligation_registry import Obligation, obligation
@@ -143,13 +143,13 @@ def test_removing_the_contributor_stops_the_import_and_keeps_the_catalog(
     site = mint_site()
     registration = onboard(compose_stack, publisher, site)
     assert registration.connected.verified, registration.connected
-    authorized = run_import(site.domain)
+    authorized = run_import(seat_tenant_id(EXCHANGE_A_DOMAIN), site.domain)
     assert (authorized.outcome, authorized.accepted) == (COMPLETE, len(site.licensed)), authorized
     before = catalog(publisher.browser, console)
     assert sorted(row.uri for row in before) == sorted(site.licensed), before
 
     publish(compose_stack, site, manifest=without_contributors(registration.manifest))
-    revoked = run_import(site.domain)
+    revoked = run_import(seat_tenant_id(EXCHANGE_A_DOMAIN), site.domain)
     assert revoked.outcome == "failed" and revoked.accepted == 0, revoked
     assert catalog(publisher.browser, console) == before
 

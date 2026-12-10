@@ -36,7 +36,7 @@ func TestPublisherConsoleReadsMigration(t *testing.T) {
 	ctx := t.Context()
 	dsn := sharedb.AcquireTestDSN(t, ctx, sharedPG)
 	assertConsoleReadSchema(t, ctx, dsn, true)
-	resourceID := seedConsoleReadRow(t, ctx, dsn)
+	resourceID, seat := seedConsoleReadRow(t, ctx, dsn)
 
 	m := schemaProbe.Migrator(t, dsn)
 	if err := m.Migrate(45); err != nil {
@@ -55,7 +55,7 @@ func TestPublisherConsoleReadsMigration(t *testing.T) {
 	assertConsoleReadSchema(t, ctx, dsn, true)
 	// A fresh pool: the one that wrote the row described the column 000046
 	// took away, and pgx caches statement descriptions per connection.
-	row, err := repo.NewCatalogRepo(sqlc.New(sharedb.OpenForTest(t, ctx, dsn))).ByID(ctx, resourceID)
+	row, err := repo.NewCatalogRepo(sqlc.New(sharedb.OpenForTest(t, ctx, dsn))).ByID(ctx, seat, resourceID)
 	if err != nil {
 		t.Fatalf("read the catalog row back: %v", err)
 	}
@@ -70,8 +70,8 @@ func TestPublisherConsoleReadsMigration(t *testing.T) {
 const consoleReadSite = "stoa.example"
 
 // seedConsoleReadRow writes one catalog row through the production write port
-// and returns its resource id.
-func seedConsoleReadRow(t *testing.T, ctx context.Context, dsn string) string {
+// and returns its resource id and the tenant that holds it.
+func seedConsoleReadRow(t *testing.T, ctx context.Context, dsn string) (resourceID, tenantID string) {
 	t.Helper()
 	pool := sharedb.OpenForTest(t, ctx, dsn)
 	seat := repotest.SeedSeat(t, ctx, pool, repotest.Seat{Domain: "exchange.example"})
@@ -81,7 +81,7 @@ func seedConsoleReadRow(t *testing.T, ctx context.Context, dsn string) string {
 	repotest.SeedCatalogRow(t, ctx, pool, repotest.CatalogRow{
 		TenantID: seat, ResourceID: seat + ":" + uri, URI: uri, Domain: consoleReadSite, OwnerID: publisherID,
 	})
-	return seat + ":" + uri
+	return seat + ":" + uri, seat
 }
 
 // assertConsoleReadSchema checks that everything 000046 creates is present

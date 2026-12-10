@@ -113,7 +113,9 @@ func assertAnsweredAsUnknownTransaction(tb testing.TB, h *testHarness, err error
 const reportOnAnotherAccountRevealed = "the Exchange answers a usage report on another account's transaction " +
 	"permission_denied, revealing that the transaction exists"
 
-var reportOnAnotherAccountRevealedSignature = regexp.MustCompile(`^code = permission_denied \(msg .*\), want not_found$`)
+var reportOnAnotherAccountRevealedSignature = regexp.MustCompile(
+	`^code = permission_denied \(msg .*\), want not_found$`,
+)
 
 // brokerReportAccepted is the known defect the relay-allowed test documents: the
 // Exchange accepts a usage report a Broker signs when the tenant allows relays.

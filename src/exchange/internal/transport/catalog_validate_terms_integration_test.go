@@ -51,7 +51,13 @@ func TestPushResources_TermValidation(t *testing.T) {
 		}
 		return term
 	}
-	perUnit := &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.02", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)}
+	perUnit := &forav1.Pricing{
+		Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+		Rate:              "0.02",
+		Currency:          "USD",
+		Unit:              proto.String("accesses"),
+		EstimatedQuantity: proto.Int32(1),
+	}
 
 	// Shape rules (pricing-required, REFERENCE_ONLY⇒uri) are enforced by
 	// protovalidate at the boundary => a violating push is rejected wholesale
@@ -78,9 +84,17 @@ func TestPushResources_TermValidation(t *testing.T) {
 			wantOffers: 1,
 		},
 		{
-			name:    "REFERENCE_ONLY without pricing is rejected (protovalidate; nothing persisted)",
-			path:    "/validate/reference-only-no-price",
-			terms:   []*forav1.LicenseTerm{{Semantics: forav1.TermSemantics_TERM_SEMANTICS_REFERENCE_ONLY, License: &forav1.License{Uri: proto.String("https://example.com/license.txt"), UriDigest: proto.String(licDigest)}}},
+			name: "REFERENCE_ONLY without pricing is rejected (protovalidate; nothing persisted)",
+			path: "/validate/reference-only-no-price",
+			terms: []*forav1.LicenseTerm{
+				{
+					Semantics: forav1.TermSemantics_TERM_SEMANTICS_REFERENCE_ONLY,
+					License: &forav1.License{
+						Uri:       proto.String("https://example.com/license.txt"),
+						UriDigest: proto.String(licDigest),
+					},
+				},
+			},
 			wantErr: true,
 		},
 		{
@@ -93,9 +107,16 @@ func TestPushResources_TermValidation(t *testing.T) {
 			name: "REFERENCE_ONLY carrying restrictions+quotas+obligations is accepted and persisted (advisory summary)",
 			path: "/validate/reference-only-with-machine-fields",
 			terms: []*forav1.LicenseTerm{licensed(perUnit, func(term *forav1.LicenseTerm) {
-				term.Restrictions = []*forav1.Restriction{{Kind: forav1.RestrictionKind_RESTRICTION_KIND_FUNCTION, Permitted: []string{"ai-train"}}}
+				term.Restrictions = []*forav1.Restriction{
+					{Kind: forav1.RestrictionKind_RESTRICTION_KIND_FUNCTION, Permitted: []string{"ai-train"}},
+				}
 				term.Quotas = []*forav1.Quota{{Metric: "tokens", Limit: 100, Window: forav1.QuotaWindow_QUOTA_WINDOW_DAILY}}
-				term.Obligations = []*forav1.Obligation{{Kind: forav1.ObligationKind_OBLIGATION_KIND_ATTRIBUTION, Trigger: forav1.ObligationTrigger_OBLIGATION_TRIGGER_ON_USE}}
+				term.Obligations = []*forav1.Obligation{
+					{
+						Kind:    forav1.ObligationKind_OBLIGATION_KIND_ATTRIBUTION,
+						Trigger: forav1.ObligationTrigger_OBLIGATION_TRIGGER_ON_USE,
+					},
+				}
 			})},
 			wantOffers: 1,
 		},
@@ -109,11 +130,14 @@ func TestPushResources_TermValidation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-				Domain: h.publisherDom,
-				Path:   tc.path,
-				Terms:  tc.terms,
-			}})))
+			resp, err := client.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+					Domain: h.publisherDom,
+					Path:   tc.path,
+					Terms:  tc.terms,
+				}})),
+			)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("want rejection, got accepted=%d", resp.Msg.GetAccepted())
@@ -150,14 +174,29 @@ func TestPushResources_TermValidationMixedBatch(t *testing.T) {
 	validTerm := func() *forav1.LicenseTerm {
 		return &forav1.LicenseTerm{
 			Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
-			Pricing:   &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.07", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)},
+			Pricing: &forav1.Pricing{
+				Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+				Rate:              "0.07",
+				Currency:          "USD",
+				Unit:              proto.String("accesses"),
+				EstimatedQuantity: proto.Int32(1),
+			},
 		}
 	}
 
 	// SUCCESS leg: the valid entry pushed ALONE is accepted and discoverable —
 	// proving it is well-formed, so the batch rejection below is caused by the
 	// bad sibling, not the good entry.
-	solo, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{Domain: h.publisherDom, Path: soloPath, Terms: []*forav1.LicenseTerm{validTerm()}}})))
+	solo, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(
+			newPushRequest(
+				h.tenantID,
+				callerID,
+				[]*forav1.ResourceEntry{{Domain: h.publisherDom, Path: soloPath, Terms: []*forav1.LicenseTerm{validTerm()}}},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("solo valid push: %v", err)
 	}
@@ -171,10 +210,17 @@ func TestPushResources_TermValidationMixedBatch(t *testing.T) {
 	// FAILURE leg: the same valid entry + a structurally-invalid sibling
 	// (ENUMERATED without pricing) → whole submission rejected at the
 	// protovalidate boundary, NEITHER URL persists. No partial acceptance.
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{
-		{Domain: h.publisherDom, Path: validPath, Terms: []*forav1.LicenseTerm{validTerm()}},
-		{Domain: h.publisherDom, Path: invalidPath, Terms: []*forav1.LicenseTerm{{Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED}}},
-	})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{
+			{Domain: h.publisherDom, Path: validPath, Terms: []*forav1.LicenseTerm{validTerm()}},
+			{
+				Domain: h.publisherDom,
+				Path:   invalidPath,
+				Terms:  []*forav1.LicenseTerm{{Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED}},
+			},
+		})),
+	)
 	if err == nil {
 		t.Fatalf("want whole-request rejection, got accepted=%d", resp.Msg.GetAccepted())
 	}
@@ -209,7 +255,13 @@ func TestPushResources_RuleAudit(t *testing.T) {
 	callerID := "caller.example"
 	client := setupTermContributor(t, h, callerID)
 
-	pricing := &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.07", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)}
+	pricing := &forav1.Pricing{
+		Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+		Rate:              "0.07",
+		Currency:          "USD",
+		Unit:              proto.String("accesses"),
+		EstimatedQuantity: proto.Int32(1),
+	}
 	base := func(mutate func(*forav1.LicenseTerm)) *forav1.LicenseTerm {
 		term := &forav1.LicenseTerm{Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED, Pricing: pricing}
 		mutate(term)
@@ -261,7 +313,13 @@ func TestPushResources_RuleAudit(t *testing.T) {
 			name: "pricing unit unregistered bare token is rejected",
 			path: "/audit/pricing-unit-bad",
 			term: base(func(t *forav1.LicenseTerm) {
-				t.Pricing = &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.07", Currency: "USD", Unit: proto.String("frobnications"), EstimatedQuantity: proto.Int32(1)}
+				t.Pricing = &forav1.Pricing{
+					Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+					Rate:              "0.07",
+					Currency:          "USD",
+					Unit:              proto.String("frobnications"),
+					EstimatedQuantity: proto.Int32(1),
+				}
 			}),
 			refusal: &ingestRefusal{
 				rule:   helpers.RulePricingUnitRegistered,
@@ -285,7 +343,11 @@ func TestPushResources_RuleAudit(t *testing.T) {
 			path: "/audit/restriction-overlap",
 			term: base(func(t *forav1.LicenseTerm) {
 				t.Restrictions = []*forav1.Restriction{
-					{Kind: forav1.RestrictionKind_RESTRICTION_KIND_FUNCTION, Permitted: []string{"ai-train"}, Prohibited: []string{"ai-train"}},
+					{
+						Kind:       forav1.RestrictionKind_RESTRICTION_KIND_FUNCTION,
+						Permitted:  []string{"ai-train"},
+						Prohibited: []string{"ai-train"},
+					},
 				}
 			}),
 		},
@@ -302,7 +364,11 @@ func TestPushResources_RuleAudit(t *testing.T) {
 			path: "/audit/restriction-canonical-overlap",
 			term: base(func(t *forav1.LicenseTerm) {
 				t.Restrictions = []*forav1.Restriction{
-					{Kind: forav1.RestrictionKind_RESTRICTION_KIND_FUNCTION, Permitted: []string{"scrape"}, Prohibited: []string{"crawl"}},
+					{
+						Kind:       forav1.RestrictionKind_RESTRICTION_KIND_FUNCTION,
+						Permitted:  []string{"scrape"},
+						Prohibited: []string{"crawl"},
+					},
 				}
 			}),
 			refusal: &ingestRefusal{
@@ -319,18 +385,26 @@ func TestPushResources_RuleAudit(t *testing.T) {
 				// Trigger is required (protovalidate: unset trigger is rejected at
 				// ingest); set it so the rejection under test is the missing
 				// scope_license rule, not the trigger guard.
-				t.Obligations = []*forav1.Obligation{{Kind: forav1.ObligationKind_OBLIGATION_KIND_SHARE_ALIKE, Trigger: forav1.ObligationTrigger_OBLIGATION_TRIGGER_ON_DISTRIBUTION}}
+				t.Obligations = []*forav1.Obligation{
+					{
+						Kind:    forav1.ObligationKind_OBLIGATION_KIND_SHARE_ALIKE,
+						Trigger: forav1.ObligationTrigger_OBLIGATION_TRIGGER_ON_DISTRIBUTION,
+					},
+				}
 			}),
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-				Domain: h.publisherDom,
-				Path:   tc.path,
-				Terms:  []*forav1.LicenseTerm{tc.term},
-			}})))
+			resp, err := client.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+					Domain: h.publisherDom,
+					Path:   tc.path,
+					Terms:  []*forav1.LicenseTerm{tc.term},
+				}})),
+			)
 			// All-or-nothing: a coherence-invalid term rejects the whole
 			// submission with InvalidArgument; nothing persists.
 			if err == nil {
@@ -392,7 +466,13 @@ func TestPushResources_LintWarnings(t *testing.T) {
 	callerID := "caller.example"
 	client := setupTermContributor(t, h, callerID)
 
-	pricing := &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.07", Currency: "USD", Unit: proto.String("accesses"), EstimatedQuantity: proto.Int32(1)}
+	pricing := &forav1.Pricing{
+		Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+		Rate:              "0.07",
+		Currency:          "USD",
+		Unit:              proto.String("accesses"),
+		EstimatedQuantity: proto.Int32(1),
+	}
 
 	cases := []struct {
 		name        string
@@ -416,9 +496,11 @@ func TestPushResources_LintWarnings(t *testing.T) {
 			name: "OTHER obligation without detail warns but accepts",
 			path: "/audit/lint-other-obligation",
 			term: &forav1.LicenseTerm{
-				Semantics:   forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
-				Pricing:     pricing,
-				Obligations: []*forav1.Obligation{{Kind: forav1.ObligationKind_OBLIGATION_KIND_OTHER, Trigger: forav1.ObligationTrigger_OBLIGATION_TRIGGER_ON_USE}},
+				Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
+				Pricing:   pricing,
+				Obligations: []*forav1.Obligation{
+					{Kind: forav1.ObligationKind_OBLIGATION_KIND_OTHER, Trigger: forav1.ObligationTrigger_OBLIGATION_TRIGGER_ON_USE},
+				},
 			},
 			wantWarning: "OTHER",
 		},
@@ -426,11 +508,14 @@ func TestPushResources_LintWarnings(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-				Domain: h.publisherDom,
-				Path:   tc.path,
-				Terms:  []*forav1.LicenseTerm{tc.term},
-			}})))
+			resp, err := client.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+					Domain: h.publisherDom,
+					Path:   tc.path,
+					Terms:  []*forav1.LicenseTerm{tc.term},
+				}})),
+			)
 			if err != nil {
 				t.Fatalf("push: %v", err)
 			}
@@ -462,7 +547,13 @@ func TestPushResources_PricingUnitAccepted(t *testing.T) {
 	enumeratedWithUnit := func(unit string) *forav1.LicenseTerm {
 		return &forav1.LicenseTerm{
 			Semantics: forav1.TermSemantics_TERM_SEMANTICS_ENUMERATED,
-			Pricing:   &forav1.Pricing{Model: forav1.PricingModel_PRICING_MODEL_PER_UNIT, Rate: "0.07", Currency: "USD", Unit: proto.String(unit), EstimatedQuantity: proto.Int32(1)},
+			Pricing: &forav1.Pricing{
+				Model:             forav1.PricingModel_PRICING_MODEL_PER_UNIT,
+				Rate:              "0.07",
+				Currency:          "USD",
+				Unit:              proto.String(unit),
+				EstimatedQuantity: proto.Int32(1),
+			},
 		}
 	}
 
@@ -485,16 +576,24 @@ func TestPushResources_PricingUnitAccepted(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-				Domain: h.publisherDom,
-				Path:   tc.path,
-				Terms:  []*forav1.LicenseTerm{enumeratedWithUnit(tc.unit)},
-			}})))
+			resp, err := client.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+					Domain: h.publisherDom,
+					Path:   tc.path,
+					Terms:  []*forav1.LicenseTerm{enumeratedWithUnit(tc.unit)},
+				}})),
+			)
 			if err != nil {
 				t.Fatalf("push: %v", err)
 			}
 			if resp.Msg.GetAccepted() != 1 || resp.Msg.GetRejected() != 0 {
-				t.Fatalf("accepted=%d rejected=%d, want 1/0 (unit %q is valid)", resp.Msg.GetAccepted(), resp.Msg.GetRejected(), tc.unit)
+				t.Fatalf(
+					"accepted=%d rejected=%d, want 1/0 (unit %q is valid)",
+					resp.Msg.GetAccepted(),
+					resp.Msg.GetRejected(),
+					tc.unit,
+				)
 			}
 			if got := discoverOfferCount(t, h, "https://"+h.publisherDom+tc.path); got != 1 {
 				t.Fatalf("DiscoverResources offers = %d, want 1 (accepted term persists)", got)

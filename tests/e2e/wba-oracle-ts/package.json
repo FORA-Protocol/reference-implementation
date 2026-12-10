@@ -9,9 +9,6 @@
   },
   "scripts": {
     "start": "node src/server.ts",
-    "fmt": "biome format --write .",
-    "fmt:check": "biome format .",
-    "lint": "biome check --error-on-warnings .",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -20,7 +17,6 @@
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "@biomejs/biome": "1.9.4",
     "@types/node": "24.19.0",
     "typescript": "5.9.3"
   }

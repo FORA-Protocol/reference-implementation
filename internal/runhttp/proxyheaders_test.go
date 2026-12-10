@@ -2,8 +2,10 @@ package runhttp
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 )
 
@@ -157,5 +159,37 @@ func TestNormalizeToOriginForm_PassesOriginForm(t *testing.T) {
 	}
 	if status != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204 (origin-form passed through)", status)
+	}
+}
+
+// forwardedProtoVectors is the one statement of how a service behind a trusted
+// front reads X-Forwarded-Proto. The e2e stack's scheme front and sites service
+// are tested against the same file; the capture proxy calls ForwardedProto.
+const forwardedProtoVectors = "../../testdata/forwarded-proto-vectors.json"
+
+func TestTrustProxyHeaders_ReadsTheSchemeAsTheSharedVectorsSay(t *testing.T) {
+	raw, err := os.ReadFile(forwardedProtoVectors)
+	if err != nil {
+		t.Fatalf("read %s: %v", forwardedProtoVectors, err)
+	}
+	var file struct {
+		Cases []struct {
+			Name  string   `json:"name"`
+			Lines []string `json:"lines"`
+			HTTPS bool     `json:"https"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil || len(file.Cases) == 0 {
+		t.Fatalf("parse %s: %v (%d cases)", forwardedProtoVectors, err, len(file.Cases))
+	}
+	for _, tc := range file.Cases {
+		seen := observeRequest(t, TrustProxyHeaders, func(r *http.Request) {
+			for _, line := range tc.Lines {
+				r.Header.Add("X-Forwarded-Proto", line)
+			}
+		})
+		if got := seen.URL.Scheme == "https"; got != tc.HTTPS {
+			t.Errorf("%s: lines %q read as https=%v, want %v", tc.Name, tc.Lines, got, tc.HTTPS)
+		}
 	}
 }

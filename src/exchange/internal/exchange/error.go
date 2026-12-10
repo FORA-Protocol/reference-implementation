@@ -128,10 +128,11 @@ const (
 	// KindRelayNotAccepted signals that the tenant selling an item does not
 	// accept purchases relayed by a Broker. It maps to the wire reason
 	// DENIAL_REASON_RELAY_NOT_ACCEPTED, whose remedy is to buy the offer
-	// directly at this Exchange. Where it refuses a whole request — the relay
-	// gate at admission — it is PERMISSION_DENIED carrying that reason in a
-	// transaction_denial; inside the batch loop it denies its item and the rest
-	// proceed.
+	// directly at this Exchange. It is decided per item and always answered in
+	// the body, because the protocol never lets it refuse a whole request: the
+	// item pipeline is the only place that raises it. Its PERMISSION_DENIED
+	// mapping in ConnectCode keeps that mapping complete and never reaches the
+	// wire.
 	KindRelayNotAccepted
 	// KindDelegationInvalid signals that a subscription-gated item was bought
 	// without a delegation chain that verifies for it: no token, a malformed or
@@ -143,6 +144,15 @@ const (
 	// never returned, so the response does not say which check refused. Other
 	// items in the batch proceed.
 	KindDelegationInvalid
+	// KindTenantNotActive signals that the selected tenant is still pending:
+	// its setup has not finished, so it takes no new business yet. Its
+	// manifest and key directory are served.
+	KindTenantNotActive
+	// KindTenantSuspended signals that the operator suspended the selected
+	// tenant: it takes no new business, and old business (the retry of a
+	// completed purchase, paid URL delivery, usage reports, refunds, history
+	// reads) still proceeds.
+	KindTenantSuspended
 )
 
 // Error is the canonical domain error. Handlers receive it from the service
@@ -170,7 +180,7 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Err }
 
 // kindStrings maps each Kind to its lowercase log token. Map dispatch
-// keeps Kind.String under the gocyclo cap as new families are added.
+// keeps Kind.String under the cyclomatic-complexity cap as new families are added.
 var kindStrings = map[Kind]string{
 	KindInvalidRequest:        "invalid_request",
 	KindNotFound:              "not_found",
@@ -195,6 +205,8 @@ var kindStrings = map[Kind]string{
 	KindReportingOverdue:      "reporting_overdue",
 	KindRelayNotAccepted:      "relay_not_accepted",
 	KindDelegationInvalid:     "delegation_invalid",
+	KindTenantNotActive:       "tenant_not_active",
+	KindTenantSuspended:       "tenant_suspended",
 
 	KindRegistrationDataInvalid: "registration_data_invalid",
 	KindTermsDigestStale:        "terms_digest_stale",
@@ -227,7 +239,7 @@ func (k Kind) ConnectCode() connect.Code {
 		return connect.CodeInternal
 	case KindUnauthenticated:
 		return connect.CodeUnauthenticated
-	case KindFailedPrecondition, KindTermsDigestStale:
+	case KindFailedPrecondition, KindTermsDigestStale, KindTenantNotActive, KindTenantSuspended:
 		return connect.CodeFailedPrecondition
 	case KindPermissionDenied:
 		return connect.CodePermissionDenied

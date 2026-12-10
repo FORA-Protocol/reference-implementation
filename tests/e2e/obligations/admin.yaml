@@ -20,7 +20,8 @@
 #   per deployment (ADR-026 D1), so no catalog entry, offer, purchase or report
 #   can exist under the second seat. What one instance can prove is that a
 #   catalog call naming it is refused, and that an operator setting naming it
-#   reaches it alone.
+#   reaches it alone. An agent can still open an account there, so TENANT-001
+#   also checks that each seat keeps its own balance for the same agent.
 # * Two publishers on ONE seat (TENANT-006 to TENANT-009). The pinned protocol
 #   calls each provider a tenant, resolved from the domain of the URI a call
 #   names. Here a provider is a publisher listed on a seat, and everything
@@ -182,7 +183,9 @@
     A resource pushed to one seat is offered by that seat's Exchange, and the other
     seat's Exchange offers nothing for it. A usage report for a transaction filed at
     the seat that sold it is accepted. A reporting policy set at a seat's own admin
-    listener reaches that seat's purchases.
+    listener reaches that seat's purchases. One agent registered on both seats of
+    exchange-a holds the welcome credit on each, and a purchase on one seat moves
+    that seat's balance and not the other's.
   negative:
     - code: not_found
       reason: USAGE_REPORT_REJECTION_REASON_TRANSACTION_NOT_FOUND

@@ -180,3 +180,39 @@ func TestAccountID_PinnedVectors(t *testing.T) {
 		}
 	}
 }
+
+// TestAccountID_NamespacedPinnedVectors pins the account ids of a seat whose
+// ledger namespace is "tenant-x:", under the empty process prefix, as hex and as
+// the decimal the operator scripts hand to the tigerbeetle repl. The adapter
+// puts Scope("", "tenant-x:") = NUL + "tenant-x:" in front of the business id,
+// so these are AccountID(prefix, currency, "\x00tenant-x:" + business id). The
+// unsalted vectors above stay the ids of the seat whose namespace is empty.
+func TestAccountID_NamespacedPinnedVectors(t *testing.T) {
+	t.Parallel()
+	const ref = "00000000-0000-4000-8000-000000000000"
+	for _, tc := range []struct {
+		prefix               Prefix
+		businessID           string
+		wantHex, wantDecimal string
+	}{
+		{
+			PrefixAgent, Scope("", "tenant-x:") + ref,
+			"2d8bfbcbd298daf19fe8e1ade6780bea", "311098918444558027392642939420885617453",
+		},
+		{
+			PrefixPlatform, Scope("", "tenant-x:") + PlatformLiquidityID,
+			"44d86f7ac60dffa71e83510f1d79f52c", "59760601018796903276770518681510729796",
+		},
+	} {
+		id, err := AccountID(tc.prefix, "EUR", tc.businessID)
+		if err != nil {
+			t.Fatalf("AccountID(%s, EUR, %s): %v", tc.prefix, tc.businessID, err)
+		}
+		if got := EncodeID(id); got != tc.wantHex {
+			t.Errorf("AccountID(%s, EUR, %s) = %s, want %s", tc.prefix, tc.businessID, got, tc.wantHex)
+		}
+		if got := id.BigInt().String(); got != tc.wantDecimal {
+			t.Errorf("AccountID(%s, EUR, %s) decimal = %s, want %s", tc.prefix, tc.businessID, got, tc.wantDecimal)
+		}
+	}
+}

@@ -127,15 +127,10 @@ One test file is a budget rather than a behaviour:
 user data at 16 KB (16384 bytes), and `aws-vm` sends it gzipped. The module
 renders the cloud-init twice: `user_data` keeps every comment, and
 `user_data_without_comments` drops the full-line comments, which are most of
-the text. A stack with few optional blocks ships `user_data`, as the staging
-stack does; the file's staging-shaped run measures about 13.2 KB gzipped
-(about 40 KB raw). With every optional block on, the publisher console
-included, `user_data` is about 19 KB gzipped and over the limit. A stack that
-turns many optional blocks on therefore ships `user_data_without_comments`, as
-the demo stack does. The file's fully-loaded run measures that document at
-about 7.6 KB gzipped (about 26 KB raw, so it fits only because it is
-compressed). Its documents are small; a real stack's terms documents and
-catalog feed add their own size. If the comment-free document ever trips the
+the text. `user_data` is the annotated copy the module's tests read. The
+fits-the-limit assertions measure `user_data_without_comments`, and their
+failure messages print the measured size. The test's documents are small; a
+real stack's terms documents and catalog feed add their own size. If the comment-free document ever trips the
 assertion, the answer is to stop inlining the bundle and fetch it at boot — a
 deliberate design change, not something to trim the templates until it fits.
 

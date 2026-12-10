@@ -14,9 +14,11 @@ host run reaches the stack through published ports, so (b) adds the opt-in
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -28,6 +30,7 @@ from .admin_plane import require_admin_plane
 from . import seed_agents
 from .e2e_catalog import SeededFixture
 from .fresh_agent import AgentFactory, FreshAgent
+from .in_network import in_network
 from .publisher_accounts import PublisherFactory
 from .seed_accounts import SeededBuyer
 from .exchanges import (
@@ -61,7 +64,7 @@ from .stack_urls import StackURLs
 from .wba_oracle_ts import TSOracle
 
 # The obligation registry and its report (ADR-028 D1).
-pytest_plugins = ["harness.obligation_registry"]
+pytest_plugins = ["harness.obligation_registry", "harness.shards"]
 
 
 @pytest.fixture(scope="session")
@@ -85,14 +88,14 @@ def _resolve_stack_urls(compose_file: Path) -> StackURLs:
     # resolve natively for both the manifest fetch and the signed-URL content
     # fetch (Phase 2b). Service-DNS URLs target port 80; host runs discover the
     # ephemeral host port mapped to container port 80.
-    if os.environ.get("FORA_E2E_IN_NETWORK") == "1":
+    if in_network():
         return StackURLs(
             exchange=EXCHANGE_A_INTERNAL_URL,
             exchange_b=EXCHANGE_B_INTERNAL_URL,
             exchange_c=EXCHANGE_C_INTERNAL_URL,
             exchange_d=EXCHANGE_D_INTERNAL_URL,
-            broker="http://broker:8082",
-            broker_es="http://broker-es:8082",
+            broker="https://broker:8082",
+            broker_es="https://broker-es:8082",
             edge="http://edge:80",
             aws_edge="http://aws-edge:80",
             fastly_edge="http://fastly-edge:80",
@@ -100,13 +103,14 @@ def _resolve_stack_urls(compose_file: Path) -> StackURLs:
             lambda_edge_no_wba="http://lambda-edge-no-wba:8080",
             identity="http://identity",
             zitadel="http://zitadel:8080",
-            console="http://console:8085",
+            console="https://console:8085",
             agent_directory="http://agent-directory",
             sites="http://sites",
             misbehaving_exchange=MISBEHAVING_EXCHANGE_URL,
             capture_proxy=CAPTURE_PROXY_URL,
             zitadel_publishers="http://zitadel-publishers:8080",
             mailpit="http://mailpit:8025",
+            console_b="https://console-b:8085",
         )
     project = host_project()
 
@@ -155,8 +159,8 @@ def _compose(*args: str) -> None:
 def seeded(compose_stack: StackURLs, tmp_path_factory: pytest.TempPathFactory) -> SeededFixture:
     """Seed the demo catalog once per session and expose its resources.
 
-    Runs the production ``fora-ingest`` binary over the demo feeds (one signed
-    PushResources RPC per feed), after opening the seed's credit-less buyer's
+    Runs the production ``fora-ingest`` binary over the demo feeds (what it
+    sends is in ``ingest_runner``), after opening the seed's credit-less buyer's
     accounts. Each exchange's seat and demo sites already exist, from its boot
     fixture. Shared session-wide so the ingest runs once; every suite consumes the
     same demo-catalog resources.
@@ -296,11 +300,34 @@ def fresh_publisher(
     only inside the compose network, and the runner holds the provider's admin
     token only there.
     """
-    if os.environ.get("FORA_E2E_IN_NETWORK") != "1" or not compose_stack.sites:
+    if not in_network() or not compose_stack.sites:
         pytest.skip("a fresh publisher signs in through the provider, in-network only")
     factory = PublisherFactory(compose_stack)
     yield factory
     factory.close()
+
+
+@pytest.fixture
+def second_console(
+    compose_stack: StackURLs,
+    seeded: SeededFixture,  # noqa: ARG001 — ordering: registration needs the seed's seat
+) -> str:
+    """The console's origin under its second tenant hostname, which serves exchange-a's second seat.
+
+    Skips when the stack gives the console no second hostname: on a host run, or
+    when the name does not resolve. A name that resolves and then answers wrongly
+    fails the test that uses it; it is never skipped.
+    """
+    host = urlsplit(compose_stack.console_b).hostname
+    if not host:
+        pytest.skip("the console's second tenant hostname is reachable only in-network")
+    try:
+        socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        pytest.skip(
+            f"the stack gives the console no second tenant hostname ({host} does not resolve)"
+        )
+    return compose_stack.console_b
 
 
 @pytest.fixture(scope="session")

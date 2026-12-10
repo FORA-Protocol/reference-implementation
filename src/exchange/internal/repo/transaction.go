@@ -74,7 +74,6 @@ type PersistTxIntent struct {
 	Deadline          time.Time
 	RequiredFields    []string
 	EstimatedQuantity int64
-	QuantityTolerance float64
 }
 
 // TransactionRepo is the write-before-sign contract for transaction log rows.
@@ -84,7 +83,11 @@ type TransactionRepo interface {
 	// Equivalent to building a TransactionRecord inline and calling Create,
 	// but keeps the column-shape mapping inside the repo.
 	CreateForOffer(ctx context.Context, tx pgx.Tx, intent PersistTxIntent) (TransactionRecord, error)
-	ByIdempotencyKey(ctx context.Context, idempotencyKey string) (TransactionRecord, error)
+	// ByTenantAndIdempotencyKey returns the tenant's transaction stored under
+	// the derived per-item idempotency key, and ErrTransactionNotFound when the
+	// tenant holds none. It is the replay probe's read: a row of another tenant
+	// is never found.
+	ByTenantAndIdempotencyKey(ctx context.Context, tenantID, idempotencyKey string) (TransactionRecord, error)
 	// ByID returns the transaction with the given public transaction_id (the
 	// value the resolve / ExecuteTransaction response returns). It is the
 	// production read path for observing a persisted transaction by its id —
@@ -95,26 +98,34 @@ type TransactionRepo interface {
 	// transaction. It is the read a caller acting for one tenant uses: the
 	// tenant is a predicate of the query, not a check the caller makes after.
 	ByTenantAndID(ctx context.Context, tenantID, transactionID string) (TransactionRecord, error)
-	// ClaimRequest durably claims (agentID, idempotencyKey) for the item set
-	// itemsDigest identifies, before any item bills or persists. won=true means
+	// ClaimRequest durably claims (tenantID, agentID, idempotencyKey) for the
+	// item set itemsDigest identifies, before any item bills or persists. The
+	// claim belongs to the tenant the request was made at, so the same agent
+	// may use the same key on another tenant independently. won=true means
 	// this call inserted the claim (a fresh request). won=false means the key
-	// was already claimed by this agent; storedDigest is the digest of the item
+	// was already claimed by this agent on this tenant; storedDigest is the digest of the item
 	// set it was first used with, so the caller can tell an exact retry from a
 	// reuse with different items. The claim is what ties a retried request to
 	// its original now that offer_id is a random per-offer UUID — the derived
 	// per-item keys of a re-discovered offer never match the original rows.
 	ClaimRequest(
-		ctx context.Context, agentID, idempotencyKey string, itemsDigest []byte,
+		ctx context.Context, tenantID, agentID, idempotencyKey string, itemsDigest []byte,
 	) (won bool, storedDigest []byte, err error)
 	// FinalizeRequest stores the finalized request-level response payload on
 	// the claim, write-once: a claim whose payload is already set is left
 	// untouched and won=false is returned (the first finalization is
 	// immutable; the caller must then read and serve the stored winner). The
 	// affected-row count is the won signal — it is never ignored.
-	FinalizeRequest(ctx context.Context, agentID, idempotencyKey string, responsePayload []byte) (won bool, err error)
+	FinalizeRequest(
+		ctx context.Context, tenantID, agentID, idempotencyKey string, responsePayload []byte,
+	) (won bool, err error)
 	// RequestResponse returns the finalized response payload stored on the
 	// claim, or nil when the claim does not exist or has not been finalized.
-	RequestResponse(ctx context.Context, agentID, idempotencyKey string) ([]byte, error)
+	RequestResponse(ctx context.Context, tenantID, agentID, idempotencyKey string) ([]byte, error)
+	// RequestDigest returns the digest of the item set the claim was first
+	// taken with, or nil when no claim exists. It reads only: a request that
+	// may not take a claim still learns whether it repeats the claimed one.
+	RequestDigest(ctx context.Context, tenantID, agentID, idempotencyKey string) ([]byte, error)
 }
 
 // ErrTransactionNotFound signals an idempotency probe miss.
@@ -178,13 +189,18 @@ func (r *transactionRepo) CreateForOffer(
 	})
 }
 
-func (r *transactionRepo) ByIdempotencyKey(ctx context.Context, idempotencyKey string) (TransactionRecord, error) {
-	row, err := r.q.GetTransactionByIdempotencyKey(ctx, idempotencyKey)
+func (r *transactionRepo) ByTenantAndIdempotencyKey(
+	ctx context.Context, tenantID, idempotencyKey string,
+) (TransactionRecord, error) {
+	row, err := r.q.GetTransactionByTenantAndIdempotencyKey(ctx, sqlc.GetTransactionByTenantAndIdempotencyKeyParams{
+		TenantID:       tenantID,
+		IdempotencyKey: idempotencyKey,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TransactionRecord{}, ErrTransactionNotFound
 		}
-		return TransactionRecord{}, fmt.Errorf("get transaction by idempotency key: %w", err)
+		return TransactionRecord{}, fmt.Errorf("get transaction by tenant and idempotency key: %w", err)
 	}
 	return transactionFromRow(row)
 }
@@ -217,10 +233,10 @@ func (r *transactionRepo) ByTenantAndID(
 }
 
 func (r *transactionRepo) ClaimRequest(
-	ctx context.Context, agentID, idempotencyKey string, itemsDigest []byte,
+	ctx context.Context, tenantID, agentID, idempotencyKey string, itemsDigest []byte,
 ) (bool, []byte, error) {
 	rows, err := r.q.InsertTransactionRequestClaim(ctx, sqlc.InsertTransactionRequestClaimParams{
-		AgentID: agentID, IdempotencyKey: idempotencyKey, ItemsDigest: itemsDigest,
+		TenantID: claimTenant(tenantID), AgentID: agentID, IdempotencyKey: idempotencyKey, ItemsDigest: itemsDigest,
 	})
 	if err != nil {
 		return false, nil, fmt.Errorf("claim transaction request: %w", err)
@@ -231,7 +247,7 @@ func (r *transactionRepo) ClaimRequest(
 	// Lost the insert: the claim already exists. Claims are append-only, so the
 	// read-after-lost-insert cannot miss.
 	claim, err := r.q.GetTransactionRequestClaim(ctx, sqlc.GetTransactionRequestClaimParams{
-		AgentID: agentID, IdempotencyKey: idempotencyKey,
+		TenantID: claimTenant(tenantID), AgentID: agentID, IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
 		return false, nil, fmt.Errorf("read transaction request claim: %w", err)
@@ -240,12 +256,12 @@ func (r *transactionRepo) ClaimRequest(
 }
 
 func (r *transactionRepo) FinalizeRequest(
-	ctx context.Context, agentID, idempotencyKey string, responsePayload []byte,
+	ctx context.Context, tenantID, agentID, idempotencyKey string, responsePayload []byte,
 ) (bool, error) {
 	// Guarded on response_payload IS NULL: zero rows affected means the claim
 	// is already finalized (a concurrent finalizer won) or absent.
 	rows, err := r.q.FinalizeTransactionRequestClaim(ctx, sqlc.FinalizeTransactionRequestClaimParams{
-		AgentID: agentID, IdempotencyKey: idempotencyKey, ResponsePayload: responsePayload,
+		TenantID: claimTenant(tenantID), AgentID: agentID, IdempotencyKey: idempotencyKey, ResponsePayload: responsePayload,
 	})
 	if err != nil {
 		return false, fmt.Errorf("finalize transaction request claim: %w", err)
@@ -254,10 +270,10 @@ func (r *transactionRepo) FinalizeRequest(
 }
 
 func (r *transactionRepo) RequestResponse(
-	ctx context.Context, agentID, idempotencyKey string,
+	ctx context.Context, tenantID, agentID, idempotencyKey string,
 ) ([]byte, error) {
 	claim, err := r.q.GetTransactionRequestClaim(ctx, sqlc.GetTransactionRequestClaimParams{
-		AgentID: agentID, IdempotencyKey: idempotencyKey,
+		TenantID: claimTenant(tenantID), AgentID: agentID, IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -266,6 +282,21 @@ func (r *transactionRepo) RequestResponse(
 		return nil, fmt.Errorf("read transaction request claim response: %w", err)
 	}
 	return claim.ResponsePayload, nil
+}
+
+func (r *transactionRepo) RequestDigest(
+	ctx context.Context, tenantID, agentID, idempotencyKey string,
+) ([]byte, error) {
+	claim, err := r.q.GetTransactionRequestClaim(ctx, sqlc.GetTransactionRequestClaimParams{
+		TenantID: claimTenant(tenantID), AgentID: agentID, IdempotencyKey: idempotencyKey,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read transaction request claim digest: %w", err)
+	}
+	return claim.ItemsDigest, nil
 }
 
 func transactionFromRow(row sqlc.ForaTransactionLog) (TransactionRecord, error) {
@@ -320,4 +351,24 @@ func decimalFromNumeric(n pgtype.Numeric) (string, error) {
 		return fmt.Sprintf("%v", v), nil
 	}
 	return s, nil
+}
+
+// claimTenant encodes a claim's tenant. It is never NULL: NULL is reserved for
+// a claim written before the claims carried a tenant. An empty tenant id is
+// sent as the empty string, which names no tenant, so an insert fails the
+// foreign key instead of writing a row that looks older than it is.
+func claimTenant(tenantID string) pgtype.Text {
+	return pgtype.Text{String: tenantID, Valid: true}
+}
+
+// AssignUnownedRequestClaims gives tenantID every request claim that has no
+// tenant, inside tx, and returns how many it changed. Such a claim was written
+// before the claims carried a tenant. Only the one-time step that gives these
+// claims to the current tenant calls it.
+func AssignUnownedRequestClaims(ctx context.Context, tx pgx.Tx, tenantID string) (int64, error) {
+	n, err := sqlc.New(tx).SetTransactionRequestClaimsTenantIfUnassigned(ctx, claimTenant(tenantID))
+	if err != nil {
+		return 0, fmt.Errorf("assign request claims without a tenant: %w", err)
+	}
+	return n, nil
 }

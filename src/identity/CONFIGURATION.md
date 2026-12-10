@@ -69,8 +69,8 @@ than replaced by the default.
 | `IDENTITY_OIDC_CLIENT_ID_FILE` | Alternative to the inline form | Path to a file holding the same value, for deployments that mount secrets as files. Only read when the inline variable is empty. A file that is set but unreadable stops start-up — it is not treated as "not configured". | `/secrets/oidc_client_id` |
 | `IDENTITY_OIDC_CLIENT_SECRET` | **Required** (or the `_FILE` form) | The matching client secret. | `<secret>` |
 | `IDENTITY_OIDC_CLIENT_SECRET_FILE` | Alternative to the inline form | As above. | `/secrets/oidc_client_secret` |
-| `IDENTITY_MCP_BROKER_URL` | **Required** | The Broker that agent discovery and purchases are relayed to. | `https://broker.example` |
-| `IDENTITY_MCP_EXCHANGE_ALLOWLIST` | Optional | The Exchanges this deployment will speak to, as a comma-separated list of bare domains. Empty means every Exchange, which is how the service behaves with it unset. What it does and does not cover is below. | `exchange.example,exchange-b.example:8081` |
+| `IDENTITY_MCP_BROKER_URL` | **Required** | The Broker that agent discovery and purchases are relayed to: an https origin, `https://host` or `https://host:port`, with a lowercase host and no path or credentials. Any other value stops start-up. | `https://broker.example` |
+| `IDENTITY_MCP_EXCHANGE_ALLOWLIST` | Optional | The Exchanges this deployment will speak to, as a comma-separated list of bare domains. Empty means every Exchange, which is how the service behaves with it unset. The default deployment does not set it. What it does and does not cover is below. | `exchange.example,exchange-b.example:8081` |
 | `IDENTITY_MCP_SEARCH_FILTERS_SCHEMA` | Optional (or the `_FILE` form) | The search-filter schema: a JSON Schema naming the `search_filters` keys the Broker's catalog search applies, and the format of each value. Set it only in front of a Broker whose catalog search runs on Elasticsearch, to the same document that Broker's `BROKER_ES_FILTERS_SCHEMA_FILE` holds. `fora_discover` then shows it to agents and checks each call against it. Unset, `fora_discover` describes the music profile's keys and checks no filter itself. A document that breaks the filter-schema rules **stops start-up**, here and in the Broker alike. Details are below. | *(use the `_FILE` form)* |
 | `IDENTITY_MCP_SEARCH_FILTERS_SCHEMA_FILE` | Alternative to the inline form | Path to a file holding the same document. Only read when the inline variable is empty. A file that is set but unreadable stops start-up — it is not treated as "not configured". | `/config/search-filters.json` |
 | `VAULT_ADDR` | Optional, **set it** | The address of Vault. Read by the Vault client library, not by this service, so an unset value silently defaults to `https://127.0.0.1:8200` — see §4. | `https://vault.internal:8200` |
@@ -78,15 +78,14 @@ than replaced by the default.
 | `IDENTITY_KV_MOUNT` | Optional | Which Vault secrets engine holds the keys. Default `secret`. | `fora-agents` |
 | `IDENTITY_KV_PREFIX` | Optional | The folder inside that engine. Default `agents`. Lets Vault hold unrelated secrets alongside without colliding. | `agents` |
 | `IDENTITY_ADDR` | Optional | The address the service listens on. Default `:8083`. The container image publishes port 8083, so if you change this you must change the published port too. | `:8083` |
+| `IDENTITY_ASK_ADDR` | Optional | The address of the certificate ask listener, which serves `GET /tls/ask` and nothing else (§3). Default `:8087`. The ask port must not be published, and no public site may point at it. | `:8087` |
 | `IDENTITY_LOG_LEVEL` | Optional | The lowest level of log record the service writes: `DEBUG`, `INFO`, `WARN` or `ERROR`, in any case. Default `INFO`. One setting covers the whole service: the agent directories, developer sign-up and the MCP endpoint. Any other value **stops start-up** with an `identity.exit` line naming the variable. Read the section below before raising it. | `INFO` |
 | `IDENTITY_BASE_DOMAIN` | Optional, **set it** | The identity zone — every agent gets a subdomain of it. Default **`foramcp.org`**, which is almost certainly not yours. Every request the service signs as an agent names `https://<slug>.<zone>` as its `Signature-Agent`, so each agent's key directory must be reachable at that https origin, with the `Host` header preserved by any proxy in front. **The service refuses to start** when `https://<zone>` is not an https origin (an uppercase letter, a path or a bad port). See §3. | `agents.example` |
 | `IDENTITY_SESSION_KEY` | Optional, **set it** | Encrypts the browser cookies used during sign-up, as 32 bytes in standard base64. Created automatically when unset — see below. | `<44-character base64 string>` |
 | `IDENTITY_TOKEN_SIGNING_KEY` | Optional, **set it** | Signs the access tokens agents present to the MCP endpoint, as a 32-byte Ed25519 seed in standard base64. Created automatically when unset — see below. | `<44-character base64 string>` |
 | `IDENTITY_TOKEN_AUDIENCE` | Optional, **set it when `/mcp` has its own hostname** | The origin agent software connects to for `/mcp`: what the access tokens are valid for, and what the MCP endpoint advertises as its protected resource. Defaults to `IDENTITY_AUTH_ISSUER`, which is right only while `/mcp` is served from the issuer's hostname. When the MCP endpoint answers under a hostname of its own, set this to that bare origin — scheme and host, no `/mcp` path. Agent software compares the advertised resource with the origin it connected to and refuses to start sign-in when they differ. | `https://mcp.example` |
 | `IDENTITY_DIRECTORY_TTL` | Optional | How long a published document may be cached before it is rebuilt, and the `max-age` the service advertises to caches. Default `5m`. It bounds how quickly **this service's own** published documents reflect a change such as a revocation. The Broker and the Exchange add their own refresh delay on top, which this setting does not control — [`RUNBOOK.md`](RUNBOOK.md) §4.2 has the full timing. | `5m` |
-| `IDENTITY_WELLKNOWN_SCHEME` | Optional | Which protocol appears in the revocation-list address each agent's directory advertises. Default `https`. **Must stay `https` in production.** An agent's own directory origin, the one its signatures name, is always https. | `https` |
 | `IDENTITY_OIDC_SCOPES` | Optional | What the service asks the OIDC provider for, space-separated. Default `openid profile email`. | `openid profile email` |
-| `IDENTITY_MCP_WELLKNOWN_SCHEME` | Optional | The protocol used when looking up an Exchange named in an account call or offer. Falls back to `IDENTITY_WELLKNOWN_SCHEME`, then `https`. Leave unset. | *(leave unset)* |
 | `IDENTITY_MCP_CALL_TIMEOUT` | Optional | How long one outbound call to the Broker or an Exchange may take. Default `30s`. | `30s` |
 | `IDENTITY_MCP_SIGNATURE_TTL` | Optional | How long the signature on one of those calls stays valid. Default `30s`. Raising it widens the window in which a captured request could be replayed. | `30s` |
 | `IDENTITY_MCP_POP_TTL` | Optional | How long the proof of possession on a content fetch stays valid. When an agent buys content, this service fetches it from the publisher's delivery address, proving it holds the agent's key. Default `30s`. It is a separate setting from `IDENTITY_MCP_SIGNATURE_TTL` on purpose: the delivery edge keeps no record of past requests, so this value is the window in which a captured fetch could be replayed — raising the FORA signature lifetime for a slow peer must not widen it by accident. | `30s` |
@@ -159,10 +158,12 @@ start-up failure, not a warning:
 ### The MCP endpoint has no off switch
 
 `IDENTITY_MCP_BROKER_URL` is required and there is no flag to disable the endpoint.
-Leaving it unset stops start-up:
+Leaving it unset, or setting it to anything but an https origin, stops start-up
+before the service connects to anything. The error names the setting and never the
+value:
 
 ```
-{"level":"ERROR","msg":"identity.exit","err":"mcp config: IDENTITY_MCP_BROKER_URL is required"}
+{"level":"ERROR","msg":"identity.exit","err":"mcp config: IDENTITY_MCP_BROKER_URL must be an https origin, https://host or https://host:port with a lowercase host, no path, no credentials and no :443"}
 ```
 
 This is deliberate. The MCP endpoint is the only way an agent uses this service, so a
@@ -185,7 +186,9 @@ for is the agent's choice rather than a deployment's.
 `IDENTITY_MCP_EXCHANGE_ALLOWLIST` is what a deployment gets instead. It is a policy,
 not an address: set it and this service refuses to sign and send to a domain outside
 it; leave it unset and every Exchange is reachable, which is what a deployment that
-does not care wants. A mistyped entry **stops start-up** rather than being dropped —
+does not care wants. The default deployment leaves it unset: an agent registers at any
+compatible Exchange, and that Exchange's own registration rules decide whether to accept
+it. A mistyped entry **stops start-up** rather than being dropped —
 a policy silently narrower than the one you wrote would first show up as a refused
 registration, long after the edit. Writing out the default HTTPS port stops start-up
 for the same reason: an entry such as `exchange.example:443` can never be matched,
@@ -287,13 +290,29 @@ example `agent-ovx4iigs.agents.example`. That subdomain is the agent's public
 identity: the Broker and the Exchange fetch its public key from there in order to
 check that a request really came from it.
 
-Three consequences:
+Consequences:
 
-- **You need one wildcard DNS record** (`*.agents.example`) and **one matching
-  wildcard TLS certificate**. Agents are created by developers signing themselves up,
-  so there is no moment at which an operator could add a record by hand.
+- **You need one wildcard DNS record** (`*.agents.example`) and **TLS for every name
+  under it**: one wildcard certificate, or a proxy that issues each name's certificate
+  on demand, as the reference compose stack's Caddy does. Agents are created by
+  developers signing themselves up, so there is no moment at which an operator could
+  add a record or a certificate by hand.
+- **A proxy that issues on demand must ask this service first.** Point its check at
+  `GET /tls/ask?domain=<name>` on this service's ask listener, `IDENTITY_ASK_ADDR`
+  (Caddy: `on_demand_tls { ask http://<this service>:8087/tls/ask }`). It answers `200` only for a name a registered
+  agent holds, written exactly as the proxy sends it (lower case, no port, one
+  `domain` value), `404` for every other name, and `503` while PostgreSQL is down.
+  The service's public listener does not serve the route, so no public site
+  needs a rule for it.
 - **The zone must be reachable from the public internet over HTTPS.** The Broker and
   the Exchange fetch these documents themselves, from wherever they run.
+- **This service must reach the zone over HTTPS too.** Sign-up hands a new agent out
+  only once the agent's key directory answers at its public address, read the way the
+  Broker and the Exchange read it: through the public name and a certificate this
+  service trusts. Under on-demand issuance that first read is what orders the
+  certificate, so it is done before anyone else needs it. Sign-up waits up to 45
+  seconds; past that the sign-in answers `503` and the developer tries again. Under a
+  wildcard certificate the read answers at once.
 - **Exactly one label is allowed.** `agent-x.agents.example` works;
   `a.b.agents.example` and the bare `agents.example` both return `404`.
   That matches what a wildcard certificate actually covers.
@@ -355,7 +374,6 @@ network. Several of their settings are deliberately unsafe:
 
 | Setting | Why it is there | Why it must not ship |
 |---|---|---|
-| `IDENTITY_WELLKNOWN_SCHEME: "http"` | The services serve plain http on the test networks. | Agent identities would be published as `http` addresses, and every party that fetches them would do so unencrypted. |
 | `SKIP_SSRF: "true"` | Test services live on private addresses the guard blocks. | Removes the protection against the service being steered into your internal network. |
 | `ALLOW_INSECURE: "true"` | Same reason. | Same consequence. |
 | `sslmode=disable` in the DSN | The database is on the same private bridge. | Correct only while the connection stays on one host. On a network you do not control exclusively TLS is required: without it every row travels in the clear, and what the login exposes depends on the cluster's authentication method ([`deploy/storage/postgres/CONFIGURATION.md`](../../deploy/storage/postgres/CONFIGURATION.md) §2.3). |
@@ -373,6 +391,7 @@ Values marked *fill in* are specific to your environment.
 ```
 IDENTITY_DSN=postgres://fora:<password>@<db-host>:5432/identity?sslmode=require
 IDENTITY_ADDR=:8083
+IDENTITY_ASK_ADDR=:8087
 IDENTITY_LOG_LEVEL=INFO
 IDENTITY_BASE_DOMAIN=agents.example
 IDENTITY_AUTH_ISSUER=https://id.example
@@ -389,8 +408,8 @@ IDENTITY_KV_PREFIX=agents
 ```
 
 Everything not listed is left at its default. In particular `SKIP_SSRF` and
-`ALLOW_INSECURE` stay unset, `IDENTITY_WELLKNOWN_SCHEME` stays at its `https` default,
-and the three `IDENTITY_ROTATION_*` settings stay at 90 days / 24 hours / 1 hour.
+`ALLOW_INSECURE` stay unset, and the three `IDENTITY_ROTATION_*` settings stay
+at 90 days / 24 hours / 1 hour.
 
 The secret values above (`IDENTITY_DSN`, the two OIDC credentials, the two keys and
 `VAULT_TOKEN`) are read as plain environment variables, or as files for the two that

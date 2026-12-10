@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/configuredfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 )
 
@@ -69,7 +70,7 @@ func (s *RevocationSource) Document() ([]byte, error) {
 	if snap := s.cache.Load(); snap != nil && snap.modTime.Equal(info.ModTime()) {
 		return snap.doc, nil
 	}
-	data, err := os.ReadFile(s.path) //nolint:gosec // operator-controlled path
+	data, err := configuredfile.Read(s.path)
 	if err != nil {
 		return nil, fmt.Errorf("read revocation file: %w", err)
 	}

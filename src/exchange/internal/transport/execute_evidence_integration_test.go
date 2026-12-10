@@ -430,9 +430,17 @@ func TestExecuteTransaction_PartiallyDeniedBatchEvidence(t *testing.T) {
 	requester := agentRequester()
 	const reqKey = "tx-ev-partial"
 	resp, err := executeItems(
-		t, h, reqKey,
-		&forav1.TransactionItem{Offer: offerA, AgentAcceptance: signAcceptanceFor(t, h.callerPriv, offerA, requester, reqKey)},
-		&forav1.TransactionItem{Offer: tamperedB, AgentAcceptance: signAcceptanceFor(t, h.callerPriv, tamperedB, requester, reqKey)},
+		t,
+		h,
+		reqKey,
+		&forav1.TransactionItem{
+			Offer:           offerA,
+			AgentAcceptance: signAcceptanceFor(t, h.callerPriv, offerA, requester, reqKey),
+		},
+		&forav1.TransactionItem{
+			Offer:           tamperedB,
+			AgentAcceptance: signAcceptanceFor(t, h.callerPriv, tamperedB, requester, reqKey),
+		},
 	)
 	if err != nil {
 		t.Fatalf("execute batch: %v", err)

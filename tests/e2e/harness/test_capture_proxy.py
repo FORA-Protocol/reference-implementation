@@ -86,7 +86,7 @@ def _assert_signed_as_recorded(stack: StackURLs, request: CapturedRequest) -> No
     (keyid,) = request.keyids
     verified = verify_request(
         method=request.method,
-        url=f"http://{request.target}{request.path}",
+        url=f"{request.scheme}://{request.target}{request.path}",
         body=request.body,
         signature_input=request.header("signature-input"),
         signature=request.header("signature"),
@@ -166,11 +166,11 @@ def test_every_exchange_reads_the_brokers_revocation_list_through_the_proxy(
 
 
 # ───── The https leg ─────────────────────────────────────────────────────────
-# The proxy is also the stack's one TLS endpoint (x-through-capture-proxy): the
-# Web Bot Auth profile serves every key directory over https and names every
-# signer by an https origin. These show that https is real (verification ON
-# against the local CA), that it is the local CA that makes it verify, and that a
-# request on the https leg is recorded like one on the plain-http leg.
+# Every name in x-through-capture-proxy reaches the proxy through the stack's TLS
+# front: the Web Bot Auth profile serves every key directory over https and names
+# every signer by an https origin. These show that https is real (verification ON
+# against the stack's CA), that it is the stack's CA that makes it verify, and
+# that a request sent over https is recorded with its bytes and its scheme.
 
 
 def _proxied_hosts() -> list[str]:
@@ -191,8 +191,9 @@ _SERVER_ERROR = 500
 def test_every_proxied_name_answers_https_under_the_local_ca() -> None:
     """Each name's key-directory path, over https verified against the local CA alone.
 
-    Any answer the party gave proves the leg: the proxy terminated TLS under a
-    certificate naming the host and forwarded to the party. A transport failure,
+    Any answer the party gave proves the leg: the TLS front terminated TLS under a
+    certificate naming the host and forwarded, through the capture proxy, to the
+    party. A transport failure,
     a certificate refusal or a server error is what this refuses.
     """
     require_in_network()
@@ -204,17 +205,17 @@ def test_every_proxied_name_answers_https_under_the_local_ca() -> None:
 
 
 def test_an_agent_subdomain_answers_https_under_the_local_ca(mcp_agent: str) -> None:
-    """The identity service's agent zone reaches the proxy through the wildcard-DNS sidecar."""
+    """The identity service's agent zone reaches the TLS front through the wildcard-DNS sidecar."""
     require_in_network()
     answer = https_request("GET", f"https://{mcp_agent}{WBA_DIRECTORY_PATH}")
     assert answer.status == 200, answer
 
 
-def test_the_public_roots_alone_refuse_the_proxy_certificate() -> None:
+def test_the_public_roots_alone_refuse_the_front_certificate() -> None:
     """Without the local CA, verification fails for the same URL.
 
     The positive control runs first, against the same URL, so a refusal below can
-    only come from the trust store and not from a proxy that is down.
+    only come from the trust store and not from a front that is down.
     """
     require_in_network()
     url = f"https://broker{WBA_DIRECTORY_PATH}"

@@ -37,7 +37,9 @@ trap 'rm -rf "${work}"' EXIT
 fail() { echo "bootstrap-identity guard test FAILED: $1" >&2; exit 1; }
 . "$(dirname "${BASH_SOURCE[0]}")/lib/guard.sh"
 
-mkdir -p "${work}/bin" "${work}/stack/keys"
+mkdir -p "${work}/bin" "${work}/stack/keys" "${work}/owner"
+# The owner stub's stat is off PATH: only the checks below read the owner back.
+link_owner_stub "${work}/bin" "${work}/owner"
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "${work}/stack/keys/zitadel-system-api-private.pem" 2>/dev/null
 openssl pkey -in "${work}/stack/keys/zitadel-system-api-private.pem" -pubout -out "${work}/system-api-public.pem"
 ADMIN_PASSWORD="Admin-Secret-Pass-1!"
@@ -83,14 +85,19 @@ printf '%s\n' "${cmd}" >> "${STUB_DIR}/ssh.log"
 vm="${STUB_DIR}/vm"
 pub="${vm}/opt/fora/zitadel-publishers"
 digest() { cat "$@" 2>/dev/null | sha256sum; }
-# client DIR NAME — the files a provisioning container writes for one client.
+# client DIR SIDE — the files a provisioning container writes for one client,
+# through the key writer the bootstrap sources (scripts/lib/private-key.sh,
+# write_service_key), so a change to how the bootstrap writes them changes what
+# this VM holds. Its chown is lib/owner-stub.py, which records the owner, because
+# only root may give a file to root. The VM side sets no file mode; the checks
+# below read the owner and mode the writer left.
+. "${STUB_KEY_WRITER}"
 client() {
     mkdir -p "$1"
-    echo "$2-client" > "$1/$2_client_id"
+    printf '%s\n' "$2-client" | write_service_key "$1/$2_client_id" cat || exit 1
     if [ ! -f "$1/$2_client_secret" ] || [[ "${cmd}" == *"ROTATE_CLIENT_SECRET=1"* ]]; then
-        echo "$2-secret-${RANDOM}${RANDOM}" > "$1/$2_client_secret"
+        printf '%s\n' "$2-secret-${RANDOM}${RANDOM}" | write_service_key "$1/$2_client_secret" cat || exit 1
     fi
-    chmod 0644 "$1/$2_client_id" "$1/$2_client_secret"
 }
 case "${cmd}" in
     "set -o pipefail; sudo docker compose -f /opt/fora/docker-compose.yml config --format json | python3 -c "*)
@@ -101,8 +108,11 @@ case "${cmd}" in
         fi
         printf '%s' "${config}" | eval "${cmd#*| }" ;;
     "sudo test -f /opt/fora/zitadel-publishers/bootstrap.pat") [ -f "${pub}/bootstrap.pat" ] ;;
-    "sudo rm -rf /opt/fora/zitadel-bootstrap.new "*)
-        rm -rf "${STUB_DIR}/uploaded" && mkdir -p "${STUB_DIR}/uploaded" && tar -C "${STUB_DIR}/uploaded" -xf - ;;
+    "sudo rm -rf /opt/fora/"*".new && sudo mkdir -m 0700 "*)
+        # An upload (upload_dir): unpacked under uploads/<target's name>.
+        target="${cmd#sudo rm -rf /opt/fora/}"
+        into="${STUB_DIR}/uploads/${target%%.new *}"
+        rm -rf "${into}" && mkdir -p "${into}" && tar -C "${into}" -xf - ;;
     *"-v fora_zitadelbootstrap:/bootstrap curlimages/curl:8.11.1 -c 'cat /bootstrap/identity_client_id"*)
         digest "${vm}/bootstrap/identity_client_id" "${vm}/bootstrap/identity_client_secret" ;;
     "sudo sh -c 'cat /opt/fora/console-oidc/console_client_id"*)
@@ -160,6 +170,7 @@ step() {
         *"config --format json | python3 -c "*) echo installed ;;
         "sudo test -f /opt/fora/zitadel-publishers/bootstrap.pat") echo token? ;;
         "sudo rm -rf /opt/fora/zitadel-bootstrap.new "*) echo upload ;;
+        "sudo rm -rf /opt/fora/zitadel-bootstrap-lib.new "*) echo upload-lib ;;
         *"-c 'cat /bootstrap/identity_client_id"*) echo identity-files ;;
         "sudo sh -c 'cat /opt/fora/console-oidc/"*) echo console-files ;;
         "sudo docker run "*" /zitadel/bootstrap.sh") echo developers ;;
@@ -177,18 +188,33 @@ step() {
 steps() { while IFS= read -r line; do step "${line}"; done < "${work}/ssh.log" | paste -sd' ' -; }
 developers_cmd() { grep ' /zitadel/bootstrap.sh$' "${work}/ssh.log" || true; }
 publishers_cmd() { grep ' /zitadel/publishers.sh; ' "${work}/ssh.log" || true; }
-upload_cmd() { grep '^sudo rm -rf /opt/fora/zitadel-bootstrap.new ' "${work}/ssh.log" || true; }
+# upload_cmd TARGET — the remote command that uploaded TARGET (a name under /opt/fora).
+upload_cmd() { grep "^sudo rm -rf /opt/fora/$1.new " "${work}/ssh.log" || true; }
+# upload_has TARGET PART — the upload of TARGET holds PART, a remote command
+# that ends where PART ends: PART and the command it is looked for in both end
+# in a space, so a longer name (TARGET.staged, a .sh.bak) cannot match.
+upload_has() {
+    [[ "$(upload_cmd "$1") " == *"$2 "* ]] || fail "the upload of $1 lacks '$2': $(upload_cmd "$1")"
+}
+# upload_in_place TARGET — the upload of TARGET was made root's only and moved
+# into place, at TARGET itself.
+upload_in_place() {
+    upload_has "$1" "sudo chmod 0700 /opt/fora/$1.new"
+    upload_has "$1" "sudo mv /opt/fora/$1.new /opt/fora/$1"
+}
 waits() { paste -sd' ' - < "${work}/curl.log"; }
 
 # run_script [VAR=value ...] — the real script against the stubbed VM, whose
 # files persist between runs. Output to out.txt; returns the script's status.
 run_script() {
-    rm -rf "${work}/ssh.log" "${work}/curl.log" "${work}/chown.log" "${work}/uploaded" "${work}/stdin.log" \
+    rm -rf "${work}/ssh.log" "${work}/curl.log" "${work}/chown.log" "${work}/uploads" "${work}/stdin.log" \
         "${work}/terraform.log" "${work}"/received-*
     touch "${work}/ssh.log" "${work}/curl.log" "${work}/chown.log" "${work}/stdin.log" "${work}/terraform.log"
     env -u FORCE -u ROTATE -u STUB_CONSOLE -u STUB_MCP_URL -u FORA_SSH_IDENTITY_FILE -u GOOGLE_CLIENT_ID -u GOOGLE_CLIENT_SECRET \
         -u ZITADEL_SYSTEM_API_KEY_FILE -u IMPORT_DEMO_USERS -u ALICE_PASSWORD \
-        PATH="${work}/bin:${PATH}" STACK_DIR="${work}/stack" STUB_DIR="${work}" "$@" \
+        PATH="${work}/bin:${PATH}" STACK_DIR="${work}/stack" STUB_DIR="${work}" \
+        STUB_BOOTSTRAP="${REPO_ROOT}/deploy/zitadel/bootstrap/bootstrap.sh" \
+        STUB_KEY_WRITER="${REPO_ROOT}/scripts/lib/private-key.sh" "$@" \
         "${SCRIPTS_DIR}/bootstrap-identity.sh" >"${work}/out.txt" 2>&1
 }
 must_run() { run_script "$@" || fail "run ($*) exited $?: $(cat "${work}/out.txt")"; }
@@ -211,7 +237,7 @@ console=(STUB_CONSOLE=1 STUB_INSTALLED_CONSOLE=https://login.console.example)
 # read-only where the container runs it.
 reset_vm
 must_run
-[ "$(steps)" = "installed upload identity-files developers identity-files recreate-identity" ] \
+[ "$(steps)" = "installed upload upload-lib identity-files developers identity-files recreate-identity" ] \
     || fail "identity-only run: $(steps)"
 # The summary names the MCP endpoint agents point a client at: the Identity
 # URL on a stack without the mcp_url output (applied before it existed), the
@@ -230,19 +256,25 @@ fi
 # uploaded_matches ROOT — the upload holds exactly the tracked files of ROOT's
 # deploy/zitadel/bootstrap, byte for byte.
 uploaded_matches() {
-    local src="$1/deploy/zitadel/bootstrap" file
-    [ "$(cd "${work}/uploaded" && find . -type f | sed 's|^\./||' | sort)" = "$(git -C "${src}" ls-files | sort)" ] \
-        || fail "the upload is not the tracked files of ${src}: $(cd "${work}/uploaded" && find . -type f | sort | paste -sd' ' -)"
+    local src="$1/deploy/zitadel/bootstrap" up="${work}/uploads/zitadel-bootstrap" file
+    [ "$(cd "${up}" && find . -type f | sed 's|^\./||' | sort)" = "$(git -C "${src}" ls-files | sort)" ] \
+        || fail "the upload is not the tracked files of ${src}: $(cd "${up}" && find . -type f | sort | paste -sd' ' -)"
     while IFS= read -r file; do
-        cmp -s "${work}/uploaded/${file}" "${src}/${file}" || fail "uploaded ${file} differs from the source"
+        cmp -s "${up}/${file}" "${src}/${file}" || fail "uploaded ${file} differs from the source"
     done < <(git -C "${src}" ls-files)
 }
 uploaded_matches "${REPO_ROOT}"
-for part in "sudo chmod 0700 /opt/fora/zitadel-bootstrap.new " \
-    "sudo mv /opt/fora/zitadel-bootstrap.new /opt/fora/zitadel-bootstrap " "sudo rm -f /opt/fora/zitadel-bootstrap.sh"; do
-    [[ "$(upload_cmd)" == *"${part}"* ]] || fail "the upload lacks '${part}': $(upload_cmd)"
-done
-for part in " -v /opt/fora/zitadel-bootstrap:/zitadel:ro " " -v fora_zitadelbootstrap:/bootstrap " \
+upload_in_place zitadel-bootstrap
+# The upload also removes the old single-file copy, once the directory is in place.
+upload_has zitadel-bootstrap "&& sudo rm -f /opt/fora/zitadel-bootstrap.sh"
+# The key writer is uploaded the same way, byte for byte, and mounted at
+# /scripts/lib where the bootstrap sources it.
+[ "$(ls -A "${work}/uploads/zitadel-bootstrap-lib")" = private-key.sh ] \
+    && cmp -s "${work}/uploads/zitadel-bootstrap-lib/private-key.sh" "${REPO_ROOT}/scripts/lib/private-key.sh" \
+    || fail "the uploaded key writer is not scripts/lib/private-key.sh alone"
+upload_in_place zitadel-bootstrap-lib
+for part in " -v /opt/fora/zitadel-bootstrap:/zitadel:ro " " -v /opt/fora/zitadel-bootstrap-lib:/scripts/lib:ro " \
+    " -v fora_zitadelbootstrap:/bootstrap " \
     " -e ZITADEL_INSTANCE_ROLE=developers " " -e REMOVE_CONSOLE_CLIENT=1 " " -e ZITADEL_INSTANCE_HOST=login.example " \
     " -e IDENTITY_AUTH_ISSUER=https://id.example " " -e OUT_DIR=/bootstrap " " -e WAIT_SECONDS=300 "; do
     [[ "$(developers_cmd)" == *"${part}"* ]] || fail "the developers' container lacks '${part}': $(developers_cmd)"
@@ -255,13 +287,13 @@ if grep -q console_login_admin_password "${work}/terraform.log"; then fail "an i
 
 # ...again: the stored secret is kept, so nothing is recreated.
 must_run
-[ "$(steps)" = "installed upload identity-files developers identity-files" ] || fail "identity-only re-run: $(steps)"
+[ "$(steps)" = "installed upload upload-lib identity-files developers identity-files" ] || fail "identity-only re-run: $(steps)"
 grep -q "the Identity Service's client is unchanged: not recreated" "${work}/out.txt" || fail "the re-run did not say why: $(cat "${work}/out.txt")"
 
 # ...with ROTATE=developers: a new secret, and the Identity Service recreated.
 must_run ROTATE=developers
 [[ "$(developers_cmd)" == *" -e ROTATE_CLIENT_SECRET=1 "* ]] || fail "ROTATE=developers did not reach the container: $(developers_cmd)"
-[ "$(steps)" = "installed upload identity-files developers identity-files recreate-identity" ] || fail "rotated run: $(steps)"
+[ "$(steps)" = "installed upload upload-lib identity-files developers identity-files recreate-identity" ] || fail "rotated run: $(steps)"
 
 # ...where the installed bundle still runs a console on the developer instance:
 # its client stays.
@@ -275,7 +307,7 @@ grep -q "the installed console still trusts https://login.example" "${work}/out.
 # with the admin password, sent on stdin; both are gone afterwards.
 reset_vm
 must_run "${console[@]}"
-[ "$(steps)" = "installed token? upload identity-files developers identity-files recreate-identity publishers-dir put-token put-password secure console-files publishers secure console-files recreate-console" ] \
+[ "$(steps)" = "installed token? upload upload-lib identity-files developers identity-files recreate-identity publishers-dir put-token put-password secure console-files publishers secure console-files recreate-console" ] \
     || fail "console run: $(steps)"
 cmd="$(publishers_cmd)"
 for part in " -v /opt/fora/zitadel-publishers:/publishers " " -v /opt/fora/console-oidc:/console-oidc " \
@@ -311,9 +343,13 @@ done
 dir="${work}/vm/opt/fora/console-oidc"
 [ "$(mode "${dir}")" = 750 ] || fail "console directory mode $(mode "${dir}")"
 for f in console_client_id console_client_secret; do
-    [ "$(mode "${dir}/${f}")" = 640 ] || fail "${f} mode $(mode "${dir}/${f}")"
+    owner="$(STUB_DIR="${work}" "${work}/owner/stat" -c '%u:%g %a' "${dir}/${f}")"
+    [ "${owner}" = "0:65532 640" ] || fail "${f} is ${owner}, expected 0:65532 640"
 done
-[ "$(sort -u "${work}/chown.log")" = "chown -R root:65532 /opt/fora/console-oidc " ] || fail "ownership of the console directory: $(cat "${work}/chown.log")"
+[ "$(sort -u "${work}/chown.log")" = "chown root:65532 /opt/fora/console-oidc " ] || fail "ownership of the console directory: $(cat "${work}/chown.log")"
+# The VM side changes no file's mode: the bootstrap writes each file at its final
+# mode, so a restrict-after-write here would hide a bootstrap that wrote 0644.
+grep -q "chmod 0640\|-exec chmod" "${work}/ssh.log" && fail "a console file's mode is changed on the VM after it was written"
 [ "$(grep -c . "${work}/chown.log")" = 2 ] || fail "the directory was not secured both before and after the write"
 [ "$(waits)" = "https://login.example/.well-known/openid-configuration https://id.example/healthz https://login.console.example/.well-known/openid-configuration https://console.example/healthz" ] \
     || fail "console run waits: $(waits)"
@@ -322,7 +358,7 @@ grep -q "publishers' Zitadel console: https://login.console.example" "${work}/ou
 # ...again: the instance's token is on the VM, so no key is read and no System
 # API token is made; nothing changed, so nothing is recreated.
 must_run "${console[@]}" ZITADEL_SYSTEM_API_KEY_FILE="${work}/absent.pem"
-[ "$(steps)" = "installed token? upload identity-files developers identity-files publishers-dir put-password secure console-files publishers secure console-files" ] \
+[ "$(steps)" = "installed token? upload upload-lib identity-files developers identity-files publishers-dir put-password secure console-files publishers secure console-files" ] \
     || fail "console re-run: $(steps)"
 grep -q "the console's client is unchanged: not recreated" "${work}/out.txt" || fail "the console re-run did not say why"
 
@@ -330,12 +366,12 @@ grep -q "the console's client is unchanged: not recreated" "${work}/out.txt" || 
 must_run "${console[@]}" ROTATE=publishers
 [[ "$(publishers_cmd)" == *" -e ROTATE_CLIENT_SECRET=1 "* ]] || fail "ROTATE=publishers did not reach its container"
 [[ "$(developers_cmd)" != *ROTATE_CLIENT_SECRET* ]] || fail "ROTATE=publishers rotated the developers' client"
-[ "$(steps)" = "installed token? upload identity-files developers identity-files publishers-dir put-password secure console-files publishers secure console-files recreate-console" ] \
+[ "$(steps)" = "installed token? upload upload-lib identity-files developers identity-files publishers-dir put-password secure console-files publishers secure console-files recreate-console" ] \
     || fail "publishers rotation: $(steps)"
 
 # A bundle that has no console yet: provisioned, but nothing to recreate.
 must_run STUB_CONSOLE=1 STUB_INSTALLED_CONSOLE= ROTATE=all
-[ "$(steps)" = "installed token? upload identity-files developers identity-files recreate-identity publishers-dir put-password secure console-files publishers secure console-files" ] \
+[ "$(steps)" = "installed token? upload upload-lib identity-files developers identity-files recreate-identity publishers-dir put-password secure console-files publishers secure console-files" ] \
     || fail "console stack before its rollout: $(steps)"
 grep -q "the rollout that adds it starts it on these files" "${work}/out.txt" || fail "the missing console was not explained"
 
@@ -395,8 +431,8 @@ cp "${work}/stack/keys/zitadel-system-api-private.pem" "${copy}/deploy/zitadel/b
 reset_vm
 SCRIPTS_DIR="${copy}/deploy/terraform/scripts" must_run
 uploaded_matches "${copy}"
-[ ! -e "${work}/uploaded/system-api-private.pem" ] && [ ! -e "${work}/uploaded/notes.txt" ] \
-    || fail "an untracked file reached the VM: $(ls "${work}/uploaded")"
+[ ! -e "${work}/uploads/zitadel-bootstrap/system-api-private.pem" ] && [ ! -e "${work}/uploads/zitadel-bootstrap/notes.txt" ] \
+    || fail "an untracked file reached the VM: $(ls "${work}/uploads/zitadel-bootstrap")"
 
 # ── alice ───────────────────────────────────────────────────────────────────
 reset_vm

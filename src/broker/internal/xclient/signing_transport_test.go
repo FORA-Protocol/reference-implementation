@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	rwtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/record"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 )
 
 // brokerOrigin is the Broker's own https origin, the Signature-Agent member every
@@ -122,7 +122,16 @@ func TestNewSigningTransport_RefusesAnOriginThatIsNotHTTPS(t *testing.T) {
 	brokerPub, brokerPriv := mustGenerateKey(t)
 	key := &RelayKey{KeyID: rwtestutil.MustThumbprint(t, brokerPub), Private: brokerPriv}
 	for _, origin := range []string{"broker.fixture.test", "http://broker.fixture.test", "https://broker.fixture.test/"} {
-		if _, err := NewSigningTransport(nil, key, origin, 30*time.Second, nil); !errors.Is(err, helpers.ErrSignatureAgentNotOrigin) {
+		if _, err := NewSigningTransport(
+			nil,
+			key,
+			origin,
+			30*time.Second,
+			nil,
+		); !errors.Is(
+			err,
+			helpers.ErrSignatureAgentNotOrigin,
+		) {
 			t.Errorf("origin %q: err = %v, want helpers.ErrSignatureAgentNotOrigin", origin, err)
 		}
 	}
@@ -263,11 +272,7 @@ func TestLoadRelayKey_ValidFile(t *testing.T) {
 		t.Fatalf("marshal key file: %v", err)
 	}
 
-	// Write to temp file.
-	tmpFile := t.TempDir() + "/broker-relay-key.json"
-	if err := writeFile(tmpFile, data); err != nil {
-		t.Fatalf("write temp file: %v", err)
-	}
+	tmpFile := testfile.Write(t, "broker-relay-key.json", data)
 
 	// Load the key.
 	relayKey, err := LoadRelayKey(tmpFile)
@@ -299,10 +304,7 @@ func TestLoadRelayKey_BadSeedLength(t *testing.T) {
 		t.Fatalf("marshal key file: %v", err)
 	}
 
-	tmpFile := t.TempDir() + "/bad-key.json"
-	if err := writeFile(tmpFile, data); err != nil {
-		t.Fatalf("write temp file: %v", err)
-	}
+	tmpFile := testfile.Write(t, "bad-key.json", data)
 
 	_, err = LoadRelayKey(tmpFile)
 	if err == nil {
@@ -311,9 +313,4 @@ func TestLoadRelayKey_BadSeedLength(t *testing.T) {
 	if !strings.Contains(err.Error(), "private_key length") {
 		t.Errorf("error should mention private_key length, got: %v", err)
 	}
-}
-
-// writeFile is a test helper to write bytes to a file.
-func writeFile(path string, data []byte) error {
-	return os.WriteFile(path, data, 0o600)
 }

@@ -3,6 +3,7 @@ package forawellknown_test
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
@@ -165,6 +166,35 @@ func TestValidateRevocation(t *testing.T) {
 	}
 }
 
+// TestParseRevocation drives both checks ParseRevocation runs. A list with no
+// as_of breaks the schema while protojson alone would decode it, so its refusal
+// shows the schema runs. A date the schema's pattern admits and no calendar has
+// breaks only protojson's timestamp mapping, so its refusal shows the decode
+// runs. A body that is not JSON goes through ValidateRevocation, which
+// TestValidate_PureCallersAreNotToldAFetchFailed covers.
+func TestParseRevocation(t *testing.T) {
+	t.Parallel()
+	list, err := forawellknown.ParseRevocation(testutil.MarshalRevocation(anchor, "tp1", "tp2"))
+	if err != nil {
+		t.Fatalf("ParseRevocation(valid list): %v", err)
+	}
+	if !list.GetAsOf().AsTime().Equal(anchor) || !slices.Equal(list.GetRevoked(), []string{"tp1", "tp2"}) {
+		t.Fatalf("decoded as_of %s, revoked %v; want %s, [tp1 tp2]", list.GetAsOf().AsTime(), list.GetRevoked(), anchor)
+	}
+	empty, err := forawellknown.ParseRevocation(testutil.MarshalRevocation(anchor))
+	if err != nil || len(empty.GetRevoked()) != 0 {
+		t.Fatalf("ParseRevocation({as_of} only) = %v, %v; want an empty revocation set", empty, err)
+	}
+	for name, raw := range map[string]string{
+		"no as_of":               `{"revoked":["tp1"]}`,
+		"a date no calendar has": `{"as_of":"2026-13-45T99:99:99Z"}`,
+	} {
+		if _, err := forawellknown.ParseRevocation([]byte(raw)); !errors.Is(err, forawellknown.ErrSchemaInvalid) {
+			t.Errorf("%s: err = %v, want ErrSchemaInvalid", name, err)
+		}
+	}
+}
+
 // TestParseManifest_RefusesProtocolRuleViolations drives the consume path's
 // second check. ParseManifest runs the embedded JSON Schema first, which decides
 // the wire shape, and then the protocol's protovalidate constraints, which
@@ -195,8 +225,17 @@ func TestParseManifest_RefusesProtocolRuleViolations(t *testing.T) {
 			if err := forawellknown.ValidateManifest([]byte(raw)); err != nil {
 				t.Fatalf("the fixture fails the wire-shape schema, so it never reaches the protocol rules: %v", err)
 			}
-			if _, err := forawellknown.ParseManifest([]byte(raw), forawellknown.RoleExchange); !errors.Is(err, forawellknown.ErrSchemaInvalid) {
-				t.Fatalf("ParseManifest accepted a document breaking the protocol's terms rules, want ErrSchemaInvalid, got %v", err)
+			if _, err := forawellknown.ParseManifest(
+				[]byte(raw),
+				forawellknown.RoleExchange,
+			); !errors.Is(
+				err,
+				forawellknown.ErrSchemaInvalid,
+			) {
+				t.Fatalf(
+					"ParseManifest accepted a document breaking the protocol's terms rules, want ErrSchemaInvalid, got %v",
+					err,
+				)
 			}
 		})
 	}

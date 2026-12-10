@@ -24,9 +24,22 @@ func NewCatalogClient(
 	exchangeURL, signatureAgent string, priv ed25519.PrivateKey, requestID func() string,
 ) (*sdkconnect.CatalogClient, error) {
 	return ingest.NewCatalogClient(exchangeURL, signatureAgent, priv, nil,
-		sdkconnect.WithRequestIDFunc(requestID),
-		sdkconnect.WithInterceptors(sourceLabel()),
-	)
+		sdkconnect.WithRequestIDFunc(requestID), sdkconnect.WithInterceptors(sourceLabel()))
+}
+
+// clientFactory builds the catalog client for one tenant: every client signs
+// as the one operator contributor, and each is addressed to its tenant's own
+// hostname over https, which selects the tenant on the Exchange.
+type clientFactory struct {
+	signatureAgent string
+	priv           ed25519.PrivateKey
+	requestID      func() string
+}
+
+// forTenant is the client for the tenant at domain, at https://<domain>, so
+// the Host the push carries, and signs, names the tenant.
+func (f clientFactory) forTenant(domain string) (*sdkconnect.CatalogClient, error) {
+	return NewCatalogClient("https://"+domain, f.signatureAgent, f.priv, f.requestID)
 }
 
 // sourceLabel sets the automatic import's label (catalogid.SourceHeader) on

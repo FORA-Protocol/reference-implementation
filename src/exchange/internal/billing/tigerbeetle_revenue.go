@@ -24,8 +24,8 @@ type tigerBeetleRevenue struct {
 }
 
 // Revenue is the TigerBeetle adapter's revenue read. It derives account ids
-// through the adapter, so it reads the same owner account the adapter's
-// settlements credit.
+// through the adapter with the query's Seat, so it reads the same owner account
+// the adapter's settlements on that seat credit.
 func (a *TigerBeetleAdapter) Revenue() RevenueLedger {
 	return &tigerBeetleRevenue{adapter: a, query: tigerbeetle.NewQuery(a.tb)}
 }
@@ -34,10 +34,13 @@ func (r *tigerBeetleRevenue) OwnerSettlements(
 	ctx context.Context, q SettlementQuery, visit func(Settlement) error,
 ) (err error) {
 	defer func() { err = classifyUnavailable(err) }()
+	if err := q.Seat.validate(); err != nil {
+		return err
+	}
 	if _, ok := r.adapter.ledgerFor(q.Currency); !ok {
 		return ErrRevenueCurrencyUnsupported
 	}
-	account, err := r.adapter.ownerAccount(q.Currency, q.OwnerID)
+	account, err := r.adapter.ownerAccount(q.Seat, q.Currency, q.OwnerID)
 	if err != nil {
 		return err
 	}

@@ -27,9 +27,6 @@ type CacheOptions struct {
 	// caller's composition root and injected here. A nil Client fails loud with
 	// ErrNoClient at fetch time — this package keeps no in-package guarded default.
 	Client HTTPDoer
-	// Scheme/Port shape the fetch URL for bare hosts (local/compose stacks).
-	Scheme string
-	Port   string
 	// TTL bounds positive entries (default 1h); honored Cache-Control max-age
 	// shortens but never extends it. NegativeTTL bounds 404 memory (default 5m).
 	// Timeout bounds a single fetch (default 5s).
@@ -52,8 +49,6 @@ type CacheOptions struct {
 type Cache struct {
 	store       *docStore[*Manifest]
 	client      HTTPDoer
-	scheme      string
-	port        string
 	ttl         time.Duration
 	negativeTTL time.Duration
 	timeout     time.Duration
@@ -78,9 +73,6 @@ type negative struct {
 
 // NewCache constructs a Cache with defaults applied.
 func NewCache(opts CacheOptions) *Cache {
-	if opts.Scheme == "" {
-		opts.Scheme = "https"
-	}
 	if opts.TTL <= 0 {
 		opts.TTL = DefaultCacheTTL
 	}
@@ -96,8 +88,6 @@ func NewCache(opts CacheOptions) *Cache {
 	return &Cache{
 		store:       newDocStore[*Manifest](opts.Clk),
 		client:      opts.Client,
-		scheme:      opts.Scheme,
-		port:        opts.Port,
 		ttl:         opts.TTL,
 		negativeTTL: opts.NegativeTTL,
 		timeout:     opts.Timeout,
@@ -152,7 +142,7 @@ func (c *Cache) load(ctx context.Context, host string) (*Manifest, error) {
 	if c.client == nil {
 		return nil, ErrNoClient
 	}
-	rawURL, err := ManifestURL(host, c.scheme, c.port)
+	rawURL, err := ManifestURL(host)
 	if err != nil {
 		return nil, err
 	}

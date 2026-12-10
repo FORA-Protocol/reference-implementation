@@ -17,10 +17,13 @@ import (
 var idNamespaceLabel = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // billingIDNamespace in an e2e build: the namespace this Exchange salts its
-// TigerBeetle ids with. The e2e stack bills every Exchange on one cluster, so
-// the setting is required: an Exchange without it would derive the same
-// platform and revenue accounts as its neighbours, and no balance test would
-// notice, because the balance suites read only the buyer's own account.
+// TigerBeetle ids with. It goes in front of every seat's ledger namespace, so
+// an id is this prefix, then the seat namespace, then the business id. The e2e
+// stack bills every Exchange on one cluster, so the setting is required: two
+// Exchanges whose seats share a namespace (the empty namespace of an upgraded
+// current seat, or the same tenant id) would otherwise derive the same platform
+// and revenue accounts, and no balance test would notice, because the balance
+// suites read only the buyer's own account.
 func billingIDNamespace() (string, error) {
 	label := runhttp.EnvOr(billingIDNamespaceEnv, "")
 	if label == "" {

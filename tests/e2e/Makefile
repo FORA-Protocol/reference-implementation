@@ -1,10 +1,12 @@
-.PHONY: deps fmt fmt-check lint typecheck deadcode test-fast
+.PHONY: deps lint typecheck deadcode test-fast
 
-# Lint and format targets for the full-stack E2E harness (`tests/e2e/`).
-# tests/e2e/pyproject.toml carries the ruff config and the dev dependency.
+# Lint targets for the full-stack E2E harness (`tests/e2e/`).
+# tests/e2e/pyproject.toml carries the dev dependencies; the ruff config is the
+# root ruff.toml, and the root Makefile lints and formats every Python file in
+# the repository from the root with it.
 #
-# Root delegation: the project Makefile's `fmt` and `lint` targets descend
-# here, closing the lint-coverage gap the build-tag pocket audit surfaced.
+# Root delegation: the project Makefile's `lint` target descends here, closing
+# the lint-coverage gap the build-tag pocket audit surfaced.
 #
 # STACK-DRIVING test execution lives in docker-compose (`make test-e2e` at root)
 # and is intentionally absent from this Makefile — the runner container resolves
@@ -14,19 +16,13 @@
 deps:
 	uv sync
 
-fmt:
-	uv run ruff format .
-
-fmt-check:
-	uv run ruff format --check .
-
-# The second command is the harness bans of ADR-028 D8 (ruff-harness.toml): what a
-# test module may not call. It walks this directory, which is what applies the
-# file's test-module scope, and runs with --ignore-noqa, so no file can exempt
-# itself. harness/test_harness_bans.py runs each ban on a sample violation and
-# checks that this recipe still carries these arguments.
+# The harness bans of ADR-028 D8 (ruff-harness.toml): what a test module may not
+# call. The root `lint` target checks this directory with every other Python
+# file; this command walks this directory, which is what applies the file's
+# test-module scope, and runs with --ignore-noqa, so no file can exempt itself.
+# harness/test_harness_bans.py runs each ban on a sample violation and checks
+# that this recipe still carries these arguments.
 lint:
-	uv run ruff check .
 	uv run ruff check --config ruff-harness.toml --ignore-noqa .
 
 # The root `typecheck` target descends here. When the repo's only mypy
@@ -47,12 +43,13 @@ lint:
 # checker catches and a linter does not. The stub servers the stack runs
 # (`agent-directory/`, `fake-bedrock/`, `sites/`) are linted only.
 #
-# The second command checks that mypy itself refuses a string passed to
-# obligation(), using two probe modules that are deliberately outside the first
-# command's scope: the bad probe exists to produce errors. typecheck_probes/check.py
-# requires exactly the errors the bad probe marks and nothing else. It runs here
-# rather than in test-fast because mypy already runs in this target, so the cache
-# is warm. The checker itself is in the first command's scope.
+# The second command checks that mypy itself refuses the forms the harness types
+# exist to refuse, using pairs of probe modules that are deliberately outside the
+# first command's scope: each bad probe's docstring states the form it refuses,
+# and it exists to produce errors. typecheck_probes/check.py requires exactly the
+# errors the bad probes mark and nothing else. It runs here rather than in
+# test-fast because mypy already runs in this target, so the cache is warm. The
+# checker itself is in the first command's scope.
 #
 # vulture_whitelist.py is checked too: it names each symbol it excuses, so an entry
 # whose symbol was removed or renamed fails here instead of excusing nothing.
@@ -74,13 +71,27 @@ deadcode:
 # deleted `-C src/mcp` call and this one did not, leaving the per-commit tier with
 # no Python test execution at all.
 #
-# The file list is EXPLICIT, not a glob. Every other harness module needs the
-# compose stack, and a glob would quietly pull the whole e2e suite into the
-# per-commit tier the first time someone added a file. These are pure
-# vector/primitive/source-scan tests — no stack, no Docker, ~0.1s — and they are
-# exactly the kind whose breakage otherwise surfaces as a wall of unexplained
-# signature rejections much later. Add a new file here only if it needs nothing
-# brought up.
+# The selection is by name: every module in harness/ named test_guards_*.py or
+# test_harness_*.py, and the files listed after the two patterns, whose names
+# fit neither. A module with either prefix must need nothing brought up: no
+# compose stack and no container. A suite that needs the stack takes another
+# name, and the e2e runner collects it with the rest of the harness; run here,
+# the compose_stack fixture would build and start the whole stack on every
+# commit. A new suite with either prefix runs here with no edit to this file.
+# Add a named file only if it needs nothing brought up. Vector and signing
+# tests are here because their breakage otherwise surfaces much later, as a
+# wall of unexplained signature rejections.
+#
+# A name that matches no file stops the whole selection. The shell passes a
+# pattern that matches nothing to pytest as written, and pytest refuses a path
+# that does not exist before it collects anything, so the run fails and make
+# quality fails with it. Under pytest-xdist the refusal itself is not printed:
+# the run reports only that no tests ran.
+#
+# The patterns do not cover every suite this tier has to run. A suite that
+# skips in the e2e runner image, because a file or a tool it needs is not
+# there, can run only on the host. If such a suite has neither prefix and is
+# not named here, no gate runs it, and nothing reports that.
 #
 # The published-* and image-version guard modules earn their place for a
 # different reason than the rest: they watch gates that `make quality` itself
@@ -116,15 +127,40 @@ deadcode:
 # validates `ver` on the way in, and the two that read it echo it straight back
 # to the caller, so a body that ships an empty or hand-written version passes the
 # whole e2e suite. A guard whose subject cannot fail a test has to fail the commit.
-# Note its three pure-scan siblings (single_offer_wire, denial_reason_key,
-# no_redundant_or) meet the same criterion and are absent; adding them is a
-# separate change, not a reason to leave this one out.
+# Its three pure-scan siblings, the single-offer-wire, denial-reason-key and
+# no-redundant-or guards, meet the same criterion and run here too.
 #
 # The Web Bot Auth oracle suite belongs here because the conformance tests take
 # its verdicts on trust. It pins the Python oracle to the draft's own test
 # vectors and fires each of its named checks on the defect that check names: pure
 # parsing and signatures, no stack, under a second. If the oracle drifts, every
 # conformance verdict it gives is suspect, so the drift has to fail the commit.
+#
+# The stack-address guard belongs here for the buildx guard's reason: it reads
+# scripts/e2e-stack.sh, which is not copied into the e2e runner image, so this is
+# the one tier where it runs. It checks every address a stack can hold against the
+# SDK's own SSRF classifier, and a block the guard refuses would otherwise surface
+# only as every guarded fetch in a run being refused.
+#
+# The no-test-switches guard belongs here because a switch set again in a compose
+# file passes every e2e run: it only relaxes a check. It reads the compose files.
+#
+# The key-file guard belongs here because the scripts and deploy/ are not in the
+# e2e runner image (of scripts/ it carries only the key library), so on that tier
+# it skips. It refuses a key generator that writes a
+# private key and restricts its mode afterwards, which no run of anything shows: the
+# file ends at the right mode either way, and was readable by others in between.
+# It reads files.
+#
+# The mail-TLS guard belongs here for the no-test-switches guard's reason: mail
+# sent without TLS still arrives, so every e2e run passes. It reads the compose
+# file; its running check skips off the stack's network.
+#
+# The TLS-front guard belongs here because the Caddyfile and Pebble's
+# configuration it reads are not in the e2e runner image, so on that tier it
+# skips. It holds the front's sites equal to the names the hosts entries and the
+# DNS sidecar point at it, which an e2e run otherwise finds only as a handshake
+# failure in whichever test first reaches a missing name. It reads files.
 #
 # The self-contained-stack guard belongs here because what it catches passes
 # every e2e run. It reads the e2e compose files and refuses a published host
@@ -137,8 +173,8 @@ deadcode:
 # The buildx guard belongs here for the lambda-edge invoker's reason, in its
 # strongest form: the script it reads, scripts/check-buildx.sh, is not copied
 # into the e2e runner image, so on that tier its skip mark fires and the module
-# does not run. This is the one tier where it can run at all, and until it was
-# listed here it ran on no tier — the gate could be inverted or emptied with
+# does not run. This is the one tier where it can run at all. Before this tier
+# ran it, it ran on no tier, and the gate could be inverted or emptied with
 # every tier still passing. It meets the criterion above: a docker stub on PATH
 # and one subprocess, no stack brought up.
 #
@@ -178,10 +214,10 @@ deadcode:
 # vulture, which only the host has.
 #
 # The fixture-git-env guard belongs here because its subject is this tier. The
-# pre-push hook runs these suites with a GIT_DIR naming the developer's
-# repository, and the guard is what shows the suites above keep their git
-# commands inside their own scratch repositories under that environment. It
-# runs a sample of them in a child pytest, a few seconds per hook shape.
+# pre-push hook runs this tier with a GIT_DIR naming the developer's repository,
+# and the guard is what shows that the suites here keep their git commands
+# inside their own scratch repositories under that environment. It runs a
+# sample of them in a child pytest, a few seconds per hook shape.
 #
 # The e2e-images guard belongs here for the lambda-edge invoker's reason: the
 # service Dockerfiles, the publishing workflow and the push scripts it reads are
@@ -190,8 +226,7 @@ deadcode:
 # It reads files and needs nothing brought up.
 #
 # The WBA entry-shape guard belongs here because the key-directories entrypoint
-# and scripts/lib it reads are not in the e2e runner image, so on that tier it
-# skips. It runs the entrypoint's render step against the shared key helpers, and
+# it reads is not in the e2e runner image, so on that tier it skips. It runs the entrypoint's render step against the shared key helpers, and
 # is what keeps every fixed identity's directory entry in the one shape the
 # key-generation scripts write. It runs a Python subprocess and needs nothing
 # brought up.
@@ -221,28 +256,22 @@ deadcode:
 # stack_isolation mode before any e2e run; but it passes just as well if the check
 # stops refusing anything. This one feeds the check one stand-in test per kind of
 # violation and requires each refusal. Pure Python, under a second.
+#
+# The SDK pin suites are three, one per form the gate checks: a final release, a
+# tagged prerelease (a beta or a release candidate) and the commit form. All three
+# drive scripts/check-sdk-pin-consistency.sh, which the e2e runner image does not
+# carry, so this is the only tier they run in.
+#
+# FAST_TEST_WORKERS sets the number of pytest-xdist workers for this selection
+# only. It is a command-line -n, so it overrides the -n 1 in pyproject.toml for
+# this run alone; a pytest that one of these tests starts as a child process
+# does not receive it.
+FAST_TEST_WORKERS ?= 1
+
 test-fast:
-	uv run pytest -q harness/test_acceptance.py \
-		harness/test_httpsig_signer.py \
-		harness/test_guards_exchange_identity.py \
-		harness/test_guards_exchange_boot_fixtures.py \
-		harness/test_guards_self_contained_stack.py \
-		harness/test_recipient.py \
-		harness/test_guards_stale_proto.py \
-		harness/test_guards_published_refs.py harness/test_guards_published_secrets.py \
-		harness/test_guards_publish_gates.py harness/test_guards_publish_worktree.py \
-		harness/test_guards_publish_held_back.py \
-		harness/test_guards_image_version.py harness/test_guards_workflow_scripts.py \
-		harness/test_guards_lambda_edge_invoker.py harness/test_guards_buildx.py \
-		harness/test_guards_release_version.py harness/test_guards_deployment_docs.py \
-		harness/test_guards_harness_collection.py harness/test_guards_ver_wire.py \
-		harness/test_guards_sdk_pin.py harness/test_guards_sdk_pin_prerelease.py \
-		harness/test_guards_gate_args.py harness/test_guards_identity_lists.py \
-		harness/test_guards_publisher_sites.py harness/test_guards_e2e_images.py \
-		harness/test_guards_publisher_documents.py \
-		harness/test_guards_fixture_git_env.py harness/test_guards_wba_entry_shape.py \
-		harness/test_guards_health_timing.py harness/test_guards_compose_version.py \
-		harness/test_guards_ci_load.py harness/test_guards_stack_isolation.py \
+	uv run pytest -q -n $(FAST_TEST_WORKERS) \
+		harness/test_guards_*.py harness/test_harness_*.py \
+		harness/test_acceptance.py harness/test_httpsig_signer.py \
 		harness/test_obligation_registry.py harness/test_obligation_report_plugin.py \
-		harness/test_harness_seams.py harness/test_harness_bans.py \
-		harness/test_harness_deadcode.py harness/test_wba_oracle.py
+		harness/test_recipient.py harness/test_shards.py harness/test_wba_oracle.py \
+		harness/test_public_file.py

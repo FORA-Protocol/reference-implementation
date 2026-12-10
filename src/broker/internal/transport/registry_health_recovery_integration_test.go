@@ -77,13 +77,13 @@ func newRefresher(fx *fixture) *registry.Refresher {
 }
 
 // loopbackProbe is the probe transport for tests whose Exchange listens on
-// loopback over plain http. Production wires the SSRF-guarded client, which
+// loopback. Production wires the SSRF-guarded client, which
 // refuses a loopback address by design — that is the whole point of the guard —
 // so a test serving 127.0.0.1 has to opt out of it explicitly. Naming the
 // opt-out here keeps it visible: a test that reached for a bare &http.Client
 // would look like production wiring, and this one cannot be mistaken for it.
 func loopbackProbe() registry.ProbeTransport {
-	return registry.ProbeTransport{HTTP: &http.Client{Timeout: 3 * time.Second}, Scheme: "http"}
+	return registry.ProbeTransport{HTTP: &http.Client{Timeout: 3 * time.Second}}
 }
 
 // refreshOnce drives a single probe pass and fails the test if the pass could
@@ -218,7 +218,7 @@ func TestResolve_UnhealthyExchangeRecoversWhenHealthzReturnsOK(t *testing.T) {
 func TestRefresher_UnreachableWellKnownIsAnOutageAtWarn(t *testing.T) {
 	ctx := t.Context()
 	env := newPurchaseTestEnv(t)
-	down := strings.TrimPrefix(refusingOrigin, "http://")
+	down := strings.TrimPrefix(refusingOrigin, "https://")
 	// Arranged through the production repository interface: the broker exposes
 	// no registry-administration RPC, so the bootstrap upsert is the only write
 	// path there is.
@@ -234,7 +234,7 @@ func TestRefresher_UnreachableWellKnownIsAnOutageAtWarn(t *testing.T) {
 	}
 	logs, logger := testutil.NewLogCapture()
 	resolver := resolvers.NewWellKnownEndpointResolver(
-		resolvers.WellKnownOptions{Scheme: "http", HTTP: http.DefaultClient},
+		resolvers.WellKnownOptions{HTTP: http.DefaultClient},
 	)
 	refreshOnce(t, registry.NewRefresher(env.exchangeRepo, resolver, loopbackProbe(), logger, 0), ctx)
 

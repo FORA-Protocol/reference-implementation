@@ -10,7 +10,7 @@ package transport_test
 // side, mirrored here onto the broker).
 //
 // These tests live in a sibling file (not resolve_integration_test.go, which is
-// near the 800-line test cap) so coverage is split by scenario, never trimmed
+// already over the file-length cap) so coverage is split by scenario, never trimmed
 // (Testing Doctrine: split, never shrink).
 //
 // WHY they are RED on HEAD: broker.Error carries only Kind/Message/Err — no

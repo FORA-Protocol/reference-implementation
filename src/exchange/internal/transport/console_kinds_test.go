@@ -19,6 +19,8 @@ func TestConsoleErrorKinds_AreTheExchangesKindTokens(t *testing.T) {
 		consoleapi.ErrorKindNotFound:           exchange.KindNotFound,
 		consoleapi.ErrorKindPermissionDenied:   exchange.KindPermissionDenied,
 		consoleapi.ErrorKindFailedPrecondition: exchange.KindFailedPrecondition,
+		consoleapi.ErrorKindTenantNotActive:    exchange.KindTenantNotActive,
+		consoleapi.ErrorKindTenantSuspended:    exchange.KindTenantSuspended,
 		consoleapi.ErrorKindUnauthenticated:    exchange.KindUnauthenticated,
 		consoleapi.ErrorKindUnavailable:        exchange.KindUnavailable,
 		consoleapi.ErrorKindInternal:           exchange.KindInternal,

@@ -14,6 +14,6 @@ from .seed import DEMO_MUSIC_DOMAIN, DEMO_PHILOSOPHY_DOMAIN, DEMO_SFX_DOMAIN
 # discover yields an offer). philosophy: socrates (FREE EUR, exchange-a); music:
 # paper-satellites (FLAT USD, exchange-b); sfx: rain-on-tin-roof (FREE USD,
 # exchange-c).
-_PHILOSOPHY_URI = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/socrates.txt"
-_MUSIC_URI = f"http://{DEMO_MUSIC_DOMAIN}/lyrics/paper-satellites.txt"
-_SFX_URI = f"http://{DEMO_SFX_DOMAIN}/sfx/rain-on-tin-roof.json"
+_PHILOSOPHY_URI = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/socrates.txt"
+_MUSIC_URI = f"https://{DEMO_MUSIC_DOMAIN}/lyrics/paper-satellites.txt"
+_SFX_URI = f"https://{DEMO_SFX_DOMAIN}/sfx/rain-on-tin-roof.json"

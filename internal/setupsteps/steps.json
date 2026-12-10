@@ -26,7 +26,18 @@
     "It stays here because the public preview page has no account and no button, and",
     "the README inside each package is read without the console, so both have to show",
     "the whole procedure.",
-    "Fastly is a conversation, not a package: nothing builds a Fastly package, because the edge build script has presets for the Cloudflare and AWS runtimes only and the Fastly entry point that reads a configuration store belongs to the end-to-end harness. It still has a variant of its own, so a publisher reads that we recognised their network."
+    "Fastly is a conversation, not a package: nothing builds a Fastly package, because the edge build script has presets for the Cloudflare and AWS runtimes only and the Fastly entry point that reads a configuration store belongs to the end-to-end harness. It still has a variant of its own, so a publisher reads that we recognised their network.",
+    "Each edge_package variant also carries zone_security: the fallback for a publisher who keeps the",
+    "network's bot protection on in front of the package. It holds the rule or rules that let signed",
+    "requests and the two discovery documents through that protection, with where each goes, and it",
+    "ends with one curl that shows them working. None of its commands is checked: that curl carries",
+    "sig, which the console never sends. The onboarding preview passes the part on as it is. The",
+    "wizard draws it collapsed below the deploy commands and keeps it once the domain is verified,",
+    "because that is when the rule is added; the README inside each package draws it after the",
+    "section on verification, for the same reason. The rules are repeated word for word in section 7",
+    "of src/edge/DEPLOYMENT.md, and a structural guard holds the two equal. The answer the curl's",
+    "expect text promises is held to the answer the edge gives by an edge test,",
+    "src/edge/tests/node/zone-security-check-parity.test.ts."
   ],
   "steps": [
     {
@@ -104,7 +115,23 @@
           "label": "Associate it with your cache behaviour",
           "expect": "In the CloudFront console, open your distribution, edit the cache behaviour for your licensed paths and add the published version as a viewer-request Lambda@Edge association. Leave the distribution's own signed-address check switched off: the function is what verifies, and both at once would refuse addresses the function had already accepted."
         }
-      ]
+      ],
+      "zone_security": {
+        "title": "If your CDN blocks bots",
+        "summary": "We recommend that you keep AWS WAF Bot Control off your licensed paths, so every AI agent reaches the function: it refuses an agent without a licence itself, and tells it where to buy access. Bot Control's AI category blocks AI agents even when they are verified. If you must keep Bot Control on, keep it off your licensed paths only while you connect your site. The console checks the package by asking as an AI agent without a licence, so it cannot verify your domain while Bot Control refuses that agent. Once the domain is verified, put Bot Control back on with the scope-down statement below, which leaves signed requests, your discovery file and rsl.txt out. From then on, an AI agent without a licence gets CloudFront's Request blocked page instead of the function's answer, so it does not learn where to buy access. Agents that already know your discovery file are not affected. Anyone can add sig to an address to skip Bot Control, and the function refuses every such request it cannot verify. Each of those requests is a function call you pay for.",
+        "commands": [
+          {
+            "label": "Add a scope-down statement to Bot Control",
+            "run": "{\n  \"NotStatement\": {\n    \"Statement\": {\n      \"OrStatement\": {\n        \"Statements\": [\n          {\n            \"AndStatement\": {\n              \"Statements\": [\n                {\n                  \"ByteMatchStatement\": {\n                    \"FieldToMatch\": { \"SingleHeader\": { \"Name\": \"host\" } },\n                    \"PositionalConstraint\": \"EXACTLY\",\n                    \"SearchString\": \"<host>\",\n                    \"TextTransformations\": [{ \"Priority\": 0, \"Type\": \"NONE\" }]\n                  }\n                },\n                {\n                  \"OrStatement\": {\n                    \"Statements\": [\n                      {\n                        \"ByteMatchStatement\": {\n                          \"FieldToMatch\": { \"QueryString\": {} },\n                          \"PositionalConstraint\": \"STARTS_WITH\",\n                          \"SearchString\": \"sig=\",\n                          \"TextTransformations\": [\n                            { \"Priority\": 0, \"Type\": \"NONE\" }\n                          ]\n                        }\n                      },\n                      {\n                        \"ByteMatchStatement\": {\n                          \"FieldToMatch\": { \"QueryString\": {} },\n                          \"PositionalConstraint\": \"CONTAINS\",\n                          \"SearchString\": \"&sig=\",\n                          \"TextTransformations\": [\n                            { \"Priority\": 0, \"Type\": \"NONE\" }\n                          ]\n                        }\n                      }\n                    ]\n                  }\n                },\n                {\n                  \"ByteMatchStatement\": {\n                    \"FieldToMatch\": { \"UriPath\": {} },\n                    \"PositionalConstraint\": \"STARTS_WITH\",\n                    \"SearchString\": \"/your-licensed-path/\",\n                    \"TextTransformations\": [\n                      { \"Priority\": 0, \"Type\": \"NORMALIZE_PATH\" }\n                    ]\n                  }\n                }\n              ]\n            }\n          },\n          {\n            \"ByteMatchStatement\": {\n              \"FieldToMatch\": { \"UriPath\": {} },\n              \"PositionalConstraint\": \"EXACTLY\",\n              \"SearchString\": \"/.well-known/fora.json\",\n              \"TextTransformations\": [\n                { \"Priority\": 0, \"Type\": \"NORMALIZE_PATH\" }\n              ]\n            }\n          },\n          {\n            \"ByteMatchStatement\": {\n              \"FieldToMatch\": { \"UriPath\": {} },\n              \"PositionalConstraint\": \"EXACTLY\",\n              \"SearchString\": \"/rsl.txt\",\n              \"TextTransformations\": [\n                { \"Priority\": 0, \"Type\": \"NORMALIZE_PATH\" }\n              ]\n            }\n          }\n        ]\n      }\n    }\n  }\n}",
+            "expect": "In the AWS WAF console, open the web ACL your distribution uses and edit the rule that runs AWSManagedRulesBotControlRuleSet. In the rule's JSON, put this statement inside its ManagedRuleGroupStatement as the ScopeDownStatement. Replace /your-licensed-path/ with the start of the path pattern of the cache behaviour your function is associated with, such as /articles/ for /articles/*. For several cache behaviours, put one such statement per path in an OrStatement. The statement leaves a request with sig out only on the paths where your function checks it, and it matches sig case-sensitively, the way the function reads it. The paths are compared after dot segments and repeated slashes are removed, as CloudFront also does before it picks a cache behaviour, so /your-licensed-path/../account does not count as a licensed path. If Bot Control refuses automated clients at your sitemap, add an EXACTLY statement for the sitemap's path beside the two for your discovery file and rsl.txt, or the Exchange cannot list your pages."
+          },
+          {
+            "label": "Check a signed request reaches the package",
+            "run": "curl -s -i -A \"GPTBot/1.0\" \\\n  \"https://<host>/your-article-path?sig=check\"",
+            "expect": "Replace your-article-path with a page under the paths you license. Expect 403 with content-type: application/json and the body {\"error\":\"Invalid signature\",\"reason\":\"missing_exp\"}. That is the function: it read the address as a signed one and refused it. CloudFront's Request blocked page instead means Bot Control answered, so the statement does not match this address."
+          }
+        ]
+      }
     },
     "cloudflare": {
       "id": "edge",
@@ -121,7 +148,28 @@
           "run": "npx wrangler login\nnpx wrangler deploy",
           "expect": "You need Node.js 22 or newer. The first command opens your browser once to authorise your Cloudflare account. The second uploads the Worker and attaches it to your route."
         }
-      ]
+      ],
+      "zone_security": {
+        "title": "If your CDN blocks bots",
+        "summary": "We recommend that you let every AI agent reach the package: it refuses an agent without a licence itself, and tells it where to buy access. So Bot Fight Mode, Super Bot Fight Mode, the AI crawler and agent policies and AI Crawl Control should not block AI agents on your licensed paths. If you must keep Super Bot Fight Mode on, turn it off only while you connect your site. The console checks the package by asking as an AI agent without a licence, so it cannot verify your domain while Cloudflare refuses that agent. Once the domain is verified, turn Super Bot Fight Mode back on and add the rule below, which lets signed requests, your discovery file and rsl.txt through. From then on, an AI agent without a licence gets Cloudflare's own answer instead of the package's, so it does not learn where to buy access. Agents that already know your discovery file are not affected. Anyone can add sig to an address to pass Super Bot Fight Mode, and the package refuses every such request it cannot verify. The free plan's Bot Fight Mode cannot be skipped by any rule, so this setup needs a plan with Super Bot Fight Mode.",
+        "commands": [
+          {
+            "label": "Add the skip rule",
+            "run": "http.host eq \"<host>\" and (any(http.request.uri.args.names[*] eq \"sig\") or http.request.uri.path in {\"/.well-known/fora.json\" \"/rsl.txt\"})",
+            "expect": "In the Cloudflare dashboard, create a WAF custom rule for your domain with this expression. Choose the action Skip, and tick only All Super Bot Fight Mode rules. Place the rule above every rule that blocks or challenges. Your managed rules stay as they are. The skip also takes these requests past the AI crawler and agent access policies, so they need no rule of their own. The rule matches sig exactly, in lower case, because that is how the package reads it. If Super Bot Fight Mode refuses automated clients at your sitemap, add the sitemap's path to the list in braces, or the Exchange cannot list your pages."
+          },
+          {
+            "label": "If AI Crawl Control blocks crawlers",
+            "run": "and not (http.host eq \"<host>\" and (any(http.request.uri.args.names[*] eq \"sig\") or http.request.uri.path in {\"/.well-known/fora.json\" \"/rsl.txt\"}))",
+            "expect": "AI Crawl Control blocks crawlers with a custom rule of its own, which the skip rule does not cover. Put that rule's expression in parentheses and add this after it. It is the skip rule's expression with \"and not\" in front, so the crawler block lets signed requests, your discovery file and rsl.txt through on this host and keeps blocking everywhere else. If you added your sitemap's path to the skip rule's list, add it here too. Cloudflare keeps the edit when you change your crawler settings later."
+          },
+          {
+            "label": "Check a signed request reaches the package",
+            "run": "curl -s -i -A \"GPTBot/1.0\" \\\n  \"https://<host>/your-article-path?sig=check\"",
+            "expect": "Replace your-article-path with a page under the paths you license. Expect 403 with content-type: application/json and the body {\"error\":\"Invalid signature\",\"reason\":\"missing_exp\"}. That is the package: it read the address as a signed one and refused it. Any other answer means Cloudflare answered, so the rule does not match this address: an HTML page, or {\"message\":\"Please contact the site owner for access.\"} from AI Crawl Control."
+          }
+        ]
+      }
     },
     "fastly": {
       "id": "edge",

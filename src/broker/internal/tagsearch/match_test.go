@@ -42,7 +42,7 @@ func testIndex(t *testing.T) *tagsearch.Index {
 		feedLine("/d", `{"artist":"X","duration_seconds":30}`),
 		`{"domain":"music.example","path":"/lyrics","terms":[]}`,
 	}, "\n")
-	ix, err := tagsearch.Load(strings.NewReader(feed), "https")
+	ix, err := tagsearch.Load(strings.NewReader(feed))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -64,17 +64,17 @@ func TestMatch(t *testing.T) {
 			[]string{uri("/a"), uri("/c")},
 		},
 		{
-			"only the tracks matching the most facets are returned",
+			"the tracks matching the most facets come first, and partial matches follow",
 			tagsearch.Extraction{Include: []string{"mood:calm", "genre:soundtrack"}},
-			[]string{uri("/a")},
+			[]string{uri("/a"), uri("/b"), uri("/c")},
 		},
 		{
 			"facets outrank tags",
 			tagsearch.Extraction{Include: []string{"mood:calm", "mood:somber", "genre:electronica"}},
-			[]string{uri("/b")},
+			[]string{uri("/b"), uri("/a")},
 		},
 		{
-			"the best partial match is returned when no track matches every facet",
+			"partial matches are returned when no track matches every facet",
 			tagsearch.Extraction{Include: []string{"mood:epic", "use:vlog"}},
 			[]string{uri("/b"), uri("/c")},
 		},
@@ -171,14 +171,18 @@ func TestKnownDropsUnknownAndDuplicates(t *testing.T) {
 		Include: []string{"mood:calm", "mood:calm", "license:personal", "use:vlog"},
 		Exclude: []string{"vocals:true", "vocals"},
 	})
-	if !slices.Equal(got.Include, []string{"mood:calm", "use:vlog"}) || !slices.Equal(got.Exclude, []string{"vocals:true"}) {
+	if !slices.Equal(got.Include, []string{"mood:calm", "use:vlog"}) ||
+		!slices.Equal(got.Exclude, []string{"vocals:true"}) {
 		t.Errorf("Known = %+v", got)
 	}
 }
 
 func TestVocabulary(t *testing.T) {
 	v := testIndex(t).Vocabulary()
-	for _, want := range []string{"genre:electronica", "mood:somber", "use:vlog", "tempo:medium", "vocals:true", "vocals:false"} {
+	for _, want := range []string{
+		"genre:electronica", "mood:somber", "use:vlog", "tempo:medium", "vocals:true", "vocals:false",
+		"contains_ai:true", "contains_ai:false",
+	} {
 		if !slices.Contains(v, want) {
 			t.Errorf("vocabulary lacks %q: %v", want, v)
 		}
@@ -208,10 +212,21 @@ func TestLoadRejectsInvalidFeeds(t *testing.T) {
 		"no music key":         `{"domain":"music.example","path":"/x","terms":[]}`,
 		"nested music object":  `{"domain":"music.example","path":"/x","terms":[],"ext":{"music":{"genre":"jazz"}}}`,
 		"no matching metadata": feedLine("/x", `{"artist":"X","duration_seconds":30}`),
+		"hyphenated upc":       feedLine("/x", `{"genre":"jazz","upc":"0-20123-45678-2"}`),
+		"short grid":           feedLine("/x", `{"genre":"jazz","grid":"A10302B0001234567"}`),
+		"iswc with dots":       feedLine("/x", `{"genre":"jazz","iswc":"T-034.524.680-1"}`),
+		"unknown warning":      feedLine("/x", `{"genre":"jazz","parental_warning":"clean"}`),
+		"empty record label":   feedLine("/x", `{"genre":"jazz","label":""}`),
+		"bad language":         feedLine("/x", `{"genre":"jazz","language":"pt_BR"}`),
+		"month 13":             feedLine("/x", `{"genre":"jazz","release_date":"2015-13"}`),
+		"30 February":          feedLine("/x", `{"genre":"jazz","release_date":"2015-02-30"}`),
+		"upper-case subgenre":  feedLine("/x", `{"subgenres":["Lo-fi"]}`),
+		"upper-case theme":     feedLine("/x", `{"themes":["Space"]}`),
+		"two tracks, one URI":  feedLine("/x", `{"genre":"jazz"}`) + "\n" + feedLine("/x", `{"genre":"blues"}`),
 	}
 	for name, feed := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := tagsearch.Load(strings.NewReader(feed), "https"); err == nil {
+			if _, err := tagsearch.Load(strings.NewReader(feed)); err == nil {
 				t.Fatal("Load succeeded, want error")
 			}
 		})
@@ -219,7 +234,7 @@ func TestLoadRejectsInvalidFeeds(t *testing.T) {
 }
 
 func TestLoadErrorNamesRecordAndField(t *testing.T) {
-	_, err := tagsearch.Load(strings.NewReader(feedLine("/bad", `{"energy":"loud"}`)), "https")
+	_, err := tagsearch.Load(strings.NewReader(feedLine("/bad", `{"energy":"loud"}`)))
 	if err == nil || !strings.Contains(err.Error(), uri("/bad")) || !strings.Contains(err.Error(), "music.energy") {
 		t.Fatalf("error = %v, want record URI and field", err)
 	}

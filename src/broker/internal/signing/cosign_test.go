@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
-	"strings"
 	"testing"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/signing"
@@ -28,80 +27,19 @@ func TestCoSigner_NewCoSigner_RejectsEmptyDomain(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_Seed(t *testing.T) {
+// The key a seed holds is the key the seed derives: the public half matches.
+func TestKeyFromSeed(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	seed := priv.Seed()
-	encoded := base64.RawURLEncoding.EncodeToString(seed)
-	t.Setenv("BROKER_ED25519_SEED", encoded)
-
-	signer, err := signing.LoadFromEnv("broker.example", nil)
+	got, err := signing.KeyFromSeed(base64.RawURLEncoding.EncodeToString(seed))
 	if err != nil {
-		t.Fatalf("LoadFromEnv: %v", err)
+		t.Fatalf("KeyFromSeed: %v", err)
 	}
-	if signer == nil {
-		t.Fatal("signer is nil")
-	}
-	// Public key should be derivable from seed.
 	want := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
-	got := signer.PublicKey()
-	if !bytes.Equal(want, got) {
+	if !bytes.Equal(want, got.Public().(ed25519.PublicKey)) {
 		t.Error("public key mismatch")
-	}
-}
-
-// With no key configured the Broker must refuse to start rather than mint one:
-// the key it would mint is the identity it publishes, so a silent fallback
-// invalidates every cached copy on each restart.
-func TestLoadFromEnv_RefusesEphemeralWithoutOptIn(t *testing.T) {
-	t.Setenv("BROKER_ED25519_SEED", "")
-	t.Setenv("BROKER_ED25519_KEY_FILE", "")
-	t.Setenv(signing.AllowEphemeralKeyEnv, "")
-
-	signer, err := signing.LoadFromEnv("broker.example", nil)
-	if err == nil {
-		t.Fatal("expected an error when no identity key is configured")
-	}
-	if signer != nil {
-		t.Error("expected a nil signer alongside the error")
-	}
-	if !strings.Contains(err.Error(), signing.AllowEphemeralKeyEnv) {
-		t.Errorf("error should name the opt-out flag so the reader knows the way out, got: %v", err)
-	}
-}
-
-// The opt-out is a strict allowlist, so a typo must NOT enable it — that is the
-// whole reason it does not go through runhttp.EnvBool.
-func TestLoadFromEnv_EphemeralOptInIsStrict(t *testing.T) {
-	for _, value := range []string{"flase", "disabled", "yes", "on", "0", "false"} {
-		t.Run(value, func(t *testing.T) {
-			t.Setenv("BROKER_ED25519_SEED", "")
-			t.Setenv("BROKER_ED25519_KEY_FILE", "")
-			t.Setenv(signing.AllowEphemeralKeyEnv, value)
-
-			if _, err := signing.LoadFromEnv("broker.example", nil); err == nil {
-				t.Errorf("%q must not enable the ephemeral key", value)
-			}
-		})
-	}
-}
-
-func TestLoadFromEnv_EphemeralAllowedWithOptIn(t *testing.T) {
-	for _, value := range []string{"true", "TRUE", "1"} {
-		t.Run(value, func(t *testing.T) {
-			t.Setenv("BROKER_ED25519_SEED", "")
-			t.Setenv("BROKER_ED25519_KEY_FILE", "")
-			t.Setenv(signing.AllowEphemeralKeyEnv, value)
-
-			signer, err := signing.LoadFromEnv("broker.example", nil)
-			if err != nil {
-				t.Fatalf("LoadFromEnv with opt-in: %v", err)
-			}
-			if got := signer.PublicKey(); len(got) != ed25519.PublicKeySize {
-				t.Errorf("ephemeral public key size = %d", len(got))
-			}
-		})
 	}
 }

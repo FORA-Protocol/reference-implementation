@@ -21,7 +21,7 @@ import (
 
 func newReader(t *testing.T) *exchreg.Reader {
 	t.Helper()
-	r, err := exchreg.New(exchreg.Config{Fetch: rwtestutil.Client(), Scheme: "http"})
+	r, err := exchreg.New(exchreg.Config{Fetch: rwtestutil.Client()})
 	if err != nil {
 		t.Fatalf("exchreg.New: %v", err)
 	}
@@ -423,9 +423,8 @@ func TestRequirements_RefusesADomainThePolicyExcludes(t *testing.T) {
 	t.Parallel()
 	origin := exchangeServing(t, testutil.FullRegistration)
 	reader, err := exchreg.New(exchreg.Config{
-		Fetch:  rwtestutil.Client(),
-		Scheme: "http",
-		Allow:  func(string) bool { return false },
+		Fetch: rwtestutil.Client(),
+		Allow: func(string) bool { return false },
 	})
 	if err != nil {
 		t.Fatalf("exchreg.New: %v", err)

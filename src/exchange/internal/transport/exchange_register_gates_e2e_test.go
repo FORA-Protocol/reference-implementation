@@ -4,6 +4,7 @@ package transport_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/regschema"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
 )
 
@@ -187,16 +189,12 @@ func assertNoRegistrationSideEffects(t *testing.T, h *registerHarness, a *regist
 		t.Errorf("GetAccountStatus after a refused Register = %v, want NotFound "+
 			"(a refusal must leave no account) (err=%v)", got, err)
 	}
-	agent, err := repo.NewAgentRepo(h.queries).ByID(h.ctx, a.id)
+	agent, err := repo.NewAgentRepo(h.queries).ByIDOnTenant(h.ctx, h.tenantID, a.id)
 	if err != nil {
-		t.Fatalf("AgentRepo.ByID(%q): %v", a.id, err)
+		t.Fatalf("AgentRepo.ByIDOnTenant(%q): %v", a.id, err)
 	}
-	if agent.BillingRef != "" {
-		t.Errorf("billing_ref = %q after a refused Register, want empty", agent.BillingRef)
-	}
-	if agent.AcceptedTermsDigest != nil {
-		t.Errorf("accepted_terms_digest = %q after a refused Register, want none",
-			*agent.AcceptedTermsDigest)
+	if agent.BillingRef() != "" {
+		t.Errorf("billing_ref = %q after a refused Register, want empty", agent.BillingRef())
 	}
 	if _, err := h.sorAdapter.IsActive(h.ctx, "billing-ref-1"); !errors.Is(err, sor.ErrAccountNotFound) {
 		t.Errorf("the system of record holds an account for the first candidate id after a "+
@@ -388,11 +386,11 @@ func TestExchangeRegister_NoSchemaPublishedPassesThrough(t *testing.T) {
 		t.Fatalf("Register with no schema published: %v", err)
 	}
 	// Read the stored account back through the SoR port itself. OnRegister is
-	// idempotent on the subdomain and returns the ORIGINALLY stored account
+	// idempotent on (tenant, subdomain) and returns the ORIGINALLY stored account
 	// unchanged, so a repeat carrying a different candidate id and no data is a
 	// read: whatever comes back was written by the registration above.
 	acct, err := h.sorAdapter.OnRegister(h.ctx, sor.OnRegisterRequest{
-		BillingRef: "read-back-candidate", Subdomain: a.id,
+		TenantID: h.tenantID, BillingRef: "read-back-candidate", Subdomain: a.id,
 	})
 	if err != nil {
 		t.Fatalf("read the stored account back: %v", err)
@@ -410,6 +408,31 @@ func TestExchangeRegister_NoSchemaPublishedPassesThrough(t *testing.T) {
 	assertStoredTermsDigest(t, h, a, "")
 }
 
+// barrierRefGen is a billing_ref generator that holds every caller until
+// callers of them have asked for a candidate, then releases them together. It
+// is called inside firstRegister, after the fast-path check, so it puts that
+// many concurrent first registrations past the fast path by construction.
+// Candidates are "billing-ref-1", "billing-ref-2", and so on; later callers are
+// not held.
+func barrierRefGen(callers int) service.BillingRefGen {
+	var (
+		mu      sync.Mutex
+		arrived int
+	)
+	barrier := make(chan struct{})
+	return func() string {
+		mu.Lock()
+		arrived++
+		if arrived == callers {
+			close(barrier)
+		}
+		ref := fmt.Sprintf("billing-ref-%d", arrived)
+		mu.Unlock()
+		<-barrier
+		return ref
+	}
+}
+
 // TestExchangeRegister_ConcurrentFirstRegistrationsAuditOnce drives two first
 // registrations for the SAME agent at once. One guarded UPDATE wins and the
 // other matches zero rows; both callers get the stored account back and both
@@ -424,29 +447,9 @@ func TestExchangeRegister_NoSchemaPublishedPassesThrough(t *testing.T) {
 // requests can serialize and the test passes while proving nothing.
 func TestExchangeRegister_ConcurrentFirstRegistrationsAuditOnce(t *testing.T) {
 	const callers = 2
-	var (
-		mu      sync.Mutex
-		arrived int
-		n       int
-	)
-	// Released once every caller is inside firstRegister.
-	barrier := make(chan struct{})
-	gen := func() string {
-		mu.Lock()
-		arrived++
-		if arrived == callers {
-			close(barrier)
-		}
-		n++
-		ref := "billing-ref-" + string(rune('0'+n))
-		mu.Unlock()
-		<-barrier
-		return ref
-	}
-
 	h := newRegisterHarnessWith(t, registerHarnessOptions{
 		billing:       billing.NewInMemoryAdapter(billing.InMemoryOptions{}),
-		billingRefGen: gen,
+		billingRefGen: barrierRefGen(callers),
 	})
 	a := h.newAgent(t, "concurrent.example")
 

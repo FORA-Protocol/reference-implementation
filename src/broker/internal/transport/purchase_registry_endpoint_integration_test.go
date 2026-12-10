@@ -98,20 +98,17 @@ func TestPurchase_StaleRegistryColumnDoesNotRefuseThePurchase(t *testing.T) {
 // an answer from it, turn the row live, and admit purchases to it every
 // interval.
 //
-// This drives the production client, in the production posture. The Exchange
-// address listens on loopback, which that client refuses — exactly what it
-// would do to a metadata or private address a real manifest advertised. The two
-// legs are what make it mean something: the Exchange is reachable and admitted
-// first, and refused only after a pass whose probe the guard turned away.
+// This drives the production client. The Exchange address listens on loopback,
+// which the client's address guard refuses, exactly as it would refuse a
+// metadata or private address a real manifest advertised. The probe goes over
+// https, which the scheme guard admits, so the address guard is the one left to
+// refuse the dial, and the pass's log must name that refusal. The two legs are
+// what make it mean something: the Exchange is reachable and admitted first, and
+// refused only after a pass whose probe the address guard turned away.
 //
 // The address answers every purchase 503 with no body, so "admitted and sent"
 // is read as the request arriving there, and nothing answers for an Exchange.
 func TestPurchase_ProbeRefusedByTheGuardLeavesTheExchangeDownAndUnadmitted(t *testing.T) {
-	// Production posture: neither opt-out set, so the client refuses both a
-	// private address and a plaintext scheme.
-	t.Setenv("SKIP_SSRF", "")
-	t.Setenv("ALLOW_INSECURE", "")
-
 	ctx := t.Context()
 	env := newPurchaseTestEnvAt(t, startUnavailableExchange(t), false)
 
@@ -124,13 +121,20 @@ func TestPurchase_ProbeRefusedByTheGuardLeavesTheExchangeDownAndUnadmitted(t *te
 	}
 
 	// One pass with the production probe client. Resolution still succeeds, so
-	// the pass learns WHERE the Exchange is; the guard refuses the dial to it,
-	// so the pass learns the Exchange is not answering.
+	// the pass learns WHERE the Exchange is; the address guard refuses the dial
+	// to it, so the pass learns the Exchange is not answering.
+	logs, logger := testutil.NewLogCapture()
 	refreshOnce(t, registry.NewRefresher(
 		env.exchangeRepo, env.endpoints,
-		registry.ProbeTransport{HTTP: resolvers.NewGuardedClientFromEnv(), Scheme: "http"},
-		testutil.DiscardLogger(), 0,
+		registry.ProbeTransport{HTTP: resolvers.NewGuardedClientFromEnv()},
+		logger, 0,
 	), ctx)
+	probe := logs.AssertLoggedOnce(t, "broker.registry.manifest", "WARN")
+	refusal, ok := probe["err"].(string)
+	if !ok {
+		t.Fatalf("the manifest warning carries no err text: %v", probe)
+	}
+	testutil.AssertAddressGuardRefusalText(t, refusal, env.exchange.server)
 
 	// Leg 2: the identical purchase is now refused for the health state. The
 	// registry still knows this Exchange, so answering "not a registered

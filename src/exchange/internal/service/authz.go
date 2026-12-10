@@ -28,6 +28,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/agentreg"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // CallerKind discriminates the verified caller's role.
@@ -140,7 +141,7 @@ func (s *ExchangeService) lookupCaller(
 func (s *ExchangeService) callerAgentRecord(
 	ctx context.Context,
 	v *helpers.VerifiedRequest,
-) (string, repo.Agent, error) {
+) (string, repo.AgentOnTenant, error) {
 	// callerHost, not "directory". After FromDirectory this is the BARE canonical
 	// host ("a.example"), while "directory" in this codebase means the full origin
 	// the Signature-Agent header carries ("https://a.example") — what
@@ -156,12 +157,12 @@ func (s *ExchangeService) callerAgentRecord(
 		// different kinds of value under it.
 		reqctx.FromContext(ctx).WarnContext(ctx, "caller directory is not a usable identity",
 			"raw_signature_agent", v.SignatureAgent, "err", err)
-		return "", repo.Agent{}, exchange.Newf(exchange.KindUnauthenticated,
+		return "", repo.AgentOnTenant{}, exchange.Newf(exchange.KindUnauthenticated,
 			"caller directory %q does not name a host", v.SignatureAgent)
 	}
 	agentRecord, err := s.resolveAgentLazily(ctx, callerHost)
 	if err != nil {
-		return "", repo.Agent{}, err
+		return "", repo.AgentOnTenant{}, err
 	}
 
 	// Bind the verified key to the claimed identity. The RFC 9421 keyid is only
@@ -183,7 +184,7 @@ func (s *ExchangeService) callerAgentRecord(
 	if !bytes.Equal(agentRecord.PublicKey, v.PublicKey) {
 		agentRecord = s.repinAndReload(ctx, callerHost, agentRecord)
 		if !bytes.Equal(agentRecord.PublicKey, v.PublicKey) {
-			return "", repo.Agent{}, exchange.Newf(exchange.KindUnauthenticated,
+			return "", repo.AgentOnTenant{}, exchange.Newf(exchange.KindUnauthenticated,
 				"signing key is not published by caller directory %q", callerHost)
 		}
 	}
@@ -198,7 +199,9 @@ func (s *ExchangeService) callerAgentRecord(
 // against the best key available and denies on mismatch. This keeps an
 // impersonation attempt against an unreachable victim directory a clean
 // Unauthenticated rather than an amplifying, retryable Unavailable.
-func (s *ExchangeService) repinAndReload(ctx context.Context, callerHost string, current repo.Agent) repo.Agent {
+func (s *ExchangeService) repinAndReload(
+	ctx context.Context, callerHost string, current repo.AgentOnTenant,
+) repo.AgentOnTenant {
 	if s.agentReg == nil {
 		return current
 	}
@@ -207,7 +210,7 @@ func (s *ExchangeService) repinAndReload(ctx context.Context, callerHost string,
 			"caller_directory", callerHost, "err", err)
 		return current
 	}
-	reloaded, err := s.agents.ByID(ctx, callerHost)
+	reloaded, err := s.agents.ByIDOnTenant(ctx, current.TenantID, callerHost)
 	if err != nil {
 		reqctx.FromContext(ctx).WarnContext(ctx, "caller reload after re-pin failed",
 			"caller_directory", callerHost, "err", err)
@@ -218,11 +221,18 @@ func (s *ExchangeService) repinAndReload(ctx context.Context, callerHost string,
 
 // resolveAgentLazily looks the keyID up in the agents repo and, on a miss,
 // runs the ADR-009 D2 pull -> verify -> persist sequence before re-reading.
+// The read returns the agent with its registration on the seat the request
+// selected, in one query, so every later step of the request sees that seat's
+// billing_ref (or none) and no other seat's.
 // The agent's identity anchors discovery: the key directory is fetched from the
 // keyID's own domain and the registry pins only a key published there, so a
 // forged keyID cannot self-register.
-func (s *ExchangeService) resolveAgentLazily(ctx context.Context, callerHost string) (repo.Agent, error) {
-	agent, err := s.agents.ByID(ctx, callerHost)
+func (s *ExchangeService) resolveAgentLazily(ctx context.Context, callerHost string) (repo.AgentOnTenant, error) {
+	tenant, serr := selectedTenant(ctx)
+	if serr != nil {
+		return repo.AgentOnTenant{}, serr
+	}
+	agent, err := s.agents.ByIDOnTenant(ctx, tenant.ID, callerHost)
 	if err == nil {
 		return agent, nil
 	}
@@ -231,31 +241,35 @@ func (s *ExchangeService) resolveAgentLazily(ctx context.Context, callerHost str
 		// its column, and that is exactly the caller this gate exists to catch — so
 		// it must not arrive as a 500. Classified here beside ErrAgentNotFound
 		// because this is where repo errors become domain kinds.
-		return repo.Agent{}, exchange.Newf(exchange.KindUnauthenticated,
+		return repo.AgentOnTenant{}, exchange.Newf(exchange.KindUnauthenticated,
 			"caller directory %q does not name a host", callerHost)
 	}
 	if !errors.Is(err, repo.ErrAgentNotFound) {
-		return repo.Agent{}, exchange.Wrap(exchange.KindInternal, err, "lookup caller")
+		return repo.AgentOnTenant{}, exchange.Wrap(exchange.KindInternal, err, "lookup caller")
 	}
 	if s.agentReg == nil {
-		return repo.Agent{}, exchange.Newf(exchange.KindUnauthenticated,
+		return repo.AgentOnTenant{}, exchange.Newf(exchange.KindUnauthenticated,
 			"caller directory %q not registered as an agent or broker", callerHost)
 	}
 	// The Signature-Agent directory IS the agent's discovery anchor: fetch its
 	// own WBA file, pin the currently-valid key, persist. directoryURL ==
 	// directory so agentreg's host-anchoring guard is satisfied.
+	// Registering a new agent is new business.
+	if aerr := tenantmap.AdmitNewBusiness(ctx); aerr != nil {
+		return repo.AgentOnTenant{}, aerr
+	}
 	if regErr := s.agentReg.RegisterFromDirectory(ctx, callerHost, callerHost); regErr != nil {
 		reqctx.FromContext(ctx).WarnContext(ctx, "lazy agent registration failed",
 			"caller_directory", callerHost, "err", regErr)
-		return repo.Agent{}, mapLazyRegisterError(callerHost, regErr)
+		return repo.AgentOnTenant{}, mapLazyRegisterError(callerHost, regErr)
 	}
-	agent, err = s.agents.ByID(ctx, callerHost)
+	agent, err = s.agents.ByIDOnTenant(ctx, tenant.ID, callerHost)
 	if err != nil {
 		if errors.Is(err, repo.ErrAgentNotFound) {
-			return repo.Agent{}, exchange.Newf(exchange.KindUnauthenticated,
+			return repo.AgentOnTenant{}, exchange.Newf(exchange.KindUnauthenticated,
 				"caller directory %q not registered after lazy registration", callerHost)
 		}
-		return repo.Agent{}, exchange.Wrap(exchange.KindInternal, err, "lookup caller after registration")
+		return repo.AgentOnTenant{}, exchange.Wrap(exchange.KindInternal, err, "lookup caller after registration")
 	}
 	reqctx.FromContext(ctx).InfoContext(ctx, "lazy agent registration ok", "caller_directory", callerHost)
 	return agent, nil

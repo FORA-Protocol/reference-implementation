@@ -1,0 +1,1 @@
+{"domain":"stoa.example","path":"/articles/on-rivers","title":"On rivers","terms":[{"semantics":"enumerated","functions":["search","ai-input"],"pricing":{"model":"per_unit","unit":"fetches","rate":"0.02","currency":"EUR"},"obligations":[{"kind":"attribution","trigger":"on_use"}]}]}

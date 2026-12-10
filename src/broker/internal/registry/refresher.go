@@ -64,10 +64,12 @@ type Refresher struct {
 	repo      repo.ExchangeHealthRepo
 	endpoints EndpointResolver
 	http      *http.Client
-	scheme    string
 	logger    *slog.Logger
 	interval  time.Duration
 	timeout   time.Duration
+	// tenants, when set, is the hosted-tenant registry file each pass applies
+	// before it lists the rows to probe. nil means no hosted tenants.
+	tenants *TenantRegistryFile
 }
 
 // NewRefresher constructs a Refresher.
@@ -98,9 +100,16 @@ func NewRefresher(
 		interval = DefaultInterval
 	}
 	return &Refresher{
-		repo: r, endpoints: endpoints, http: probe.HTTP, scheme: cmp.Or(probe.Scheme, "https"),
+		repo: r, endpoints: endpoints, http: probe.HTTP,
 		logger: logger, interval: interval, timeout: 3 * time.Second,
 	}
+}
+
+// WithTenantRegistry makes every pass apply the hosted-tenant registry file
+// first, so an entry it adds or changes is probed in the same pass.
+func (r *Refresher) WithTenantRegistry(f *TenantRegistryFile) *Refresher {
+	r.tenants = f
+	return r
 }
 
 // Run blocks until ctx is cancelled, polling every interval.
@@ -134,6 +143,9 @@ func (r *Refresher) Run(ctx context.Context) {
 // down) was abandoned, not failed, and a shutdown must not read like a registry
 // fault or an exchange outage.
 func (r *Refresher) RefreshOnce(ctx context.Context) error {
+	if r.tenants != nil {
+		r.tenants.Sync(ctx)
+	}
 	entries, err := r.repo.ListUnblocked(ctx)
 	if err != nil {
 		r.logger.Log(ctx, logging.LevelFor(ctx, err, slog.LevelWarn), "broker.registry.list", "err", err)

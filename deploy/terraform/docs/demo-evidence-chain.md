@@ -1,20 +1,25 @@
 # Buy a demo article and inspect its FORA evidence chain
 
 Use this guide to buy a paid article through the demo's MCP endpoint, capture the
-transaction id it returns, and — if the stack operator grants you privileged
-access — render the evidence chain for that transaction.
+transaction id it returns, and read the evidence chain for that transaction on
+the demo's public evidence page. An operator with privileged access can also
+render the complete chain from a checkout of this repository.
 
-The two halves have different access models, and you may be given only the first:
+The three parts have different access models:
 
 - **Buying** needs the public MCP endpoint, a sign-in, a registered agent with
   money on it, and an article address. Nothing else.
-- **Inspecting the evidence** needs SSH access to the deployment's VM as a named
-  operator, from one of your own registered addresses, plus the Exchange's
-  internal admin plane, the Broker database password, and permission to read
-  CloudWatch logs. A buyer does not automatically hold any of that.
+- **Reading the evidence on the page** needs the transaction id and a browser.
+  The page is `https://evidence.demo.<domain>/`, and it shows the same chain
+  as section 3 (see [The evidence page](#the-evidence-page) below).
+- **Rendering the complete chain** needs SSH access to the deployment's VM as a
+  named operator, from one of your own registered addresses, plus the
+  Exchange's internal admin plane, the Broker database password, and permission
+  to read CloudWatch logs. A buyer does not automatically hold any of that.
 
-If you only have buyer access, sections 1 and 2 are your whole journey. Ask the
-stack operator to run section 3 and show you the output.
+If you only have buyer access, sections 1 and 2 and the evidence page are your
+whole journey. Section 3 renders the same record from a workstation, as text
+or as an HTML file.
 
 ## What the chain is meant to prove
 
@@ -28,7 +33,7 @@ Exchange holds the signed offer and the agent's acceptance. The Broker
 independently recorded having offered that offer to that agent, before any
 transaction existed. The edge worker recorded the delivery it authorized, and the
 digest it computed over the URL it was presented matches the digest the Exchange
-stored when it minted that URL. Nothing is re-derived: the tool verifies the
+stored when it issued that URL. Nothing is re-derived: the tool verifies the
 stored signature against the stored key over the stored bytes.
 
 ---
@@ -44,7 +49,30 @@ stored signature against the stored key over the stored bytes.
 | the article address to buy | `https://demo.<domain>/articles/philosophers/thales-of-miletus.txt` |
 | funding | either a confirmation that your agent already holds money, or the operator's promise to credit it once you report your `billing_ref` |
 
-### To inspect the evidence — privileged, and separate
+### To read the evidence on the page
+
+Nothing beyond the transaction id. The page is public, so the operator only
+needs to tell you its address, `https://evidence.demo.<domain>/`.
+
+### The evidence page
+
+Open the page, paste the transaction id into the form and choose "Show
+evidence". The page shows the same rows, assertions and summary line as the HTML
+report of section 3, with every value in full, the buyer's search text
+included. Row 5 does not name the region that served the delivery, because
+that region tells roughly where the buyer was; section 3 shows it.
+
+- **The delivery leg is read from both sites' edge logs**, the same way
+  section 3 reads it. The first visit for a transaction can take a few seconds;
+  the page keeps a found record, so a reload is fast. If the record cannot be
+  read, rows 5 and 6 say so and the delivery check is marked Unchecked.
+- **The page never shows the signed URL**, which stays a live bearer capability
+  until it expires. The evidence does not hold it; the chain carries only its
+  digest.
+- **Anyone who holds the transaction id can read the page.** Share the id only
+  with people who may see the purchase, including its search text.
+
+### To inspect the complete evidence — privileged, and separate
 
 | what | why |
 |---|---|
@@ -53,7 +81,7 @@ stored signature against the stored key over the stored bytes.
 | your own entry in the deployment's `ssh_operators`, and a connection from one of the addresses it lists for you | each key is installed with an OpenSSH `from=` restriction holding only its own addresses, so being an operator is not enough on its own — you must also be at one of your own addresses |
 | a resolved `FORA_ADMIN_URL` | normally `http://127.0.0.1:8082` through the tunnel |
 | a resolved `BROKER_DB_URL`, including the password | the Broker's routing record is row 2 of the chain |
-| AWS credentials that can read CloudWatch Logs, and the exact log group name | rows 5 and 6 come from the edge worker's log lines |
+| AWS credentials that can read CloudWatch Logs, and the exact log group names | rows 5 and 6 come from the edge workers' log lines. The tool reads them with the AWS SDK, so a profile or SSO session works; the `aws` command is not needed |
 
 **Before you share a screen.** `BROKER_DB_URL` carries the deployment's database
 password. Set it before the call starts, not during it, and keep it out of any
@@ -76,7 +104,7 @@ it deliberately — the chain joins on its SHA-256 digest instead.
    that exchange asks for, which it publishes in its own `/.well-known/fora.json`.
    `fora_status` with the same domain works too if the agent is already
    registered. The reply carries the agent's `billing_ref`, a random handle the
-   Exchange minted.
+   Exchange issued.
 
 3. **Get the agent funded.** A fresh agent's balance is empty and the demo
    article is not free. Give the `billing_ref` to the stack operator, who credits
@@ -149,7 +177,7 @@ From the repository root:
 ```bash
 export FORA_ADMIN_URL="http://127.0.0.1:8082"
 export BROKER_DB_URL="postgres://fora:<password>@127.0.0.1:5432/fora?sslmode=disable"
-export FORA_EDGE_LOG_GROUP="/aws/lambda/us-east-1.fora-demo-edge"
+export FORA_EDGE_LOG_GROUP="/aws/lambda/us-east-1.fora-demo-edge,/aws/lambda/us-east-1.fora-demo-music-edge"
 
 make ledger TX=7f3a1c2e-9b4d-4e51-a0c7-2d8e6f105b93
 ```
@@ -163,7 +191,8 @@ Those are real shapes, not invented ones. What varies between deployments:
 | `127.0.0.1:5432` | the local end of the same tunnel. The Broker and the Exchange share one database, so one forwarded port serves both legs |
 | `sslmode=disable` | correct here, and only here: the connection is already inside the SSH tunnel |
 | `us-east-1.` | a **prefix**, not the region you are reading. It names where the function was deployed. The logs land in the region that served the request |
-| `fora-demo-edge` | `<name_prefix>-edge`. `fora-demo` is the default for the demo stack; a deployment that set `name_prefix` differently changes this half |
+| `fora-demo-edge` | `<name_prefix>-edge`, the publisher site's function. `fora-demo` is the default for the demo stack; a deployment that set `name_prefix` differently changes this half |
+| `fora-demo-music-edge` | `<name_prefix>-music-edge`, the music site's function. Each site writes its own log group, and the transaction does not say which site served it, so both are listed, comma-separated |
 
 **Two of the three are optional, and the tool says what it lost.** Omit
 `BROKER_DB_URL` and the chain renders without the Broker's routing decision
@@ -188,15 +217,14 @@ FORA evidence chain
   transaction 00000000-0000-4000-8000-000000000000
   tenant      tenant-demo
 
-PARTY                    STEP                      EVENT                                                            CORRELATOR                    CRYPTO
-Exchange                 1. offer signed           issued and signed offer tenant-demo:https://publisher.example/…  offer=tenant-demo:https://…   EdDSA 10c3931264c43d7438…
-Broker                   2. offer routed           offered tenant-demo:https://publisher.example/… among 1 candid…  req=00000000-0000-4000-8…     unsigned audit row
-Agent agents.example     3. offer accepted         signed an acceptance as smoke-agent.agents.example               idem=tx-00000000000000000…    EdDSA 05f9c6b2f1b2827a71…
-Exchange                 4. URL minted             minted a signed retrieval URL, expiring 2026-08-16T22:11:22Z     idem=tx-000000000000000…      sha256 fb00e26cd3ca527da…
-Edge                     5. URL verified           verified the signature on GET /articles/… and authorized deli…   req=00000000-0000-4000-8…     sha256 fb00e26cd3ca527da…
-                                                   very, served from eu-central-1
-Edge                     6. origin fetch released  released the request to the CDN for the origin fetch (cdn-orig…  req=00000000-0000-4000-8…     —
-Exchange                 7. reporting              PENDING, due 2026-08-17T22:06:22Z                                tx=00000000-0000-4000-8…      —
+PARTY     STEP                      EVENT                                                           REFERENCE ID                    BACKED BY
+Exchange  1. offer signed           signed the offer                                                offer id tenant-demo:https://…  the Exchange's signature EdDSA 10c3931264c4…
+Broker    2. offer presented        presented this offer to the agent, as one of 1 candidates fo…   request id 00000000-0000-4…     the Broker's log entry (the Broker does not sign it)
+Agent     3. offer accepted         accepted the offer and signed it, as requester smoke-agent.ag…  idempotency key tx-00000000…    the agent's signature EdDSA 05f9c6b2f1b2…
+Exchange  4. URL issued             issued a signed retrieval URL bound to the agent's key, expi…   idempotency key + offer id…     the URL hash sha256 fb00e26cd3ca527da…
+Edge      5. URL verified           verified the signature on GET /articles/… and authorized deli…  request id 00000000-0000-4…     the URL hash sha256 fb00e26cd3ca527da…
+Edge      6. origin fetch released  passed the request to the CDN, which gets the file from the …   request id 00000000-0000-4…     the edge's log entry (the edge does not sign it)
+Exchange  7. reporting              PENDING, due 2026-08-17 22:06:22 UTC                            transaction id 00000000-00…     the Exchange's record (the Exchange does not sign it)
 
 ASSERTIONS
   [v] Exchange offer signature re-verifies offline
@@ -208,7 +236,7 @@ ASSERTIONS
   [v] Transaction-log key derives from the signed request key
   [v] Broker independently recorded offering this offer
   [v] Broker's agent and the signing agent are the same identity
-  [v] Delivered URL is the URL the Exchange minted
+  [v] Delivered URL is the URL the Exchange issued
         sha256 fb00e26cd3ca527dab291c5ddb613c7c7fba94052927adf34e178ad7b83f6c88 on both sides
 
 7 of 7 checked assertions hold.
@@ -216,7 +244,7 @@ ASSERTIONS
 
 ### The lines worth pointing at
 
-**Rows 4 and 5 carry the same digest.** The Exchange stored it when it minted the
+**Rows 4 and 5 carry the same digest.** The Exchange stored it when it issued the
 URL; the edge worker computed it over the URL it was actually presented. The last
 assertion confirms full equality — not a shared prefix.
 
@@ -274,6 +302,15 @@ forged row sees, so the summary counts them apart.
 | Execute fails on price or balance | The agent's account is empty, or the credit went to a different `billing_ref`. Report the exact `billing_ref` from `fora_status` and ask the operator to re-check |
 | Discovery returns nothing | The Broker does not know the Exchange, or the address is not in the demo catalog. This is a stack-owner problem — see the appendix |
 | The answer summarizes rather than quotes | Ask again for the article text verbatim, and for the raw `fora_execute` result. Without the raw result you have no transaction id |
+
+### Evidence page answers
+
+| the page says | meaning |
+|---|---|
+| `400`, "The transaction id must be a UUID" | The text you pasted is not a transaction id. Copy it again from the raw `fora_execute` result |
+| `404`, "The Exchange has no evidence for that transaction id" | The Exchange holds no evidence row for that id. Either the id has a typo, or the transaction was refused and so left no row |
+| `503`, "The page is busy" | The page renders a few chains at a time. Try again in a moment |
+| `502`, "The Exchange could not be reached" | The page could not read the Exchange. Tell the stack operator |
 
 ### Evidence problems
 

@@ -182,7 +182,10 @@ func mockOfferGroup(uri string, method forav1.DiscoveryMethod) *forav1.OfferGrou
 	return &forav1.OfferGroup{Uri: uri, DiscoveryMethod: method.Enum()}
 }
 
-func (m *mockExchange) DiscoverResources(_ context.Context, req *connect.Request[forav1.ResourceQuery]) (*connect.Response[forav1.ResourceResponse], error) {
+func (m *mockExchange) DiscoverResources(
+	_ context.Context,
+	req *connect.Request[forav1.ResourceQuery],
+) (*connect.Response[forav1.ResourceResponse], error) {
 	m.mu.Lock()
 	m.discoverCalls++
 	m.lastDiscoverRequesterID = req.Msg.GetRequester().GetId()
@@ -375,7 +378,10 @@ func (m *mockExchange) identity() string {
 	return m.domain
 }
 
-func (m *mockExchange) ExecuteTransaction(_ context.Context, req *connect.Request[forav1.TransactionRequest]) (*connect.Response[forav1.TransactionResponse], error) {
+func (m *mockExchange) ExecuteTransaction(
+	_ context.Context,
+	req *connect.Request[forav1.TransactionRequest],
+) (*connect.Response[forav1.TransactionResponse], error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.executeCalls++
@@ -421,7 +427,7 @@ func (m *mockExchange) batchResponse(idem string, items []*forav1.TransactionIte
 // listens on port 1 of the loopback interface. Tests use it for an origin or an
 // exchange that is down, rather than starting and closing a server, whose freed
 // port another listener could take before the test dials it.
-const refusingOrigin = "http://127.0.0.1:1"
+const refusingOrigin = "https://127.0.0.1:1"
 
 // fakeEndpointResolver stands in for resolvers.WellKnownEndpointResolver in the
 // broker integration tests: it maps a registered exchange DOMAIN to the mock

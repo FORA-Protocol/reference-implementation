@@ -22,10 +22,12 @@ this guard and the exchange's boot fixture, which creates the seat, can be
 compared against it.
 
 THE EXCHANGE POLICY. The identity service refuses to sign and send to a domain
-outside ``IDENTITY_MCP_EXCHANGE_ALLOWLIST``. It names every exchange here so
-the lever runs in its production posture rather than sitting empty; an exchange
-added to the stack and not to the list is refused by policy, which reads as a
-routing failure.
+outside ``IDENTITY_MCP_EXCHANGE_ALLOWLIST`` when one is set. The deployment sets
+none, so an agent may register at any compatible exchange and that exchange's
+own registration rules decide. The stack runs the posture the deployment runs:
+no allowlist. A list set here would let the suite pass against a policy no
+deployment has, and an exchange added to the stack but not to the list would be
+refused before anything is dialled.
 
 THE RELAY OPT-OUT. Each exchange's boot fixture declares ``allow_broker_relay``
 false on the seats ``RELAY_REFUSING_EXCHANGES`` names and true on every other
@@ -37,12 +39,16 @@ the suite buys through.
 THE LEDGER. Every exchange bills on the stack's one TigerBeetle cluster, which
 is what keeps four ledgers' worth of memory out of the stack. A TigerBeetle id
 is unique per cluster, and the platform fee and liquidity accounts and a
-resource owner's revenue account are derived from fixed names, so each exchange
-salts every id it derives with its own namespace,
-``EXCHANGE_BILLING_TB_ID_NAMESPACE``. Two exchanges with the same namespace
-would post into the same accounts, and every balance test would still pass,
-because the balance suites read only the buyer's own account. The namespace is
-the exchange's service name, so the namespaces differ by construction. The
+resource owner's revenue account are derived from fixed names. An exchange
+derives every id as its process prefix, then a NUL byte and the seat's ledger
+namespace, then the business id. Each seat's namespace is its tenant id and a colon, so the
+seats differ by their namespaces alone. The process prefix is
+``EXCHANGE_BILLING_TB_ID_NAMESPACE``, and it stays by decision, not by need:
+removing it is extra work with no change in behaviour. This guard still holds it
+to the exchange's service name, so the prefixes differ by construction and two
+exchanges cannot post into the same accounts even if two seats were ever given
+the same namespace. Such a clash would not fail any balance test, because the
+balance suites read only the buyer's own account. The
 address is an IP written in two places — the ledger's static address and the
 exchanges' shared setting — because the client takes no hostname, so it is
 checked against the ledger the exchanges wait for.
@@ -51,7 +57,9 @@ THE BROKER REGISTRY. The Broker reads the exchanges it routes to from its
 registry file (``fixtures/broker_registry.yml``) at boot. An exchange missing
 from it is never routed to, and an endpoint that is not the exchange's
 ``EXCHANGE_PUBLIC_ORIGIN`` fails the relay's endpoint check, which reads as the
-relay being broken.
+relay being broken. exchange-a's second seat is in the file under its tenant id,
+at ``https://<its domain>``, the origin exchange-a publishes for a hosted seat.
+Its third seat is absent on purpose: a test publishes it at runtime.
 
 THE EXCHANGE IMPOSTOR. The same file names two identities of the
 ``misbehaving-exchange`` service, each at the trust level the fault-path suites
@@ -62,11 +70,10 @@ names, and the compose network resolves each of their hosts to it. A drift in an
 of those reads as a Broker that refuses, or buys, for the wrong reason.
 
 THE SHIPPED BUNDLE. The Terraform module renders one more compose file, for a
-deployment, and its identity service is bound by the same policy. That file is a
-template rather than YAML, so it is read line by line, and the same line reader
-is turned on the e2e compose file too: one exchange there is read the same way as
-the four here, and the reader is proven below to see every ``EXCHANGE_DOMAIN`` a
-file declares rather than the first one only.
+deployment, and its identity service follows the same posture: no allowlist.
+That file is a template rather than YAML, so it is read line by line, and the
+same line reader is turned on the e2e compose file too. The reader is proven
+below to see an allowlist line wherever a file sets one.
 
 Pure file reading: no stack, no Docker, no database.
 """
@@ -85,7 +92,13 @@ import yaml
 from .conftest import REPO_ROOT
 from .exchange_boot_fixtures import read_boot_fixture, seat_domains
 from .exchanges import (
+    SECOND_SEAT_OF_EXCHANGE_A,
+    SECOND_SEAT_OF_EXCHANGE_A_DOMAIN,
     SERVICE_IDENTITIES,
+    FOURTH_SEAT_OF_EXCHANGE_A,
+    FOURTH_SEAT_OF_EXCHANGE_A_DOMAIN,
+    THIRD_SEAT_OF_EXCHANGE_A,
+    THIRD_SEAT_OF_EXCHANGE_A_DOMAIN,
     EXCHANGE_A_DOMAIN,
     EXCHANGE_A_INTERNAL_URL,
     EXCHANGE_B_DOMAIN,
@@ -104,9 +117,9 @@ from .misbehaving_exchange import SERVICE as IMPOSTOR_SERVICE
 _COMPOSE = REPO_ROOT / "docker-compose.e2e.yml"
 _TEMPLATE = REPO_ROOT / "deploy/terraform/modules/compose-stack/templates/docker-compose.yml.tftpl"
 
-# The scalar assignments the line reader collects. EXCHANGE_DOMAIN occurs once per
-# exchange service; the identity service's allowlist occurs once.
-_IDENTITY_LINE = re.compile(r"\s*(EXCHANGE_DOMAIN|IDENTITY_MCP_EXCHANGE_ALLOWLIST)\s*:\s*(.+)")
+# An allowlist assignment, as the line reader sees it. A comment that names the
+# variable does not match, because the line must start with the name.
+_ALLOWLIST_LINE = re.compile(r"\s*IDENTITY_MCP_EXCHANGE_ALLOWLIST\s*:")
 
 pytestmark = guard_marks(
     skip_when=not _COMPOSE.is_file(),
@@ -156,7 +169,7 @@ def test_the_in_network_url_of_each_exchange_names_that_exchange() -> None:
         (EXCHANGE_C_INTERNAL_URL, EXCHANGE_C_DOMAIN),
         (EXCHANGE_D_INTERNAL_URL, EXCHANGE_D_DOMAIN),
     ):
-        assert url == f"http://{domain}", (
+        assert url == f"https://{domain}", (
             f"the in-network URL {url!r} does not name the exchange {domain!r} it "
             f"reaches; a request dialled there would be addressed to somebody else"
         )
@@ -185,19 +198,13 @@ def test_each_exchange_names_its_own_seat_as_the_default_tenant() -> None:
         )
 
 
-def test_the_identity_policy_names_every_exchange_in_the_stack() -> None:
-    """The allowlist confines the identity service; it must not confine it out of this stack."""
+def test_the_identity_service_sets_no_exchange_allowlist() -> None:
+    """The stack runs the deployment's posture: an empty policy that permits every exchange."""
     raw = _compose_environment("identity").get("IDENTITY_MCP_EXCHANGE_ALLOWLIST")
-    assert raw is not None, (
-        "the identity service sets no IDENTITY_MCP_EXCHANGE_ALLOWLIST. An empty policy "
-        "permits every exchange and the suite still passes, which is the point of "
-        "setting one here: the lever runs in the posture a deployment runs it in"
-    )
-    listed = {entry.strip() for entry in raw.split(",") if entry.strip()}
-    assert listed == set(SERVICE_IDENTITIES.values()), (
-        f"the identity policy lists {sorted(listed)} while the stack runs "
-        f"{sorted(SERVICE_IDENTITIES.values())}. An exchange missing from the list is refused "
-        f"before anything is dialled, which reads as a routing failure"
+    assert raw is None, (
+        f"the identity service sets IDENTITY_MCP_EXCHANGE_ALLOWLIST={raw!r}. The "
+        f"deployment sets none, so the suite would pass against a policy no "
+        f"deployment runs. Remove it"
     )
 
 
@@ -366,7 +373,7 @@ def test_the_broker_registry_routes_to_each_exchange_at_its_public_origin() -> N
     registered = {
         entry["domain"]: entry["endpoint"]
         for entry in entries
-        if entry["domain"] not in IMPOSTOR_IDENTITIES
+        if entry["domain"] not in {*IMPOSTOR_IDENTITIES, *_HOSTED_SEATS}
     }
     assert set(registered) == set(SERVICE_IDENTITIES.values()), (
         f"the broker registry names {sorted(registered)}, but the stack runs "
@@ -378,6 +385,42 @@ def test_the_broker_registry_routes_to_each_exchange_at_its_public_origin() -> N
             f"the broker registry routes {domain} to {registered[domain]!r}, but {service!r} "
             f"publishes EXCHANGE_PUBLIC_ORIGIN={origin!r}"
         )
+
+
+_HOSTED_SEATS = {
+    SECOND_SEAT_OF_EXCHANGE_A_DOMAIN,
+    THIRD_SEAT_OF_EXCHANGE_A_DOMAIN,
+    FOURTH_SEAT_OF_EXCHANGE_A_DOMAIN,
+}
+
+
+def test_the_broker_registry_names_the_second_seat_and_not_the_third() -> None:
+    """The second seat is routable from boot; the third and fourth are left for runtime.
+
+    A hosted seat is registered under its tenant id, at the origin its Exchange
+    publishes for it. The third seat must stay out of the file: the test that
+    publishes it at runtime starts from a Broker that has never heard of it. The
+    fourth must too: the seat setup program creates it and writes its entry.
+    """
+    entries = yaml.safe_load(_BROKER_REGISTRY.read_text())["exchanges"]
+    named = {
+        entry["domain"]: (entry["id"], entry["endpoint"], entry["trust_level"])
+        for entry in entries
+        if entry["domain"] in _HOSTED_SEATS
+        or entry["id"]
+        in {SECOND_SEAT_OF_EXCHANGE_A, THIRD_SEAT_OF_EXCHANGE_A, FOURTH_SEAT_OF_EXCHANGE_A}
+    }
+    want = {
+        SECOND_SEAT_OF_EXCHANGE_A_DOMAIN: (
+            SECOND_SEAT_OF_EXCHANGE_A,
+            f"https://{SECOND_SEAT_OF_EXCHANGE_A_DOMAIN}",
+            "VERIFIED",
+        ),
+    }
+    assert named == want, (
+        f"the broker registry names the hosted seats as {named}, but the suites rely on "
+        f"{want}: the second seat VERIFIED at its own origin, the third seat absent"
+    )
 
 
 def test_the_broker_registry_names_the_impostor_identities_at_their_trust_levels() -> None:
@@ -393,7 +436,7 @@ def test_the_broker_registry_names_the_impostor_identities_at_their_trust_levels
         for entry in entries
         if entry["domain"] in IMPOSTOR_IDENTITIES
     }
-    want = {domain: (f"http://{domain}", trust) for domain, trust in IMPOSTOR_TRUST.items()}
+    want = {domain: (f"https://{domain}", trust) for domain, trust in IMPOSTOR_TRUST.items()}
     assert named == want, (
         f"the broker registry names the impostor as {named}, but the fault-path suites "
         f"rely on {want} and on every other impostor identity being absent"
@@ -416,36 +459,13 @@ def test_the_impostor_answers_as_every_identity_the_harness_names() -> None:
     )
 
 
-def _published_identities(source: str) -> tuple[set[str], str | None]:
-    """Every EXCHANGE_DOMAIN in ``source``, plus the identity service's allowlist.
+def _sets_an_allowlist(source: str) -> bool:
+    """Whether any line of ``source`` assigns the identity service's allowlist.
 
     A line reader rather than a YAML parse because the Terraform template carries
-    directives YAML will not take. Every occurrence is kept: an exchange whose
-    identity the reader dropped would be one the allowlist could omit unnoticed.
+    directives YAML will not take.
     """
-    domains: set[str] = set()
-    allowlist = None
-    for line in source.splitlines():
-        match = _IDENTITY_LINE.match(line)
-        if not match:
-            continue
-        value = str(yaml.safe_load(match[2]))
-        if match[1] == "EXCHANGE_DOMAIN":
-            domains.add(value)
-        else:
-            allowlist = value
-    return domains, allowlist
-
-
-def _assert_identity_names_every_exchange(source: str) -> None:
-    domains, allowlist = _published_identities(source)
-    assert domains, "no exchange publishes an EXCHANGE_DOMAIN"
-    listed = {entry.strip() for entry in (allowlist or "").split(",") if entry.strip()}
-    missing = sorted(domains - listed)
-    assert not missing, (
-        f"the identity allowlist {sorted(listed)} does not name {missing}; the "
-        f"identity service refuses to sign for an exchange outside it"
-    )
+    return any(_ALLOWLIST_LINE.match(line) for line in source.splitlines())
 
 
 @pytest.mark.parametrize(
@@ -462,34 +482,21 @@ def _assert_identity_names_every_exchange(source: str) -> None:
     ],
     ids=["e2e-compose", "terraform-template"],
 )
-def test_identity_names_every_exchange_it_ships_with(path: Path) -> None:
-    _assert_identity_names_every_exchange(path.read_text())
-
-
-_TWO_EXCHANGES = (
-    "  EXCHANGE_DOMAIN: \"exchange.example\"\n  EXCHANGE_DOMAIN: 'exchange-b.example'\n"
-)
-
-
-@pytest.mark.parametrize(
-    "allowlist",
-    ['"exchange.example,exchange-b.example"', "exchange-b.example, exchange.example # both"],
-)
-def test_reader_accepts_an_allowlist_naming_every_exchange(allowlist: str) -> None:
-    _assert_identity_names_every_exchange(
-        f"{_TWO_EXCHANGES}  IDENTITY_MCP_EXCHANGE_ALLOWLIST: {allowlist}\n"
+def test_no_shipped_compose_file_sets_an_exchange_allowlist(path: Path) -> None:
+    assert not _sets_an_allowlist(path.read_text()), (
+        f"{path.name} sets IDENTITY_MCP_EXCHANGE_ALLOWLIST. The deployment runs with "
+        f"an empty policy, so agents reach any compatible exchange"
     )
 
 
 @pytest.mark.parametrize(
-    ("setting", "complaint"),
+    ("source", "sets"),
     [
-        ("", "does not name"),
-        # Only the FIRST exchange is listed: the shape a first-match reader passes.
-        ("  IDENTITY_MCP_EXCHANGE_ALLOWLIST: exchange.example", "exchange-b.example"),
-        ("  IDENTITY_MCP_EXCHANGE_ALLOWLIST: exchange-internal:8081", "does not name"),
+        ('      IDENTITY_MCP_EXCHANGE_ALLOWLIST: "exchange.example"\n', True),
+        ("  EXCHANGE_DOMAIN: x\n  IDENTITY_MCP_EXCHANGE_ALLOWLIST: ${exchange_hostname}\n", True),
+        ("      # IDENTITY_MCP_EXCHANGE_ALLOWLIST is not set\n", False),
+        ('      IDENTITY_MCP_BROKER_URL: "https://${broker_hostname}"\n', False),
     ],
 )
-def test_reader_refuses_an_allowlist_missing_an_exchange(setting: str, complaint: str) -> None:
-    with pytest.raises(AssertionError, match=complaint):
-        _assert_identity_names_every_exchange(f"{_TWO_EXCHANGES}{setting}\n")
+def test_reader_sees_an_allowlist_line_wherever_one_is_set(source: str, sets: bool) -> None:
+    assert _sets_an_allowlist(source) is sets

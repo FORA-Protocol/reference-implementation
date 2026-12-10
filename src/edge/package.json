@@ -6,11 +6,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy:cf": "wrangler deploy",
-    "fmt": "biome format --write .",
-    "fmt:check": "biome format .",
-    "lint": "biome check --error-on-warnings . && npm run lint:promises",
+    "lint": "npm run lint:promises",
     "lint:promises": "oxlint -A all --type-aware -D no-floating-promises src tests scripts",
-    "lint:fix": "biome check --write .",
     "cycles": "madge --circular --extensions ts src",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
@@ -24,7 +21,7 @@
     "serve:miniflare": "node scripts/serve-miniflare.mjs"
   },
   "dependencies": {
-    "@fora-protocol/sdk": "1.2.0",
+    "@fora-protocol/sdk": "1.2.1",
     "@noble/ed25519": "^2.3.0",
     "hono": "^4.7.0",
     "zod": "^3.24.0"
@@ -38,6 +35,7 @@
     "@types/node": "^26.1.1",
     "ajv": "^8.20.0",
     "esbuild": "^0.24.2",
+    "jscpd": "4.0.9",
     "madge": "^8.0.0",
     "miniflare": "^4.20260714.0",
     "oxlint": "^1.74.0",

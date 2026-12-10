@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const assignUnownedAgentAccounts = `-- name: AssignUnownedAgentAccounts :execrows
+UPDATE sor.agent_accounts SET tenant_id = $1 WHERE tenant_id IS NULL
+`
+
+// Gives every account written before accounts carried a seat to the given
+// seat. Accounts that have a seat are not touched, so a repeat changes nothing.
+//
+// admin:cross_tenant — DELIBERATELY not filtered by tenant: the rows it changes
+// have no tenant yet. Only the one-time step that moves an older deployment's
+// accounts to its current tenant runs it.
+func (q *Queries) AssignUnownedAgentAccounts(ctx context.Context, tenantID pgtype.Text) (int64, error) {
+	result, err := q.db.Exec(ctx, assignUnownedAgentAccounts, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getAgentAccountActive = `-- name: GetAgentAccountActive :one
 SELECT active FROM sor.agent_accounts WHERE billing_ref = $1
 `
@@ -23,11 +41,16 @@ func (q *Queries) GetAgentAccountActive(ctx context.Context, billingRef string) 
 }
 
 const getAgentAccountBySubdomain = `-- name: GetAgentAccountBySubdomain :one
-SELECT billing_ref, subdomain, email, active, legal_entity, jurisdiction_country, jurisdiction_subdivision, address_line1, address_line2, address_city, address_region, address_postal_code, address_country, extra FROM sor.agent_accounts WHERE subdomain = $1
+SELECT billing_ref, subdomain, email, active, legal_entity, jurisdiction_country, jurisdiction_subdivision, address_line1, address_line2, address_city, address_region, address_postal_code, address_country, extra, tenant_id FROM sor.agent_accounts WHERE tenant_id = $1 AND subdomain = $2
 `
 
-func (q *Queries) GetAgentAccountBySubdomain(ctx context.Context, subdomain string) (SorAgentAccount, error) {
-	row := q.db.QueryRow(ctx, getAgentAccountBySubdomain, subdomain)
+type GetAgentAccountBySubdomainParams struct {
+	TenantID  pgtype.Text `json:"tenant_id"`
+	Subdomain string      `json:"subdomain"`
+}
+
+func (q *Queries) GetAgentAccountBySubdomain(ctx context.Context, arg GetAgentAccountBySubdomainParams) (SorAgentAccount, error) {
+	row := q.db.QueryRow(ctx, getAgentAccountBySubdomain, arg.TenantID, arg.Subdomain)
 	var i SorAgentAccount
 	err := row.Scan(
 		&i.BillingRef,
@@ -44,24 +67,26 @@ func (q *Queries) GetAgentAccountBySubdomain(ctx context.Context, subdomain stri
 		&i.AddressPostalCode,
 		&i.AddressCountry,
 		&i.Extra,
+		&i.TenantID,
 	)
 	return i, err
 }
 
 const insertAgentAccountIfAbsent = `-- name: InsertAgentAccountIfAbsent :one
 INSERT INTO sor.agent_accounts (
-    billing_ref, subdomain, email, active,
+    tenant_id, billing_ref, subdomain, email, active,
     legal_entity, jurisdiction_country, jurisdiction_subdivision,
     address_line1, address_line2, address_city, address_region,
     address_postal_code, address_country, extra
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 )
-ON CONFLICT (subdomain) DO NOTHING
-RETURNING billing_ref, subdomain, email, active, legal_entity, jurisdiction_country, jurisdiction_subdivision, address_line1, address_line2, address_city, address_region, address_postal_code, address_country, extra
+ON CONFLICT (tenant_id, subdomain) DO NOTHING
+RETURNING billing_ref, subdomain, email, active, legal_entity, jurisdiction_country, jurisdiction_subdivision, address_line1, address_line2, address_city, address_region, address_postal_code, address_country, extra, tenant_id
 `
 
 type InsertAgentAccountIfAbsentParams struct {
+	TenantID                pgtype.Text `json:"tenant_id"`
 	BillingRef              string      `json:"billing_ref"`
 	Subdomain               string      `json:"subdomain"`
 	Email                   pgtype.Text `json:"email"`
@@ -79,12 +104,13 @@ type InsertAgentAccountIfAbsentParams struct {
 }
 
 // Inserts a new account, or does NOTHING when one already exists for the
-// subdomain (never DO UPDATE: a repeat registration must have zero side
+// (tenant, subdomain) pair (never DO UPDATE: a repeat registration must have zero side
 // effects, per ADR-021 D4). When the conflict fires, RETURNING yields zero
 // rows, so the caller sees pgx.ErrNoRows — the repo maps that to the
 // "already exists" success signal, not an error.
 func (q *Queries) InsertAgentAccountIfAbsent(ctx context.Context, arg InsertAgentAccountIfAbsentParams) (SorAgentAccount, error) {
 	row := q.db.QueryRow(ctx, insertAgentAccountIfAbsent,
+		arg.TenantID,
 		arg.BillingRef,
 		arg.Subdomain,
 		arg.Email,
@@ -116,6 +142,7 @@ func (q *Queries) InsertAgentAccountIfAbsent(ctx context.Context, arg InsertAgen
 		&i.AddressPostalCode,
 		&i.AddressCountry,
 		&i.Extra,
+		&i.TenantID,
 	)
 	return i, err
 }

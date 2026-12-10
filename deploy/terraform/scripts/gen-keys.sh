@@ -136,24 +136,23 @@ fi
 mkdir -p "${KEYS_DIR}"
 chmod 0700 "${KEYS_DIR}"
 
+# ensure_private_key: every private key this shell keeps or writes goes through it, so
+# it is owner-only from its first byte and renamed into place only once whole.
+. "${REPO_ROOT}/scripts/lib/private-key.sh"
+
 # PEM signing keys (reused when present, like every keypair here).
-if [ ! -f "${KEYS_DIR}/ed25519-private.pem" ]; then
-    openssl genpkey -algorithm ED25519 -out "${KEYS_DIR}/ed25519-private.pem"
-fi
-if [ ! -f "${KEYS_DIR}/rsa-private.pem" ]; then
-    openssl genrsa -out "${KEYS_DIR}/rsa-private.pem" 2048
-fi
+# ensure_private_key keeps a key only when it is a non-empty 0600 file this user
+# can read, writes one when nothing is there, and stops the run on anything else
+# at the path.
+ensure_private_key "${KEYS_DIR}/ed25519-private.pem" openssl genpkey -algorithm ED25519
+ensure_private_key "${KEYS_DIR}/rsa-private.pem" openssl genrsa 2048
 
 # The publisher console's signing key, reused when present like the keys
-# above. genpkey writes the PKCS#8 form, the only one the console loads. The
-# key goes to a temporary name first and is renamed into place complete, so an
-# interrupted run cannot leave a partial file that the existence check would
-# keep on every later run. The chmod sets 0600 whatever mode the openssl build
-# creates the file with.
-if [ "${console_keys}" = 1 ] && [ ! -f "${KEYS_DIR}/console-signing-key.pem" ]; then
-    openssl genpkey -algorithm ED25519 -out "${KEYS_DIR}/console-signing-key.pem.tmp"
-    chmod 0600 "${KEYS_DIR}/console-signing-key.pem.tmp"
-    mv "${KEYS_DIR}/console-signing-key.pem.tmp" "${KEYS_DIR}/console-signing-key.pem"
+# above. genpkey writes the PKCS#8 form, the only one the console loads.
+# write_private_key renames the key into place only once it is whole, so an
+# interrupted run cannot leave a partial file that a later run would keep.
+if [ "${console_keys}" = 1 ]; then
+    ensure_private_key "${KEYS_DIR}/console-signing-key.pem" openssl genpkey -algorithm ED25519
 fi
 
 # The key-directory signer, built into a temporary directory removed on exit.
@@ -186,15 +185,17 @@ import subprocess
 import sys
 from pathlib import Path
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
 sys.path.insert(0, sys.argv[1])
 from ed25519_keys import (
+    KeyKind,
+    b64u,
     generate_seed_pub_b64,
     materialize_keypair,
+    raw_ed25519_pem,
+    read_kept_key,
     wba_directory_key,
     wba_validity_window,
+    write_kept_key,
 )
 
 keys_dir = Path(sys.argv[2])
@@ -213,7 +214,7 @@ if agent_id:
 # reuse) so a staging key file mounted into a jwks host passes its issuer
 # guard, 0600 — these are operator-held keys that never leave this machine.
 pubkeys = {
-    filename: materialize_keypair(keys_dir / filename, kid)
+    filename: materialize_keypair(keys_dir / filename, kid).public_key
     for kid, filename in IDENTITIES
 }
 
@@ -289,43 +290,39 @@ seed_path = keys_dir / "broker-identity-seed"
 pem_path = keys_dir / "broker-identity-key.pem"
 
 
-def pem_payload(path):
+def pem_payload(text):
     return base64.b64decode(
-        "".join(
-            line
-            for line in path.read_text().splitlines()
-            if line and not line.startswith("-----")
-        )
+        "".join(line for line in text.splitlines() if line and not line.startswith("-----"))
     )
 
 
-if not seed_path.exists():
-    if pem_path.exists():
+# Both halves are read through read_kept_key before either is used: each is
+# kept only as a non-empty 0600 file, as every key here is, and anything else
+# at either path stops the run before a seed is derived from it.
+pem_text = read_kept_key(pem_path, KeyKind.PRIVATE)
+seed_text = read_kept_key(seed_path, KeyKind.PRIVATE)
+if seed_text is None:
+    if pem_text is not None:
         # A lost seed is recoverable: the PEM payload is seed || public key,
         # so its first 32 bytes ARE the seed. Re-derive it and keep the
         # identity. Minting a fresh seed here instead would first write a
         # decoy that can never match the PEM, then push the operator toward
         # the identity rotation this design exists to prevent.
-        identity_seed = (
-            base64.urlsafe_b64encode(pem_payload(pem_path)[:32]).decode().rstrip("=")
-        )
+        identity_seed = b64u(pem_payload(pem_text)[:32])
     else:
         identity_seed, _ = generate_seed_pub_b64()
-    seed_path.write_text(identity_seed + "\n")
-    seed_path.chmod(0o600)
-
-seed_b64 = seed_path.read_text().strip()
+    seed_text = identity_seed + "\n"
+    write_kept_key(seed_path, seed_text, KeyKind.PRIVATE)
+seed_b64 = seed_text.strip()
 seed_bytes = base64.urlsafe_b64decode(seed_b64 + "=" * (-len(seed_b64) % 4))
-key = Ed25519PrivateKey.from_private_bytes(seed_bytes)
-pub_bytes = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
-if pem_path.exists():
+if pem_text is not None:
     # Both artifacts exist: prove they are still the SAME key. Without this, a
     # deleted-and-regenerated seed would silently diverge from the PEM that
     # keeps shipping, and a later PEM re-derivation would rotate the Broker's
     # published identity mid-window — the promise-break this whole design
     # exists to prevent.
-    if pem_payload(pem_path)[:32] != seed_bytes:
+    if pem_payload(pem_text)[:32] != seed_bytes:
         sys.exit(
             f"{pem_path.name} does not match {seed_path.name} — the two have "
             "diverged (was the seed deleted and regenerated?). Delete BOTH to "
@@ -334,22 +331,14 @@ if pem_path.exists():
             "published."
         )
 else:
-    payload = base64.b64encode(seed_bytes + pub_bytes).decode()
-    body = "\n".join(payload[i : i + 64] for i in range(0, len(payload), 64))
-    # Write-to-temp + atomic rename: an interrupted run must not leave a
-    # truncated PEM behind, because the exists() guard above would then treat
-    # the stump as final on every later run.
-    tmp_path = pem_path.with_suffix(".pem.tmp")
-    # The label is named once and interpolated into both halves so this file
-    # never carries a BEGIN header and its matching END footer as literals.
-    # That pair is what the secret scanner matches on, and it matches whatever
-    # sits between the two. The bytes written are unchanged: the label the
-    # Broker's loader and the broker_identity_key_pem validation both read is
-    # the rendered one.
-    label = "ED25519 PRIVATE KEY"
-    tmp_path.write_text(f"-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
-    tmp_path.chmod(0o600)
-    tmp_path.replace(pem_path)
+    # Written to a temporary file created 0600 and renamed into place
+    # (write_kept_key): an interrupted run must not leave a truncated PEM
+    # behind, because read_kept_key above would then keep the stump on every
+    # later run, and the private key is never in a file another
+    # user can read, whatever the umask. raw_ed25519_pem writes the raw 64-byte
+    # shape the Broker's loader and the broker_identity_key_pem validation both
+    # read.
+    write_kept_key(pem_path, raw_ed25519_pem(seed_bytes), KeyKind.PRIVATE)
 
 print(
     "gen-keys: "

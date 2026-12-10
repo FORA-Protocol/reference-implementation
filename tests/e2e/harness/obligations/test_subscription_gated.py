@@ -30,14 +30,12 @@ trust the test's own issuer key for that scope through the e2e control service
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from fora_sdk.b64 import b64url_decode
 from fora_sdk.client import CallError
 from fora_sdk.identity import generate_key
 from fora_sdk.core import DiscoveryResult, VerifiedOffer
@@ -65,6 +63,7 @@ from ..e2e_catalog import DEMO_PHILOSOPHY_DOMAIN
 from ..e2e_controls import subscription_record
 from ..exchanges import EXCHANGE_A_DOMAIN
 from ..fresh_agent import FreshAgent
+from ..httpsig_signer import load_keypair
 from ..malformed import patch_body
 from ..money_path import assert_bought, assert_denied, only_item
 from ..obligation_registry import Obligation, obligation
@@ -74,8 +73,8 @@ pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 _SCOPE = "subscription:premium"
 _ISSUER = "issuer.example"
-_GATED = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/parmenides.txt"
-_PUBLIC = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/socrates.txt"
+_GATED = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/parmenides.txt"
+_PUBLIC = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/socrates.txt"
 DELEGATION_INVALID = "DENIAL_REASON_DELEGATION_INVALID"
 
 
@@ -90,9 +89,12 @@ _BROKER_RELAY_KEY = Path(__file__).resolve().parents[1] / "fixtures" / "broker_r
 
 
 def _broker_public_key() -> Ed25519PublicKey:
-    """The Broker's own transport key: a chain bound to it must grant nothing."""
-    raw = b64url_decode(json.loads(_BROKER_RELAY_KEY.read_text())["public_key"])
-    return Ed25519PublicKey.from_public_bytes(raw)
+    """The Broker's own transport key: a chain bound to it must grant nothing.
+
+    The fixture is read as a fixture is kept (``load_keypair``), and the public
+    half is derived from the key the Broker signs with."""
+    _kid, key = load_keypair(_BROKER_RELAY_KEY)
+    return key.public_key()
 
 
 class Subscriber:

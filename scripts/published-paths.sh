@@ -34,6 +34,7 @@ ALLOW_DIRS=(
   schemas
   docs/architecture
   .github
+  tools
 )
 # schemas/ is load-bearing, not documentation: tests without a build tag read every schema
 # in it, so the absence of any of them fails `make test-fast` and `make test-integration`
@@ -48,6 +49,10 @@ ALLOW_DIRS=(
 # docs/ files outside it are published one at a time through ALLOW_DOC_FILES below.
 # Cross-references from published files into the rest of docs/ are cleaned in the citing
 # file rather than resolved by widening either list.
+#
+# tools holds the quality-gate package the Makefile runs. It carries no fact about this
+# repository. The configs it reads ship as root files below, and so does the baseline
+# of the published paths, so a public clone runs the same gates.
 #
 # .github holds the workflow that builds and publishes the service container images. It
 # has to be authored HERE rather than on the public repository, because the publish
@@ -84,6 +89,7 @@ ALLOW_ROOT_FILES=(
   go.mod go.sum sqlc.yaml
   Makefile docker-compose.yml docker-compose.e2e.yml docker-compose.e2e.ports.yml
   .golangci.yml .jscpd.json .gitignore .dockerignore .gitleaks.toml
+  ruff.toml biome.jsonc .oxlintrc.limits.json complexipy.toml pylintrc gates-baseline.json
 )
 
 # --- Curated production/ops scripts (the internal methodology tooling under
@@ -107,7 +113,9 @@ ALLOW_SCRIPTS=(
   scripts/check-build-args.sh
 
   # Quality gates the Makefile invokes.
-  scripts/check-file-length.py
+  # Lists the published files, so the gate package keeps the baseline entries of
+  # held-back paths out of the published baseline.
+  scripts/published-files.sh
   scripts/check-jwt-in-exchange-authz.sh
   scripts/check-sdk-pin-consistency.sh
   scripts/check-stale-proto-names.sh
@@ -161,6 +169,9 @@ ALLOW_SCRIPTS=(
   scripts/gen-examplenews-publisher-key.sh
   # Imported by the gen-*-key scripts via an inline heredoc.
   scripts/lib/ed25519_keys.py
+  # Sourced by every shell script and e2e container that writes a private key,
+  # and mounted by both compose files.
+  scripts/lib/private-key.sh
   # Sourced by every key-gen script to pick a cryptography-capable interpreter.
   scripts/lib/select-python.sh
   scripts/zitadel-pkce-smoke.sh
@@ -260,9 +271,15 @@ DENY_PATHS=(
   deploy/terraform/docs/deploy-production-aws.md                          # published-ref-allow: held back from the publish
   deploy/terraform/docs/operate-production-aws.md                         # published-ref-allow: held back from the publish
   deploy/terraform/docs/release.md                                        # published-ref-allow: held back from the publish
+  deploy/terraform/docs/seat-dns-instruction.md                           # published-ref-allow: held back from the publish
   deploy/terraform/scripts/bootstrap-production-db.py                     # published-ref-allow: held back from the publish
   deploy/terraform/scripts/bootstrap-vault.sh                             # published-ref-allow: held back from the publish
   deploy/terraform/scripts/check-release-plan.sh                          # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/lib/jwk-thumbprints.py                         # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/lib/migration-inventory.sql                    # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/lib/migration-reconcile.sql                    # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/migration-inventory.sh                         # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/migration-reconcile.sh                         # published-ref-allow: held back from the publish
   deploy/terraform/scripts/production-rollout-record.py                   # published-ref-allow: held back from the publish
   deploy/terraform/scripts/production-rollout.sh                          # published-ref-allow: held back from the publish
   deploy/terraform/scripts/release-rollout.sh                             # published-ref-allow: held back from the publish
@@ -272,10 +289,14 @@ DENY_PATHS=(
   deploy/terraform/scripts/tests/bootstrap-production-db-version-test.py  # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/check-release-plan-guard-test.sh         # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/database-contract-test.py                # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/fora-host-seat-dirs-test.sh              # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/fora-rollout-approved-version-test.sh    # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/fora-rollout-compose-test.py             # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/fora-rollout-flow-test.py                # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/fora-rollout-install-test.sh             # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/fora-rollout-ready-test.sh               # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/migration-inventory-test.py              # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/migration-reconcile-test.py              # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/production-billing-currencies-test.py    # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/production-docs-guard-test.py            # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/production-rollout-guard-test.sh         # published-ref-allow: held back from the publish
@@ -291,6 +312,7 @@ DENY_PATHS=(
   internal/onboarding/                                                    # published-ref-allow: held back from the publish
   src/onboarding/                                                         # published-ref-allow: held back from the publish
   tests/e2e/harness/obligations/test_onboarding_preview.py                # published-ref-allow: held back from the publish
+  tests/e2e/harness/onboarding_mail.py                                    # published-ref-allow: held back from the publish
   tests/e2e/harness/onboarding_preview.py                                 # published-ref-allow: held back from the publish
   tests/e2e/harness/onboarding_preview_whitelist.py                       # published-ref-allow: held back from the publish
   tests/e2e/obligations/onboarding.yaml                                   # published-ref-allow: held back from the publish

@@ -10,9 +10,9 @@ import (
 // projects an offer for every requester, and priced in the one currency a
 // selling seat keeps a ledger in.
 
-// PerUnitTerm charges rate per access. estimatedQuantity is the quantity the
-// usage report is checked against, within the seat's tolerance; zero or less
-// leaves it unset.
+// PerUnitTerm charges rate per access. estimatedQuantity is the term's own
+// estimate, which the offer carries and the reporting obligation records; zero
+// or less leaves it unset.
 func PerUnitTerm(rate string, estimatedQuantity int32) *forav1.LicenseTerm {
 	unit := "accesses"
 	pricing := &forav1.Pricing{

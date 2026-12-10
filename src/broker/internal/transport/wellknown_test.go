@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -23,6 +22,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/server"
 	rwtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
 	sharedtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/signing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/transport"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/broker/internal/transport/transporttest"
@@ -254,7 +254,11 @@ func TestWellKnownHandler_RefresherKeepsWindowsFresh(t *testing.T) {
 		t.Fatalf("served WBA directory invalid: %v", err)
 	}
 	if nb, _ := keyWindow(t, f, tp); !nb.Equal(buildTime.Add(-time.Hour)) {
-		t.Fatalf("initial not_before = %s, want %s (build time minus the clock-skew allowance)", nb, buildTime.Add(-time.Hour))
+		t.Fatalf(
+			"initial not_before = %s, want %s (build time minus the clock-skew allowance)",
+			nb,
+			buildTime.Add(-time.Hour),
+		)
 	}
 
 	advanced := buildTime.Add(60 * 24 * time.Hour)
@@ -303,15 +307,12 @@ func TestWellKnownHandler_AdvertisesRevocationURL(t *testing.T) {
 // malformed file → 500 (never an empty snapshot that could un-revoke a key).
 func TestRevocationHandler(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := testfile.Dir(t, map[string][]byte{
+		"revoked.json": []byte(`{"as_of":"2026-06-04T00:00:00Z","revoked":["k1"]}`),
+		"bad.json":     []byte(`{not json`),
+	})
 	good := filepath.Join(dir, "revoked.json")
-	if err := os.WriteFile(good, []byte(`{"as_of":"2026-06-04T00:00:00Z","revoked":["k1"]}`), 0o600); err != nil {
-		t.Fatalf("write good file: %v", err)
-	}
 	bad := filepath.Join(dir, "bad.json")
-	if err := os.WriteFile(bad, []byte(`{not json`), 0o600); err != nil {
-		t.Fatalf("write bad file: %v", err)
-	}
 
 	tests := []struct {
 		name        string

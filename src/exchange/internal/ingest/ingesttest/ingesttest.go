@@ -9,10 +9,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil/testfile"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/ingest"
 )
 
@@ -32,9 +31,5 @@ func WriteContributorKeyFile(tb testing.TB, kid string) string {
 	if err != nil {
 		tb.Fatalf("marshal contributor key: %v", err)
 	}
-	path := filepath.Join(tb.TempDir(), "contributor-key.json")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		tb.Fatalf("write contributor key: %v", err)
-	}
-	return path
+	return testfile.Write(tb, "contributor-key.json", raw)
 }

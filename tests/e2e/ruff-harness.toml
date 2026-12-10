@@ -15,7 +15,7 @@
 # (harness/poll.py) and every other harness module are infrastructure, outside
 # this scope: that is where the banned calls are allowed to live.
 #
-# The ClientConfig ban stays in pyproject.toml rather than here, on purpose. It
+# The ClientConfig ban is in the root ruff.toml rather than here, on purpose. It
 # protects a property of the whole harness (one function builds every SDK client
 # config), so it has to apply to the infrastructure modules as well, and this
 # file does not reach them.

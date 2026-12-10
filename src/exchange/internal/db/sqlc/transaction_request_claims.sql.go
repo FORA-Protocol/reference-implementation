@@ -7,22 +7,30 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const finalizeTransactionRequestClaim = `-- name: FinalizeTransactionRequestClaim :execrows
 UPDATE fora.transaction_request_claims
-   SET response_payload = $3
- WHERE agent_id = $1 AND idempotency_key = $2 AND response_payload IS NULL
+   SET response_payload = $4
+ WHERE tenant_id = $1 AND agent_id = $2 AND idempotency_key = $3 AND response_payload IS NULL
 `
 
 type FinalizeTransactionRequestClaimParams struct {
-	AgentID         string `json:"agent_id"`
-	IdempotencyKey  string `json:"idempotency_key"`
-	ResponsePayload []byte `json:"response_payload"`
+	TenantID        pgtype.Text `json:"tenant_id"`
+	AgentID         string      `json:"agent_id"`
+	IdempotencyKey  string      `json:"idempotency_key"`
+	ResponsePayload []byte      `json:"response_payload"`
 }
 
 func (q *Queries) FinalizeTransactionRequestClaim(ctx context.Context, arg FinalizeTransactionRequestClaimParams) (int64, error) {
-	result, err := q.db.Exec(ctx, finalizeTransactionRequestClaim, arg.AgentID, arg.IdempotencyKey, arg.ResponsePayload)
+	result, err := q.db.Exec(ctx, finalizeTransactionRequestClaim,
+		arg.TenantID,
+		arg.AgentID,
+		arg.IdempotencyKey,
+		arg.ResponsePayload,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -30,17 +38,18 @@ func (q *Queries) FinalizeTransactionRequestClaim(ctx context.Context, arg Final
 }
 
 const getTransactionRequestClaim = `-- name: GetTransactionRequestClaim :one
-SELECT agent_id, idempotency_key, items_digest, created_at, response_payload FROM fora.transaction_request_claims
- WHERE agent_id = $1 AND idempotency_key = $2
+SELECT agent_id, idempotency_key, items_digest, created_at, response_payload, tenant_id FROM fora.transaction_request_claims
+ WHERE tenant_id = $1 AND agent_id = $2 AND idempotency_key = $3
 `
 
 type GetTransactionRequestClaimParams struct {
-	AgentID        string `json:"agent_id"`
-	IdempotencyKey string `json:"idempotency_key"`
+	TenantID       pgtype.Text `json:"tenant_id"`
+	AgentID        string      `json:"agent_id"`
+	IdempotencyKey string      `json:"idempotency_key"`
 }
 
 func (q *Queries) GetTransactionRequestClaim(ctx context.Context, arg GetTransactionRequestClaimParams) (ForaTransactionRequestClaim, error) {
-	row := q.db.QueryRow(ctx, getTransactionRequestClaim, arg.AgentID, arg.IdempotencyKey)
+	row := q.db.QueryRow(ctx, getTransactionRequestClaim, arg.TenantID, arg.AgentID, arg.IdempotencyKey)
 	var i ForaTransactionRequestClaim
 	err := row.Scan(
 		&i.AgentID,
@@ -48,24 +57,47 @@ func (q *Queries) GetTransactionRequestClaim(ctx context.Context, arg GetTransac
 		&i.ItemsDigest,
 		&i.CreatedAt,
 		&i.ResponsePayload,
+		&i.TenantID,
 	)
 	return i, err
 }
 
 const insertTransactionRequestClaim = `-- name: InsertTransactionRequestClaim :execrows
-INSERT INTO fora.transaction_request_claims (agent_id, idempotency_key, items_digest)
-VALUES ($1, $2, $3)
-ON CONFLICT (agent_id, idempotency_key) DO NOTHING
+INSERT INTO fora.transaction_request_claims (tenant_id, agent_id, idempotency_key, items_digest)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (tenant_id, agent_id, idempotency_key) DO NOTHING
 `
 
 type InsertTransactionRequestClaimParams struct {
-	AgentID        string `json:"agent_id"`
-	IdempotencyKey string `json:"idempotency_key"`
-	ItemsDigest    []byte `json:"items_digest"`
+	TenantID       pgtype.Text `json:"tenant_id"`
+	AgentID        string      `json:"agent_id"`
+	IdempotencyKey string      `json:"idempotency_key"`
+	ItemsDigest    []byte      `json:"items_digest"`
 }
 
 func (q *Queries) InsertTransactionRequestClaim(ctx context.Context, arg InsertTransactionRequestClaimParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertTransactionRequestClaim, arg.AgentID, arg.IdempotencyKey, arg.ItemsDigest)
+	result, err := q.db.Exec(ctx, insertTransactionRequestClaim,
+		arg.TenantID,
+		arg.AgentID,
+		arg.IdempotencyKey,
+		arg.ItemsDigest,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setTransactionRequestClaimsTenantIfUnassigned = `-- name: SetTransactionRequestClaimsTenantIfUnassigned :execrows
+UPDATE fora.transaction_request_claims
+   SET tenant_id = $1
+ WHERE tenant_id IS NULL
+`
+
+// Gives every claim written before the claims carried a seat to the current
+// seat. Only the one-time step current_seat_request_claims writes this.
+func (q *Queries) SetTransactionRequestClaimsTenantIfUnassigned(ctx context.Context, tenantID pgtype.Text) (int64, error) {
+	result, err := q.db.Exec(ctx, setTransactionRequestClaimsTenantIfUnassigned, tenantID)
 	if err != nil {
 		return 0, err
 	}

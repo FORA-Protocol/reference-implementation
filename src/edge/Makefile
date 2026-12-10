@@ -1,13 +1,10 @@
-.PHONY: deps fmt fmt-check lint typecheck test test-fast dev deploy
+.PHONY: deps lint typecheck test test-fast dev deploy
+
+# Biome formats and lints this package from the repository root, with the
+# root biome.jsonc.
 
 deps:
 	npm install
-
-fmt:
-	npm run fmt
-
-fmt-check:
-	npm run fmt:check
 
 lint:
 	npm run lint

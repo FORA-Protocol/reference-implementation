@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 }
 
 // acquireTestDB resets the shared Postgres to its migrated baseline and returns a
-// fresh pool; newTestQueries calls it once per test. See db.AcquireTestDB for the
+// fresh pool; newTestAgentRepo calls it once per test. See db.AcquireTestDB for the
 // once-per-test and serial-execution contract.
 func acquireTestDB(tb testing.TB, ctx context.Context) *pgxpool.Pool {
 	tb.Helper()

@@ -27,7 +27,10 @@ func TestExchangeGetAccountStatus_RegisteredActive(t *testing.T) {
 	h := newRegisterHarness(t)
 	a := h.newAgent(t, "status-agent.example")
 
-	reg, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Acme AI Ltd"}))))
+	reg, err := a.client.Register(
+		h.ctx,
+		connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Acme AI Ltd"}))),
+	)
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
@@ -58,7 +61,7 @@ func TestExchangeGetAccountStatus_RegisteredInactive(t *testing.T) {
 	h := newRegisterHarness(t)
 	// Flip the single default tenant's activation policy off so the agent starts
 	// inactive.
-	setTenantActivationDefault(t, h.arrange(), false)
+	holdNewAgentsForReview(t, h.arrange())
 
 	a := h.newAgent(t, "inactive-agent.example")
 	reg, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(nil)))
@@ -85,7 +88,7 @@ func TestExchangeGetAccountStatus_RegisteredInactive(t *testing.T) {
 // TestExchangeGetAccountStatus_NeverRegistered proves an identity that has a
 // signed presence but no account is NotFound (not an empty success). The agent
 // self-signs up on its first signed call (lazy registration), so its
-// fora.agents row exists with an empty billing_ref — exactly the "known
+// fora.agents row exists with no registration on the seat — exactly the "known
 // identity, no account" state — and GetAccountStatus maps it to CodeNotFound.
 func TestExchangeGetAccountStatus_NeverRegistered(t *testing.T) {
 	h := newRegisterHarness(t)

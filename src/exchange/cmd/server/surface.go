@@ -11,12 +11,12 @@ import (
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/server"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/replay"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/agentreg"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/transport"
 )
 
@@ -33,12 +33,14 @@ type muxInputs struct {
 	exchange         *service.ExchangeService
 	catalog          *service.CatalogService
 	agentRegistry    agentreg.Registry
-	offerSigner      *signing.Ed25519Signer
+	tenantKeys       tenantkeys.Resolver
 	billing          billing.Adapter
 	ledgerCurrencies []string
 	admission        admissionDeps
 	registration     registrationConfig
 	console          consoleDeps
+	tenantMap        *tenantmap.Map
+	seatAddress      seatAddress
 }
 
 func newMuxDeps(in muxInputs) muxDeps {
@@ -47,7 +49,7 @@ func newMuxDeps(in muxInputs) muxDeps {
 		exchange:         in.exchange,
 		catalog:          in.catalog,
 		agentRegistry:    in.agentRegistry,
-		offerSigner:      in.offerSigner,
+		tenantKeys:       in.tenantKeys,
 		resolver:         in.admission.resolver,
 		replay:           in.admission.replay,
 		maxSignatures:    in.admission.maxSignatures,
@@ -56,23 +58,24 @@ func newMuxDeps(in muxInputs) muxDeps {
 		ledgerCurrencies: in.ledgerCurrencies,
 		registration:     in.registration,
 		console:          in.console,
+		tenantMap:        in.tenantMap,
+		seatAddress:      in.seatAddress,
 	}
 }
 
 // buildSurface assembles the Exchange's whole public HTTP handler -- the routes
-// and the middleware around them -- and returns it with the well-known handler
-// pair run() starts the refresher on.
+// and the middleware around them.
 //
 // It is one call rather than two at the call site because the two halves have
 // to agree: the console's signature check wraps the same mux the console's
 // routes are mounted on, and a caller that built one without the other would
 // serve registration routes that nothing verifies.
-func buildSurface(logger *slog.Logger, d muxDeps) (http.Handler, server.Handlers, error) {
-	mux, wk, err := buildMux(d)
+func buildSurface(logger *slog.Logger, d muxDeps) (http.Handler, error) {
+	mux, err := buildMux(d)
 	if err != nil {
-		return nil, server.Handlers{}, err
+		return nil, err
 	}
-	return buildWrapped(logger, mux, d.console), wk, nil
+	return buildWrapped(logger, d.tenantMap, mux, d.console), nil
 }
 
 // muxDeps collects everything buildMux needs so run() can stay linear and
@@ -82,7 +85,9 @@ type muxDeps struct {
 	exchange      *service.ExchangeService
 	catalog       *service.CatalogService
 	agentRegistry agentreg.Registry
-	offerSigner   *signing.Ed25519Signer
+	// tenantKeys are every seat's keys; the key directory publishes the
+	// selected seat's.
+	tenantKeys tenantkeys.Resolver
 	// RFC 9421 verify deps for the ExchangeService mount, and for that mount
 	// alone: they are injected into connectserver.NewExchangeServiceHandler,
 	// whose verify seam resolves a caller by signature keyid.
@@ -102,10 +107,10 @@ type muxDeps struct {
 	// empty: the demo tiers return their own one-element list and the TigerBeetle
 	// path refuses to boot on an unset or unsupported EXCHANGE_BILLING_LEDGER.
 	ledgerCurrencies []string
-	// audience refuses a request addressed to a different Exchange. It is built
-	// from EXCHANGE_DOMAIN — the identity this Exchange publishes and stamps into
-	// its offers — and mounted on BOTH Connect surfaces, because an addressed
-	// request reaches the catalog mount too.
+	// audience refuses a request addressed to a different Exchange: one whose
+	// recipient is not the domain of the seat its Host selected. It is mounted on
+	// BOTH Connect surfaces, because an addressed request reaches the catalog
+	// mount too.
 	audience *foraaudience.Interceptor
 	// ledgerHealth probes the billing ledger for /readyz. Nil when the selected
 	// billing backend has no ledger (free, in-memory), which is the common case.
@@ -114,6 +119,12 @@ type muxDeps struct {
 	// versioning, read once so the manifest publishes exactly what the Register
 	// gate will hold a caller to.
 	registration registrationConfig
+	// seats are the seats this process serves; every public request selects
+	// one of them by its Host.
+	tenantMap *tenantmap.Map
+	// seatAddress is the seat EXCHANGE_DOMAIN names and its public origin
+	// (bootSettings.seatAddress).
+	seatAddress seatAddress
 	// console carries the publisher-registration surface. Its zero value means
 	// this deployment runs no publisher console, and buildMux then mounts none
 	// of its routes.
@@ -123,26 +134,25 @@ type muxDeps struct {
 // buildMux wires the Exchange's HTTP surface: healthz, Connect-Go RPCs, the
 // well-known endpoints, and the public agents/register route. Admin-plane
 // endpoints have been removed; any request to
-// /admin/* falls through to http.ServeMux's 404. The well-known handler pair
-// is returned alongside the mux so run() can start its periodic refresher.
-func buildMux(d muxDeps) (*http.ServeMux, server.Handlers, error) {
+// /admin/* falls through to http.ServeMux's 404.
+func buildMux(d muxDeps) (*http.ServeMux, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+healthzPath, healthzHandler(d.pool))
 	mux.HandleFunc("GET /readyz", readyzHandler(d.pool, d.ledgerHealth))
 	if err := registerConnect(mux, d); err != nil {
-		return nil, server.Handlers{}, err
+		return nil, err
 	}
-	wk, err := registerWellKnown(mux, d)
-	if err != nil {
-		return nil, server.Handlers{}, err
+	if err := registerWellKnown(mux, d); err != nil {
+		return nil, err
 	}
 	transport.NewAgentsRegisterHandler(d.agentRegistry, transport.AgentsRegisterOptions{}).
 		RegisterRoutes(mux)
 	if d.console.enabled() {
 		d.console.handler.RegisterRoutes(mux)
 		d.console.reads.RegisterRoutes(mux)
+		d.console.tenants.RegisterRoutes(mux)
 	}
-	return mux, wk, nil
+	return mux, nil
 }
 
 func registerConnect(mux *http.ServeMux, d muxDeps) error {

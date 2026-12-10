@@ -59,9 +59,13 @@ func TestDiscover_WithoutASchemaKeepsTheMusicText(t *testing.T) {
 		"Whether the Broker applies search_filters depends on its configured catalog search",
 		"refuses the request as unimplemented",
 		"match the query's keywords and do not interpret it",
-		"With the tag-based search and a query",
 		"ignored by the tag-based search, and by a Broker with no catalog search",
-		"fora-music-v1 keys: music.isrc",
+		"fora-music-v1 keys. Exact identifiers",
+		"music.release_date_range: \"START/END\"",
+		"\"pt\" also matches \"pt-BR\"",
+		"music.contains_ai: true or false",
+		"restricts the result to that artist's tracks or that track",
+		"A search returns a bounded number of resources, best first",
 	} {
 		if !strings.Contains(tool.Description, want) {
 			t.Errorf("fora_discover description lacks %q: %q", want, tool.Description)

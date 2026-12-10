@@ -18,6 +18,16 @@
 
 package_update: true
 
+# The seat directory on every boot (bootcmd; runcmd runs once): the five
+# directories' owners and modes only, never a file in them.
+bootcmd:
+  - mkdir -p ${seat_dir}/tenants ${seat_dir}/console ${seat_dir}/proxy ${seat_dir}/broker ${seat_dir}/locks
+  - chown root:65532 ${seat_dir}/tenants ${seat_dir}/console
+  - chmod 0750 ${seat_dir}/tenants ${seat_dir}/console
+  - chown root:root ${seat_dir}/proxy ${seat_dir}/broker ${seat_dir}/locks
+  - chmod 0755 ${seat_dir}/proxy ${seat_dir}/broker
+  - chmod 0700 ${seat_dir}/locks
+
 write_files:
   # Root-only: the rendered compose file embeds secrets (the Vault token,
   # session/signing keys, DB passwords), and only root's docker compose
@@ -87,6 +97,15 @@ write_files:
     content: |
       ${indent(6, console_signing_key_pem)}
 %{ endif ~}
+%{ for path, file in internal_tls_files ~}
+  # Internal TLS (the module's internal_tls.tf): the private CA's certificate,
+  # and each internal listener's certificate and key in its service's own key
+  # directory.
+  - path: /opt/fora/${path}
+    permissions: "${file.mode}"
+    content: |
+      ${indent(6, file.content)}
+%{ endfor ~}
 %{ for unit_name, unit in importer_units ~}
   # The importer's schedule lives in systemd, not in the compose bundle: a
   # oneshot service running the compose job, and the timer that fires it.

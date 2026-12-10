@@ -53,9 +53,13 @@ func New(cfg Config) (*Searcher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("essearch: render URL: %w", err)
 	}
+	client, err := newHTTPClient(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("essearch: %w", err)
+	}
 	return &Searcher{
 		cfg:       cfg,
-		http:      newHTTPClient(cfg),
+		http:      client,
 		path:      strings.Split(cfg.HitURLPath, "."),
 		searchURL: searchURL,
 		renderURL: renderURL,

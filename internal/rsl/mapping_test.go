@@ -276,7 +276,10 @@ func TestFreeTypeWithAnAmountDropsTheCharge(t *testing.T) {
 // both the value that could not be read and the consequence are reported.
 func TestUnparseableAmountSkipsTheLicense(t *testing.T) {
 	t.Parallel()
-	m := mapFirst(t, `<license><payment type="purchase"><amount currency="EUR">about five euro</amount></payment></license>`)
+	m := mapFirst(
+		t,
+		`<license><payment type="purchase"><amount currency="EUR">about five euro</amount></payment></license>`,
+	)
 	if len(m.Terms) != 0 {
 		t.Fatalf("terms = %+v, want none; an unreadable price is not a price of zero", m.Terms)
 	}

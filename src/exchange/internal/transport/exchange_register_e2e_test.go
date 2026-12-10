@@ -29,7 +29,6 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/regschema"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
 )
 
@@ -65,7 +64,10 @@ type registerHarness struct {
 
 func newRegisterHarness(t *testing.T) *registerHarness {
 	t.Helper()
-	return newRegisterHarnessWith(t, registerHarnessOptions{billing: billing.NewInMemoryAdapter(billing.InMemoryOptions{})})
+	return newRegisterHarnessWith(
+		t,
+		registerHarnessOptions{billing: billing.NewInMemoryAdapter(billing.InMemoryOptions{})},
+	)
 }
 
 // registerHarnessOptions is the configurable wiring for newRegisterHarnessWith,
@@ -129,11 +131,6 @@ func newRegisterHarnessWith(t *testing.T, opts registerHarnessOptions) *register
 		HTTP: rewriteClient,
 	})
 
-	offerSigner, err := signing.GenerateEd25519Signer()
-	if err != nil {
-		t.Fatalf("offer signer: %v", err)
-	}
-
 	sorAdapter := sor.NewInMemoryAdapter()
 
 	// Deterministic candidate ids ("billing-ref-1", "billing-ref-2", ...) so a
@@ -157,12 +154,11 @@ func newRegisterHarnessWith(t *testing.T, opts registerHarnessOptions) *register
 		txRunner:            txRunner,
 		manifests:           newAllowAllManifestCache("unused-register-agent"),
 		bill:                billingAdapter,
-		signer:              offerSigner,
+		offerKey:            fx.seatPriv,
 		keystore:            fx.keystore,
 		logger:              harnessLogger(fx.logger, opts.logs),
 		httpsigKeys:         map[string]ed25519.PublicKey{},
 		sor:                 sorAdapter,
-		defaultTenantDomain: harnessExchangeDomain,
 		billingRefGen:       gen,
 		regSchema:           opts.regSchema,
 		termsDigest:         opts.termsDigest,
@@ -355,10 +351,13 @@ func TestExchangeRegister_HappyPath(t *testing.T) {
 	h := newRegisterHarness(t)
 	a := h.newAgent(t, "reg-agent.example")
 
-	resp, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{
-		"legal_entity": "Acme AI Ltd",
-		"email":        "ops@acme.example",
-	}))))
+	resp, err := a.client.Register(
+		h.ctx,
+		connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{
+			"legal_entity": "Acme AI Ltd",
+			"email":        "ops@acme.example",
+		}))),
+	)
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
@@ -387,7 +386,7 @@ func TestExchangeRegister_HappyPath(t *testing.T) {
 
 	// Ledger account exists under the billing_ref with a zero balance, observed
 	// through the billing surface production uses.
-	bal, err := h.billing.GetBalance(h.ctx, ref, harnessCurrency)
+	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(t), ref, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(%q): %v", ref, err)
 	}
@@ -415,7 +414,10 @@ func TestExchangeRegister_IdempotentRepeat(t *testing.T) {
 	h := newRegisterHarness(t)
 	a := h.newAgent(t, "reg-agent.example")
 
-	resp1, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Acme AI Ltd"}))))
+	resp1, err := a.client.Register(
+		h.ctx,
+		connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Acme AI Ltd"}))),
+	)
 	if err != nil {
 		t.Fatalf("first Register: %v", err)
 	}
@@ -423,7 +425,12 @@ func TestExchangeRegister_IdempotentRepeat(t *testing.T) {
 		t.Fatalf("first billing_ref = %q, want billing-ref-1", resp1.Msg.GetBillingRef())
 	}
 
-	resp2, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Acme AI GmbH (changed)"}))))
+	resp2, err := a.client.Register(
+		h.ctx,
+		connect.NewRequest(
+			newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Acme AI GmbH (changed)"})),
+		),
+	)
 	if err != nil {
 		t.Fatalf("repeat Register: %v", err)
 	}
@@ -487,7 +494,7 @@ func TestExchangeRegister_KeyRotationSameRef(t *testing.T) {
 // off makes a fresh registration start inactive.
 func TestExchangeRegister_TenantActivationDefaultOff(t *testing.T) {
 	h := newRegisterHarness(t)
-	setTenantActivationDefault(t, h.arrange(), false)
+	holdNewAgentsForReview(t, h.arrange())
 
 	a := h.newAgent(t, "reg-agent.example")
 	resp, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(nil)))
@@ -546,9 +553,9 @@ func TestExchangeRegister_Negatives(t *testing.T) {
 			t.Fatalf("code = %v, want Unauthenticated (err=%v)", got, err)
 		}
 		// No account was written for the mismatched identity.
-		agent, err := repo.NewAgentRepo(h.queries).ByID(h.ctx, agentID)
-		if err == nil && agent.BillingRef != "" {
-			t.Fatalf("billing_ref was written on a rejected register: %q", agent.BillingRef)
+		agent, err := repo.NewAgentRepo(h.queries).ByIDOnTenant(h.ctx, h.tenantID, agentID)
+		if err == nil && agent.BillingRef() != "" {
+			t.Fatalf("billing_ref was written on a rejected register: %q", agent.BillingRef())
 		}
 	})
 
@@ -563,12 +570,12 @@ func TestExchangeRegister_Negatives(t *testing.T) {
 			t.Fatalf("code = %v, want PermissionDenied (err=%v)", got, err)
 		}
 		// No side effect: the broker's row keeps an empty billing_ref.
-		agent, err := repo.NewAgentRepo(h.queries).ByID(h.ctx, brokerID)
+		agent, err := repo.NewAgentRepo(h.queries).ByIDOnTenant(h.ctx, h.tenantID, brokerID)
 		if err != nil {
 			t.Fatalf("AgentRepo.ByID: %v", err)
 		}
-		if agent.BillingRef != "" {
-			t.Fatalf("broker billing_ref = %q, want empty (Register must not write it)", agent.BillingRef)
+		if agent.BillingRef() != "" {
+			t.Fatalf("broker billing_ref = %q, want empty (Register must not write it)", agent.BillingRef())
 		}
 	})
 
@@ -586,7 +593,11 @@ func TestExchangeRegister_Negatives(t *testing.T) {
 			t.Fatalf("code = %v, want Unavailable (err=%v)", got, err)
 		}
 		// The agent was never persisted (lazy signup failed before the write).
-		if _, err := repo.NewAgentRepo(h.queries).ByID(h.ctx, a.id); !errors.Is(err, repo.ErrAgentNotFound) {
+		if _, err := repo.NewAgentRepo(h.queries).
+			ByIDOnTenant(h.ctx, h.tenantID, a.id); !errors.Is(
+			err,
+			repo.ErrAgentNotFound,
+		) {
 			t.Fatalf("agent row should be absent after a failed signup, got err=%v", err)
 		}
 	})

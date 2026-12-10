@@ -161,7 +161,11 @@ func (s *CatalogService) resolveManifestGates(
 	if !forawellknown.AuthorizesContributor(manifest, callerID, agentid.FromDirectory) {
 		return "", reject(uri, RejectionReasonNotInContributors), nil
 	}
-	ownerID, ok := forawellknown.ResourceOwnerID(manifest, s.exchangeDomain)
+	tenant, serr := selectedTenant(ctx)
+	if serr != nil {
+		return "", nil, serr
+	}
+	ownerID, ok := forawellknown.ResourceOwnerID(manifest, tenant.Domain)
 	if !ok {
 		return "", reject(uri, RejectionReasonMissingResourceOwner), nil
 	}

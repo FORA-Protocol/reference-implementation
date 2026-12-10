@@ -9,6 +9,7 @@ FROM node:22-slim
 WORKDIR /app
 COPY tests/e2e/aws-edge/package.json tests/e2e/aws-edge/server.mjs ./
 COPY src/edge/src/well-known.mjs ./well-known.mjs
+COPY src/edge/scripts/scheme-front.mjs ./scheme-front.mjs
 ENV NODE_ENV=production \
     PORT=8788
 EXPOSE 8788

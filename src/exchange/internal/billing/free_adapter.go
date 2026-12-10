@@ -19,13 +19,10 @@ type FreeAdapter struct{}
 func NewFreeAdapter() FreeAdapter { return FreeAdapter{} }
 
 // EnsureAgentAccount is a no-op success: the free tier keeps no ledger, so
-// there is no account to create. The empty-ref guard still applies so the
+// there is no account to create. The empty-argument guard still applies so the
 // interface contract is uniform across tiers.
-func (FreeAdapter) EnsureAgentAccount(_ context.Context, billingRef string) error {
-	if billingRef == "" {
-		return errEmptyBillingRef
-	}
-	return nil
+func (FreeAdapter) EnsureAgentAccount(_ context.Context, acct AgentAccount) error {
+	return acct.validate()
 }
 
 // Credit is a no-op success: the free tier keeps no ledger, so there is no
@@ -33,8 +30,8 @@ func (FreeAdapter) EnsureAgentAccount(_ context.Context, billingRef string) erro
 // interface contract is uniform across tiers, and it checks the amount against
 // DemoCurrency — the currency GetBalance reports below, so this tier has a
 // currency and takes no exemption from the rule.
-func (FreeAdapter) Credit(_ context.Context, billingRef string, amount Amount, idempotencyKey string) error {
-	return validateCreditArgs(billingRef, amount, idempotencyKey, demoCurrencies)
+func (FreeAdapter) Credit(_ context.Context, acct AgentAccount, amount Amount, idempotencyKey string) error {
+	return validateCreditArgs(acct, amount, idempotencyKey, demoCurrencies)
 }
 
 // Authorize always approves and returns a fresh ULID BillingID.
@@ -46,17 +43,17 @@ func (FreeAdapter) Authorize(_ context.Context, _ AuthorizeRequest) (AuthorizeRe
 }
 
 // Record is a no-op; the transaction log is the canonical record.
-func (FreeAdapter) Record(_ context.Context, _ string, _ int64, _ string) error {
+func (FreeAdapter) Record(_ context.Context, _ Seat, _ string, _ int64, _ string) error {
 	return nil
 }
 
 // Release is a no-op; the free tier has no real reservation to release.
-func (FreeAdapter) Release(_ context.Context, _ string, _ string) error {
+func (FreeAdapter) Release(_ context.Context, _ Seat, _ string, _ string) error {
 	return nil
 }
 
 // Refund is unsupported; the free tier never recorded a charge to reverse.
-func (FreeAdapter) Refund(_ context.Context, _ string, _ Amount, _ string, _ string) error {
+func (FreeAdapter) Refund(_ context.Context, _ Seat, _ string, _ Amount, _, _ string) error {
 	return ErrRefundUnsupported
 }
 
@@ -64,14 +61,14 @@ func (FreeAdapter) Refund(_ context.Context, _ string, _ Amount, _ string, _ str
 // currency argument is ignored for the same reason as on the in-memory tier:
 // this tier is single-currency and nothing here is ever charged, so there is no
 // second balance to select.
-func (FreeAdapter) GetBalance(_ context.Context, _, _ string) (Amount, error) {
+func (FreeAdapter) GetBalance(_ context.Context, _ Seat, _, _ string) (Amount, error) {
 	return Amount{Value: big.NewRat(math.MaxInt64, 1), Currency: DemoCurrency}, nil
 }
 
 // AvailableBalance returns ErrBalanceNotReported: the free tier keeps no
 // balance, and the GetBalance maximum above is a stand-in that must never be
 // shown to an agent as money.
-func (FreeAdapter) AvailableBalance(_ context.Context, _, _ string) (Amount, error) {
+func (FreeAdapter) AvailableBalance(_ context.Context, _ Seat, _, _ string) (Amount, error) {
 	return Amount{}, ErrBalanceNotReported
 }
 

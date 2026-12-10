@@ -10,78 +10,115 @@ import (
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 	"github.com/FORA-Protocol/protocol/sdk/go/helpers"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/forasdk"
 )
 
-// TestAccountLegs_DialUnderTheSSRFGuard is the armed-guard proof for the two
-// legs where a caller chooses the address.
+// TestGuardedLegs_DialUnderTheSSRFGuard is the armed-guard proof for the four
+// legs whose destination this service does not choose: the two account RPCs,
+// the usage report and the content fetch.
 //
-// An authenticated agent names a domain, that domain's manifest names an
-// endpoint, and a signed registration carrying the operator's business detail is
-// sent there. Nothing else in this service decides where that goes, so the guard
-// on this transport is the whole control -- and it is a deployment switch, so
-// what has to be pinned is that the legs dial UNDER it rather than beside it.
+// An agent names the Exchange an account call or a report goes to, that
+// Exchange's manifest names the endpoint, and an offer names the delivery URL a
+// fetch reads. The client is built with this package's own transports passed to
+// the SDK, and the SDK still composes its own guard over them on each of these
+// legs. So none of those transports lets one of these legs reach a loopback
+// plain-http peer, which is the shape of every peer the identity MCP fixture
+// runs.
 //
-// The two variables are CLEARED rather than assumed absent. Every MCP fixture
-// opens them, because its peers are loopback servers, so a value inherited from
-// the environment would turn this into a test that proves nothing. That is also
-// why this test cannot live beside the tool tests: the fixture they share
-// disarms the guard before the code under test is built.
+// The client is built by the production constructor in its default posture, so
+// the guard is armed. This test cannot live beside the tool tests: the fixture
+// they share disarms the guard for its loopback peers before the code under
+// test is built.
 //
 // The endpoint resolver is a stub returning the peer directly. A real one would
 // fetch a manifest first and be refused there, and the refusal would look
 // identical while saying nothing about the RPC that follows -- which is the leg
 // this test is for.
 //
-// The ZERO-REQUEST half is the load-bearing one. An unguarded transport still
-// fails here for other reasons, so an error-only assertion passes either way.
-func TestAccountLegs_DialUnderTheSSRFGuard(t *testing.T) {
-	// No t.Parallel: t.Setenv forbids it, and the guard reads both variables when
-	// the transport is constructed.
-	for name, call := range map[string]func(context.Context, *forasdk.Client, string) error{
-		"register": func(ctx context.Context, c *forasdk.Client, exchange string) error {
+// Each leg is aimed at a plain-http peer and at an https peer, both on
+// loopback, so both guards are seen to refuse (see guardedPeerKinds). The
+// ZERO-REQUEST half is the load-bearing one: an unguarded transport still fails
+// here for other reasons, so an error-only assertion passes either way.
+func TestGuardedLegs_DialUnderTheSSRFGuard(t *testing.T) {
+	for name, call := range map[string]func(context.Context, *forasdk.Client, *httptest.Server) error{
+		"register": func(ctx context.Context, c *forasdk.Client, peer *httptest.Server) error {
 			_, err := c.Register(ctx, &forav1.RegisterRequest{
-				Ver: helpers.ProtocolVersion, Exchange: exchange,
+				Ver: helpers.ProtocolVersion, Exchange: peer.Listener.Addr().String(),
 			})
 			return err
 		},
-		"account status": func(ctx context.Context, c *forasdk.Client, exchange string) error {
+		"account status": func(ctx context.Context, c *forasdk.Client, peer *httptest.Server) error {
 			_, err := c.AccountStatus(ctx, &forav1.GetAccountStatusRequest{
-				Ver: helpers.ProtocolVersion, Exchange: exchange,
+				Ver: helpers.ProtocolVersion, Exchange: peer.Listener.Addr().String(),
 			})
+			return err
+		},
+		"usage report": func(ctx context.Context, c *forasdk.Client, peer *httptest.Server) error {
+			_, err := c.ReportUsage(ctx, &forav1.UsageReport{
+				Ver: helpers.ProtocolVersion, Exchange: peer.Listener.Addr().String(),
+				IdempotencyKey: "r-guarded", TransactionId: "tx-guarded",
+				Usage: &forav1.Usage{ConsumedQuantity: 1},
+			})
+			return err
+		},
+		"content fetch": func(ctx context.Context, c *forasdk.Client, peer *httptest.Server) error {
+			fetch, err := c.ContentSession(ctx)
+			if err != nil {
+				return err
+			}
+			_, err = fetch(ctx, peer.URL+"/content")
 			return err
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("SKIP_SSRF", "")
-			t.Setenv("ALLOW_INSECURE", "")
+		for kind, peerKind := range guardedPeerKinds {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				peer := &recordingPeer{}
+				srv := peerKind.start(peer)
+				t.Cleanup(srv.Close)
 
-			peer := &recordingPeer{}
-			srv := httptest.NewServer(peer)
-			t.Cleanup(srv.Close)
+				cfg := completeConfig(t)
+				cfg.Endpoints = fixedEndpoint{endpoint: srv.URL}
+				client, err := forasdk.New(cfg)
+				if err != nil {
+					t.Fatalf("forasdk.New: %v", err)
+				}
 
-			cfg := completeConfig(t)
-			cfg.Endpoints = fixedEndpoint{endpoint: srv.URL}
-			client, err := forasdk.New(cfg)
-			if err != nil {
-				t.Fatalf("forasdk.New: %v", err)
-			}
-
-			// The peer's host:port IS the exchange domain. The SDK re-checks that an
-			// advertised endpoint sits on the host AND port that advertised it, so a
-			// domain and an endpoint that disagree are refused at routing -- before
-			// any transport is reached, which would make this test pass while
-			// measuring nothing.
-			if err := call(context.Background(), client, srv.Listener.Addr().String()); err == nil {
-				t.Fatal("an account call reached a loopback plaintext endpoint with the guard armed")
-			}
-			if got := peer.calls.Load(); got != 0 {
-				t.Errorf("the endpoint was dialled %d times; the guard must refuse before the "+
-					"request leaves, and a signed registration that arrives anywhere has already "+
-					"disclosed the operator's business detail", got)
-			}
-		})
+				// The peer's host:port IS the exchange domain. The SDK re-checks that an
+				// advertised endpoint sits on the host AND port that advertised it, so a
+				// domain and an endpoint that disagree are refused at routing -- before
+				// any transport is reached, which would make this test pass while
+				// measuring nothing.
+				peerKind.refused(t, call(context.Background(), client, srv), srv)
+				if got := peer.calls.Load(); got != 0 {
+					t.Errorf("the peer was dialled %d times; the guard must refuse before the "+
+						"request leaves, and a signed request that arrives anywhere has already "+
+						"disclosed what it carries", got)
+				}
+			})
+		}
 	}
+}
+
+// guardedPeerKinds are the two loopback peers a leg is aimed at, each with the
+// guard that must refuse it. A plain-http peer is the identity MCP fixture's
+// shape, and the scheme guard refuses it before any dial. An https peer passes
+// the scheme guard, so the address guard is the one left to refuse the dial.
+var guardedPeerKinds = map[string]struct {
+	start   func(http.Handler) *httptest.Server
+	refused func(testing.TB, error, *httptest.Server)
+}{
+	"plain http": {
+		start: httptest.NewServer,
+		refused: func(tb testing.TB, err error, _ *httptest.Server) {
+			tb.Helper()
+			testutil.AssertSchemeGuardRefusal(tb, err, "http")
+		},
+	},
+	"https": {
+		start:   httptest.NewTLSServer,
+		refused: testutil.AssertAddressGuardRefusal,
+	},
 }
 
 // recordingPeer answers nothing and counts what reached it. Counting is the

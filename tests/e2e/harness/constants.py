@@ -41,10 +41,14 @@ PUBLISHER_DOCUMENT_PATHS = (MANIFEST_PATH, "/rsl.txt")
 # the tuple equal to the service's aliases, so a name added there is checked too.
 # A request under the service's own name gets no identity's keys.
 KEY_DIRECTORIES_SERVICE = "key-directories"
+# The service that serves every per-test agent's key directory (docker-compose.e2e.yml).
+AGENT_DIRECTORY_SERVICE = "agent-directory"
 STATIC_KEY_HOSTS = (
     "examplenews",
     "catalog-contributor-e2e",
     "archive.demo.fora-protocol.org",
+    "annex.demo.fora-protocol.org",
+    "gallery.demo.fora-protocol.org",
     "agent-nobilling-e2e",
     "test-signer-e2e.v1",
 )

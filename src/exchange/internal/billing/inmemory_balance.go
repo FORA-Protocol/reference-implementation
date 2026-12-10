@@ -49,7 +49,7 @@ func (a *InMemoryAdapter) reservedTotal(billingRef, currency string) *big.Rat {
 // an account holds exactly one balance, and the returned Amount carries that
 // balance's currency. Only the persisted TigerBeetle adapter keeps a balance per
 // currency, and only there does the argument select one.
-func (a *InMemoryAdapter) GetBalance(_ context.Context, billingRef, _ string) (Amount, error) {
+func (a *InMemoryAdapter) GetBalance(_ context.Context, _ Seat, billingRef, _ string) (Amount, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	bal, ok := a.balances[billingRef]
@@ -66,7 +66,7 @@ func (a *InMemoryAdapter) GetBalance(_ context.Context, billingRef, _ string) (A
 // tier's one currency is a configuration error. An account that does not exist,
 // or holds its one balance in another currency (only possible through a direct
 // seed), has no ledger account in the asked currency: ErrNoLedgerAccount.
-func (a *InMemoryAdapter) AvailableBalance(_ context.Context, billingRef, currency string) (Amount, error) {
+func (a *InMemoryAdapter) AvailableBalance(_ context.Context, _ Seat, billingRef, currency string) (Amount, error) {
 	if !slices.Contains(demoCurrencies, currency) {
 		return Amount{}, fmt.Errorf("billing: currency %q is not configured (configured: %s)",
 			currency, strings.Join(demoCurrencies, ", "))

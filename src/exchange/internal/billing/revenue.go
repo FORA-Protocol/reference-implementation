@@ -22,9 +22,12 @@ type Settlement struct {
 	BillingID string
 }
 
-// SettlementQuery selects the settlements to one resource owner in one
-// currency whose ledger time is in [From, To).
+// SettlementQuery selects the settlements to one resource owner on one seat in
+// one currency whose ledger time is in [From, To). Seat is the seat the charges
+// were taken on: a persisted ledger keeps each seat's revenue on its own
+// accounts, so the read names the seat whose revenue it wants.
 type SettlementQuery struct {
+	Seat     Seat
 	OwnerID  string
 	Currency string
 	From, To time.Time

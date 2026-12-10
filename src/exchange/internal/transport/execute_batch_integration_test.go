@@ -23,10 +23,13 @@ import (
 // idempotency_key (DB UNIQUE) or one billing reference.
 func seedTwoResources(t *testing.T, h *testHarness) (*forav1.Offer, *forav1.Offer) {
 	t.Helper()
-	_, err := h.catalogClient.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{
-		{Domain: h.siteDomain, Path: "/articles/one", Terms: []*forav1.LicenseTerm{seedPricedTerm()}},
-		{Domain: h.siteDomain, Path: "/articles/two", Terms: []*forav1.LicenseTerm{seedPricedTerm()}},
-	})))
+	_, err := h.catalogClient.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{
+			{Domain: h.siteDomain, Path: "/articles/one", Terms: []*forav1.LicenseTerm{seedPricedTerm()}},
+			{Domain: h.siteDomain, Path: "/articles/two", Terms: []*forav1.LicenseTerm{seedPricedTerm()}},
+		})),
+	)
 	if err != nil {
 		t.Fatalf("seed push: %v", err)
 	}
@@ -71,10 +74,13 @@ func seedFreeTermCurrency(currency string) *forav1.LicenseTerm {
 // mixed-currency batch.
 func seedMixedCurrency(t *testing.T, h *testHarness) (paidUSD, freeEUR *forav1.Offer) {
 	t.Helper()
-	_, err := h.catalogClient.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{
-		{Domain: h.siteDomain, Path: "/articles/paid-usd", Terms: []*forav1.LicenseTerm{seedPricedTermCurrency("USD")}},
-		{Domain: h.siteDomain, Path: "/articles/free-eur", Terms: []*forav1.LicenseTerm{seedFreeTermCurrency("EUR")}},
-	})))
+	_, err := h.catalogClient.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{
+			{Domain: h.siteDomain, Path: "/articles/paid-usd", Terms: []*forav1.LicenseTerm{seedPricedTermCurrency("USD")}},
+			{Domain: h.siteDomain, Path: "/articles/free-eur", Terms: []*forav1.LicenseTerm{seedFreeTermCurrency("EUR")}},
+		})),
+	)
 	if err != nil {
 		t.Fatalf("seed push: %v", err)
 	}
@@ -88,10 +94,13 @@ func seedMixedCurrency(t *testing.T, h *testHarness) (paidUSD, freeEUR *forav1.O
 // mixed-currency total_cost behavior seedMixedCurrency exercises.
 func seedFreePaidUSD(t *testing.T, h *testHarness) (paid, free *forav1.Offer) {
 	t.Helper()
-	_, err := h.catalogClient.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{
-		{Domain: h.siteDomain, Path: "/articles/paid-usd", Terms: []*forav1.LicenseTerm{seedPricedTerm()}},
-		{Domain: h.siteDomain, Path: "/articles/free-usd", Terms: []*forav1.LicenseTerm{seedFreeTerm()}},
-	})))
+	_, err := h.catalogClient.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-test", []*forav1.ResourceEntry{
+			{Domain: h.siteDomain, Path: "/articles/paid-usd", Terms: []*forav1.LicenseTerm{seedPricedTerm()}},
+			{Domain: h.siteDomain, Path: "/articles/free-usd", Terms: []*forav1.LicenseTerm{seedFreeTerm()}},
+		})),
+	)
 	if err != nil {
 		t.Fatalf("seed push: %v", err)
 	}
@@ -200,7 +209,7 @@ func TestExecuteTransaction_BatchMixedCurrencyDropsScalar(t *testing.T) {
 //     transport → service.validateBatchRequest → connect.Error+ErrorDetail. A
 //     full PROTOCOL round-trip asserted through the same RPC surface.
 //   - no-row leg: PERSISTENCE check only, via the production repository surface
-//     repo.NewTransactionRepo(h.queries).ByIdempotencyKey (Tier-2 documented
+//     repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey (Tier-2 documented
 //     fallback — there is no public transaction-read RPC).
 func TestExecuteTransaction_OverLongIdempotencyKeyNamesWireField(t *testing.T) {
 	h := newTestHarness(t)
@@ -248,11 +257,29 @@ func TestExecuteTransaction_OverLongIdempotencyKeyNamesWireField(t *testing.T) {
 	// repository surface (Tier-2 fallback — no public read RPC).
 	derivedKey := overLong + ":" + offer.GetOfferId()
 	repoTx := repo.NewTransactionRepo(h.queries)
-	if _, rerr := repoTx.ByIdempotencyKey(ctx, derivedKey); !errors.Is(rerr, repo.ErrTransactionNotFound) {
-		t.Fatalf("ByIdempotencyKey(derived %q) = %v, want ErrTransactionNotFound (no row persisted)", derivedKey, rerr)
+	if _, rerr := repoTx.ByTenantAndIdempotencyKey(
+		ctx,
+		h.tenantID,
+		derivedKey,
+	); !errors.Is(
+		rerr,
+		repo.ErrTransactionNotFound,
+	) {
+		t.Fatalf(
+			"ByTenantAndIdempotencyKey(derived %q) = %v, want ErrTransactionNotFound (no row persisted)",
+			derivedKey,
+			rerr,
+		)
 	}
-	if _, rerr := repoTx.ByIdempotencyKey(ctx, overLong); !errors.Is(rerr, repo.ErrTransactionNotFound) {
-		t.Fatalf("ByIdempotencyKey(over-long key) = %v, want ErrTransactionNotFound (no row persisted)", rerr)
+	if _, rerr := repoTx.ByTenantAndIdempotencyKey(
+		ctx,
+		h.tenantID,
+		overLong,
+	); !errors.Is(
+		rerr,
+		repo.ErrTransactionNotFound,
+	) {
+		t.Fatalf("ByTenantAndIdempotencyKey(over-long key) = %v, want ErrTransactionNotFound (no row persisted)", rerr)
 	}
 }
 
@@ -446,7 +473,7 @@ func TestExecuteTransaction_BatchPerItemDenial(t *testing.T) {
 // Round-trip: agent → ExecuteTransaction RPC (real HTTP) → response.items[] for
 // BOTH the success leg AND the replay (original-result) leg; side-effect ABSENCE
 // (no second row, balance charged exactly once) observed through the production
-// repository surface (repo.TransactionRepo.ByIdempotencyKey, the documented
+// repository surface (repo.TransactionRepo.ByTenantAndIdempotencyKey, the documented
 // tier-2 fallback — no public transaction-read RPC exists) and the billing
 // adapter's GetBalance. The
 // persisted row is keyed on the DERIVED key idempotency_key:offer_id
@@ -490,13 +517,14 @@ func TestExecuteTransaction_BatchIdempotencyReplayReturnsOriginalResult(t *testi
 
 	// The persisted row lives under the DERIVED key idempotency_key:offer_id.
 	derivedKey := idem + ":" + offer.GetOfferId()
-	if rec, rerr := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(ctx, derivedKey); rerr != nil {
-		t.Fatalf("ByIdempotencyKey(derived %q) after first call = %v, want a persisted row", derivedKey, rerr)
+	if rec, rerr := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(ctx, h.tenantID, derivedKey); rerr != nil {
+		t.Fatalf("ByTenantAndIdempotencyKey(derived %q) after first call = %v, want a persisted row", derivedKey, rerr)
 	} else if rec.TransactionID == "" {
 		t.Fatal("first-call persisted transaction has empty transaction_id")
 	}
 	// One charge: 0.05 against the 10.00 seed → 9.95.
-	balAfterFirst, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterFirst, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after first: %v", err)
 	}
@@ -516,7 +544,7 @@ func TestExecuteTransaction_BatchIdempotencyReplayReturnsOriginalResult(t *testi
 	// The replay must not double-persist or double-charge: balance unchanged at
 	// 9.95 (still exactly one charge), and the derived-key row is still the lone
 	// persisted transaction.
-	balAfterReplay, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterReplay, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance after replay: %v", err)
 	}
@@ -524,8 +552,8 @@ func TestExecuteTransaction_BatchIdempotencyReplayReturnsOriginalResult(t *testi
 		t.Fatalf("balance after replay = %s, want unchanged 9.95 (no double charge)",
 			balAfterReplay.Value.FloatString(4))
 	}
-	if _, rerr := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(ctx, derivedKey); rerr != nil {
-		t.Fatalf("ByIdempotencyKey(derived %q) after replay = %v, want the single persisted row to survive",
+	if _, rerr := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(ctx, h.tenantID, derivedKey); rerr != nil {
+		t.Fatalf("ByTenantAndIdempotencyKey(derived %q) after replay = %v, want the single persisted row to survive",
 			derivedKey, rerr)
 	}
 }

@@ -183,7 +183,12 @@ func TestCloudFrontURLSigner_HappyPath(t *testing.T) {
 		t.Fatalf("rsa gen: %v", err)
 	}
 	s := &signing.CloudFrontURLSigner{KeyPairID: "APKATESTKEY", PrivateKey: priv}
-	out, err := s.SignURL(context.Background(), "https://d111111abcdef8.cloudfront.net/image.jpg", "", time.Now().Add(time.Hour))
+	out, err := s.SignURL(
+		context.Background(),
+		"https://d111111abcdef8.cloudfront.net/image.jpg",
+		"",
+		time.Now().Add(time.Hour),
+	)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}

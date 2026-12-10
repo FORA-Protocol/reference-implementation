@@ -23,6 +23,7 @@ from fora_sdk import ProtocolVersion
 from fora_sdk.client import CallError
 from wire.models import Usage, UsageReport
 
+from .broker_purchase import AI_INPUT
 from .exchanges import SERVICE_IDENTITIES
 from .model_edits import with_members
 from .sdk_client import sdk_exchange_client, stack_offer_verifier
@@ -40,7 +41,8 @@ def report_body(
 ) -> UsageReport:
     """A ``UsageReport`` addressed to ``exchange``, built as the SDK's own message type.
 
-    ``consumed_quantity`` defaults to 0. ``billing_id`` is left unset when absent
+    ``consumed_quantity`` defaults to 0 and ``function`` to ``[AI_INPUT]``, the
+    use every demo term permits. ``billing_id`` is left unset when absent
     rather than sent empty, which is what an obligation that carries none expects:
     the SDK renders only the fields a message sets. The report carries no
     requester: the agent it is filed for is the one whose signature it carries.
@@ -51,7 +53,7 @@ def report_body(
         exchange=exchange,
         idempotency_key=idempotency_key or f"report-{uuid.uuid4().hex}",
         transaction_id=transaction_id,
-        usage=Usage(consumed_quantity=consumed_quantity, function=list(function or ["ai_input"])),
+        usage=Usage(consumed_quantity=consumed_quantity, function=list(function or [AI_INPUT])),
         **billing,
     )
 

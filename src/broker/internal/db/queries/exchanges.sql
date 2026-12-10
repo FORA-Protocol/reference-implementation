@@ -26,3 +26,20 @@ ON CONFLICT (exchange_id) DO UPDATE
         priority = EXCLUDED.priority,
         updated_at = NOW()
 RETURNING *;
+
+-- name: UpsertTenantFileExchange :one
+-- The seat registry file's upsert. It updates an existing row only when the
+-- row has the entry's domain, so an entry can never move another exchange's
+-- id to its own domain. No row comes back when the id belongs to another
+-- domain.
+INSERT INTO broker.exchanges (
+    exchange_id, domain, endpoint, trust_level, supported_profiles, priority
+) VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (exchange_id) DO UPDATE
+    SET endpoint = EXCLUDED.endpoint,
+        trust_level = EXCLUDED.trust_level,
+        supported_profiles = EXCLUDED.supported_profiles,
+        priority = EXCLUDED.priority,
+        updated_at = NOW()
+    WHERE lower(broker.exchanges.domain) = lower(EXCLUDED.domain)
+RETURNING *;

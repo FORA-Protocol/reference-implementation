@@ -26,7 +26,14 @@ func ownerAccount(t *testing.T, c *tigerbeetle.Client, tag string) tigerbeetle.I
 }
 
 // oneCredit posts a single plain credit transfer src→dst tagged with group/code.
-func oneCredit(t *testing.T, c *tigerbeetle.Client, key string, src, dst, group tigerbeetle.ID, amt int64, code tigerbeetle.TransferCode) {
+func oneCredit(
+	t *testing.T,
+	c *tigerbeetle.Client,
+	key string,
+	src, dst, group tigerbeetle.ID,
+	amt int64,
+	code tigerbeetle.TransferCode,
+) {
 	t.Helper()
 	out, err := c.CreateLinked(context.Background(), []tigerbeetle.Leg{{
 		ID: mustTransferID(t, key), Debit: src, Credit: dst, Amount: big.NewInt(amt),
@@ -46,8 +53,22 @@ func TestCreateLinked_TwoPlainLegs_Commit(t *testing.T) {
 	salt := sharedTB.Salt(t)
 
 	out, err := c.CreateLinked(ctx, []tigerbeetle.Leg{
-		{ID: mustTransferID(t, salt+"-l1"), Debit: src, Credit: a, Amount: big.NewInt(70), Ledger: testLedger, Code: tigerbeetle.CodeSettlement},
-		{ID: mustTransferID(t, salt+"-l2"), Debit: src, Credit: b, Amount: big.NewInt(30), Ledger: testLedger, Code: tigerbeetle.CodeSettlement},
+		{
+			ID:     mustTransferID(t, salt+"-l1"),
+			Debit:  src,
+			Credit: a,
+			Amount: big.NewInt(70),
+			Ledger: testLedger,
+			Code:   tigerbeetle.CodeSettlement,
+		},
+		{
+			ID:     mustTransferID(t, salt+"-l2"),
+			Debit:  src,
+			Credit: b,
+			Amount: big.NewInt(30),
+			Ledger: testLedger,
+			Code:   tigerbeetle.CodeSettlement,
+		},
 	})
 	if err != nil || out != tigerbeetle.LinkedApplied {
 		t.Fatalf("CreateLinked = (%v, %v), want LinkedApplied", out, err)
@@ -75,8 +96,22 @@ func TestCreateLinked_AtomicRollback(t *testing.T) {
 	}
 
 	out, err := c.CreateLinked(ctx, []tigerbeetle.Leg{
-		{ID: mustTransferID(t, salt+"-ok"), Debit: src, Credit: b, Amount: big.NewInt(50), Ledger: testLedger, Code: tigerbeetle.CodeSettlement},
-		{ID: mustTransferID(t, salt+"-bad"), Debit: agent, Credit: b, Amount: big.NewInt(1), Ledger: testLedger, Code: tigerbeetle.CodeSettlement},
+		{
+			ID:     mustTransferID(t, salt+"-ok"),
+			Debit:  src,
+			Credit: b,
+			Amount: big.NewInt(50),
+			Ledger: testLedger,
+			Code:   tigerbeetle.CodeSettlement,
+		},
+		{
+			ID:     mustTransferID(t, salt+"-bad"),
+			Debit:  agent,
+			Credit: b,
+			Amount: big.NewInt(1),
+			Ledger: testLedger,
+			Code:   tigerbeetle.CodeSettlement,
+		},
 	})
 	if err != nil || out != tigerbeetle.LinkedExceedsCredits {
 		t.Fatalf("CreateLinked = (%v, %v), want LinkedExceedsCredits", out, err)
@@ -101,7 +136,14 @@ func TestCreateLinked_PostPlusPlain(t *testing.T) {
 
 	out, err := c.CreateLinked(ctx, []tigerbeetle.Leg{
 		{ID: mustTransferID(t, salt+"-post"), PendingID: pid, Amount: big.NewInt(70)},
-		{ID: mustTransferID(t, salt+"-fee"), Debit: src, Credit: platform, Amount: big.NewInt(30), Ledger: testLedger, Code: tigerbeetle.CodeSettlement},
+		{
+			ID:     mustTransferID(t, salt+"-fee"),
+			Debit:  src,
+			Credit: platform,
+			Amount: big.NewInt(30),
+			Ledger: testLedger,
+			Code:   tigerbeetle.CodeSettlement,
+		},
 	})
 	if err != nil || out != tigerbeetle.LinkedApplied {
 		t.Fatalf("CreateLinked = (%v, %v), want LinkedApplied", out, err)

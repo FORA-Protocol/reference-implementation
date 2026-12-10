@@ -12,9 +12,9 @@ combinations.
 
 ## How they are used
 
-`seed.py` shells out to the production `fora-ingest` binary once per feed, each
-a single signed `PushResources` RPC. There is no Python re-implementation of the
-mapper and no direct catalog write. That is the property the suite depends on,
+`seed.py` shells out to the production `fora-ingest` binary once per feed;
+what the binary sends is described in `harness/ingest_runner.py`. There is no
+Python re-implementation of the mapper and no direct catalog write. That is the property the suite depends on,
 and it comes from the ingest path, not from which feed is on the other end of it.
 
 Paths are resolved from the harness package, not from the repository root. The
@@ -33,7 +33,7 @@ Change any of these and expect failures well away from the file you edited.
   relays, so it exists to be discovered and bought, not delivered. It keeps one
   FREE and one priced USD term, so a direct purchase there moves money and a
   refused relayed one visibly does not.
-- **Currency spread: 23 EUR, 11 USD, 6 GBP across 40 terms in 28 records.** The
+- **Currency spread: 29 EUR, 11 USD, 6 GBP across 46 terms in 30 records.** The
   suite needs more than one currency. Every Exchange in the e2e stack bills in
   USD and EUR, one TigerBeetle ledger each, so USD and EUR terms are the ones a
   funded buyer can transact — priced-path coverage depends on them existing. No
@@ -44,11 +44,15 @@ Change any of these and expect failures well away from the file you edited.
 - **Term shapes stay varied:** flat and per-unit pricing, quotas, obligations,
   prohibited functions, geo and user-type restrictions, and a subscription /
   reference-only entry. Each backs at least one scenario.
-- **Four `music` tracks carry `music.<field>` tags in `ext` and three alternative terms
+- **Six `music` tracks carry `music.<field>` tags in `ext` and three alternative terms
   each** (online creator, broadcast, advertising). The Broker's catalog search
   indexes them, and the query discovery tests expect exact results from them:
   change a tag and those tests change with it. Their `vocals` and
-  `suitable_for` values belong to this suite, not to the demo feed.
+  `suitable_for` values belong to this suite, not to the demo feed. Two of them
+  are by a fictional artist, Lantern Quartet, and carry `music.title`, so a
+  search by artist or by title has one right answer; between them the six
+  tracks give every filter key of fora-music-v1 at least one value that tells
+  tracks apart. The two have no audio file: no test fetches them.
 - **Every record with a per-unit term states its estimate.** A metered offer may
   carry an `estimated_quantity` or none, and a publisher may state it once for the
   resource, as the record's `estimated_quantity` (the feed carries no estimate on a

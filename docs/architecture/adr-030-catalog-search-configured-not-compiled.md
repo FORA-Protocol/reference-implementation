@@ -71,8 +71,14 @@ Elasticsearch 6.x and later and with OpenSearch, and is tested on 7.15.0. It
 follows no redirect and retries nothing.
 
 **D5 — Every risky choice is stated.** Authentication is `none`, `api_key` or
-`basic`, with no default. Plain `http` has its own opt-in, separate from the
-stack-wide development switch. Both log a warning at start-up while in use.
+`basic`, with no default, and `none` logs a warning at start-up while in use.
+Plain `http` is refused: the endpoint is `https`, and a private CA is given as a
+file.
+
+**Revised 2026-11-23:** D5 first gave plain `http` an opt-in of its own, with a
+start-up warning. The platform reads no setting that permits plaintext, a test
+stack included, so the opt-in is gone and an `http` endpoint stops the Broker at
+start-up.
 
 **D6 — Nothing else changes.** The protocol, the SDKs and the Exchange are
 untouched; the provider is one more implementation of the Broker's catalog

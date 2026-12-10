@@ -46,6 +46,7 @@ func mustMinor(t *testing.T, dollars string) int64 {
 func mustAuthorize(t *testing.T, a billing.Adapter, cost string) string {
 	t.Helper()
 	res, err := a.Authorize(context.Background(), billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, cost, "USD"), Quantity: 1,
 		IdempotencyKey: "auth", ResourceOwnerID: splitOwner, FeeRateBps: splitFeeBps,
 	})
@@ -61,7 +62,7 @@ func mustAuthorize(t *testing.T, a billing.Adapter, cost string) string {
 // ledger read on tbtest.Ledger.
 func assertSplit(t *testing.T, a billing.Adapter, ns string, agentBal, owner, platform int64) {
 	t.Helper()
-	bal, err := a.GetBalance(context.Background(), "ag", confCurrency)
+	bal, err := a.GetBalance(context.Background(), confSeat, "ag", confCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(agent): %v", err)
 	}
@@ -72,7 +73,7 @@ func assertSplit(t *testing.T, a billing.Adapter, ns string, agentBal, owner, pl
 	if agentMinor.Int64() != agentBal {
 		t.Errorf("agent balance = %d, want %d", agentMinor.Int64(), agentBal)
 	}
-	confLedger().AssertOwnerPlatformSplit(t, ns, splitOwner, owner, platform)
+	confLedger().AssertOwnerPlatformSplit(t, ns, confSeat.LedgerNamespace, splitOwner, owner, platform)
 }
 
 // TestSplit_RecordPostsOwnerAndPlatform (AC1): a settled $1.00 @ 10% credits the owner
@@ -80,7 +81,7 @@ func assertSplit(t *testing.T, a billing.Adapter, ns string, agentBal, owner, pl
 func TestSplit_RecordPostsOwnerAndPlatform(t *testing.T) {
 	a, ns := splitAdapter(t)
 	id := mustAuthorize(t, a, "1.00") // 10%
-	if err := a.Record(context.Background(), id, 1, "k"); err != nil {
+	if err := a.Record(context.Background(), confSeat, id, 1, "k"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	// gross 1.00 → fee 0.10, net 0.90; agent 10.00 − 1.00 = 9.00.
@@ -97,10 +98,10 @@ func TestSplit_RefundReversesProportionally(t *testing.T) {
 	ctx := context.Background()
 	a, ns := splitAdapter(t)
 	id := mustAuthorize(t, a, "1.00")
-	if err := a.Record(ctx, id, 1, "k"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 1, "k"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
-	if err := a.Refund(ctx, id, mustAmount(t, "0.30", "USD"), "dispute", "kr"); err != nil {
+	if err := a.Refund(ctx, confSeat, id, mustAmount(t, "0.30", "USD"), "dispute", "kr"); err != nil {
 		t.Fatalf("Refund: %v", err)
 	}
 	// agent 9.00 + 0.30 = 9.30; owner 0.90 − 0.27 = 0.63; platform 0.10 − 0.03 = 0.07.
@@ -114,7 +115,7 @@ func TestSplit_RemainderAbsorbed(t *testing.T) {
 	a, ns := splitAdapter(t)
 	// gross 0.00012345 = 12345 minor; fee = floor(12345·1000/10000) = 1234; net = 11111.
 	id := mustAuthorize(t, a, "0.00012345")
-	if err := a.Record(ctx, id, 1, "k"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 1, "k"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	gross := int64(12345)
@@ -131,12 +132,12 @@ func TestSplit_IdempotentRecordAndRefund(t *testing.T) {
 	a, ns := splitAdapter(t)
 	id := mustAuthorize(t, a, "1.00")
 	for range 2 {
-		if err := a.Record(ctx, id, 1, "k"); err != nil {
+		if err := a.Record(ctx, confSeat, id, 1, "k"); err != nil {
 			t.Fatalf("Record replay: %v", err)
 		}
 	}
 	for range 2 {
-		if err := a.Refund(ctx, id, mustAmount(t, "0.30", "USD"), "d", "kr"); err != nil {
+		if err := a.Refund(ctx, confSeat, id, mustAmount(t, "0.30", "USD"), "d", "kr"); err != nil {
 			t.Fatalf("Refund replay: %v", err)
 		}
 	}
@@ -149,18 +150,28 @@ func TestSplit_CumulativeCapWithFee(t *testing.T) {
 	ctx := context.Background()
 	a, ns := splitAdapter(t)
 	id := mustAuthorize(t, a, "1.00")
-	if err := a.Record(ctx, id, 1, "k"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 1, "k"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	for i, key := range []string{"r1", "r2", "r3"} {
-		if err := a.Refund(ctx, id, mustAmount(t, "0.30", "USD"), "d", key); err != nil {
+		if err := a.Refund(ctx, confSeat, id, mustAmount(t, "0.30", "USD"), "d", key); err != nil {
 			t.Fatalf("refund %d: %v", i+1, err)
 		}
 	}
 	// 0.90 refunded: agent 9.90, owner 0.90−0.81=0.09, platform 0.10−0.09=0.01.
 	assertSplit(t, a, ns, mustMinor(t, "9.90"), mustMinor(t, "0.09"), mustMinor(t, "0.01"))
 	// A fourth 0.30 pushes cumulative to 1.20 > 1.00 recorded.
-	if err := a.Refund(ctx, id, mustAmount(t, "0.30", "USD"), "d", "r4"); !errors.Is(err, billing.ErrRefundExceedsRecord) {
+	if err := a.Refund(
+		ctx,
+		confSeat,
+		id,
+		mustAmount(t, "0.30", "USD"),
+		"d",
+		"r4",
+	); !errors.Is(
+		err,
+		billing.ErrRefundExceedsRecord,
+	) {
 		t.Fatalf("4th refund = %v, want ErrRefundExceedsRecord", err)
 	}
 	assertSplit(t, a, ns, mustMinor(t, "9.90"), mustMinor(t, "0.09"), mustMinor(t, "0.01")) // unchanged
@@ -172,10 +183,20 @@ func TestSplit_RefundInvalidCurrency(t *testing.T) {
 	ctx := context.Background()
 	a, ns := splitAdapter(t)
 	id := mustAuthorize(t, a, "1.00")
-	if err := a.Record(ctx, id, 1, "k"); err != nil {
+	if err := a.Record(ctx, confSeat, id, 1, "k"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
-	if err := a.Refund(ctx, id, mustAmount(t, "0.30", "EUR"), "d", "kr"); !errors.Is(err, billing.ErrInvalidAmount) {
+	if err := a.Refund(
+		ctx,
+		confSeat,
+		id,
+		mustAmount(t, "0.30", "EUR"),
+		"d",
+		"kr",
+	); !errors.Is(
+		err,
+		billing.ErrInvalidAmount,
+	) {
 		t.Fatalf("refund(EUR) = %v, want ErrInvalidAmount", err)
 	}
 	assertSplit(t, a, ns, mustMinor(t, "9.00"), mustMinor(t, "0.90"), mustMinor(t, "0.10")) // unchanged

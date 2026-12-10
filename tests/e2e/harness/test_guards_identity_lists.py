@@ -50,8 +50,9 @@ from collections.abc import Callable
 import pytest
 import yaml
 
+from ._compose import dnsmasq_addresses, zone_route_problems
 from .conftest import REPO_ROOT
-from .constants import KEY_DIRECTORIES_SERVICE, STATIC_KEY_HOSTS
+from .constants import AGENT_DIRECTORY_SERVICE, KEY_DIRECTORIES_SERVICE, STATIC_KEY_HOSTS
 from .fresh_agent import AGENT_ZONE
 from .guard_harness import guard_marks
 
@@ -322,32 +323,8 @@ def test_broker_relay_fixture_is_mounted_into_the_broker() -> None:
     )
 
 
-# The service that serves every per-test agent's key directory, the DNS sidecar
-# that points the agent zone at the capture proxy, and the proxy that routes it on.
-_AGENT_DIRECTORY = "agent-directory"
+# The DNS sidecar that points the agent zone at the TLS front.
 _DNS = "dns"
-_PROXY = "capture-proxy"
-
-
-def proxy_zone_routes(services: dict) -> tuple[str, dict[str, str]]:
-    """The capture proxy's static address and its zone-to-service table (CAPTURE_ZONES)."""
-    proxy = services.get(_PROXY)
-    assert proxy is not None, f"no {_PROXY!r} service in docker-compose.e2e.yml"
-    address = (proxy.get("networks") or {}).get("default", {}).get("ipv4_address")
-    assert address, f"the {_PROXY!r} service holds no static address to resolve to"
-    table = str((proxy.get("environment") or {}).get("CAPTURE_ZONES", ""))
-    routes = dict(item.strip().split("=", 1) for item in table.split(",") if "=" in item)
-    return address, routes
-
-
-def _dnsmasq_addresses(services: dict) -> dict[str, str]:
-    """The ``--address=/zone/ip`` pairs the DNS sidecar's dnsmasq command answers with."""
-    dns = services.get(_DNS)
-    assert dns is not None, f"no {_DNS!r} service in docker-compose.e2e.yml"
-    command = " ".join(dns.get("command") or [])
-    pairs = dict(re.findall(r"--address=/([^/\s]+)/(\S+)", command))
-    assert pairs, f"the {_DNS!r} service's command names no --address zone: {command!r}"
-    return pairs
 
 
 def test_every_answered_zone_is_kept_local() -> None:
@@ -359,7 +336,7 @@ def test_every_answered_zone_is_kept_local() -> None:
     services = _compose_services()
     command = " ".join(services[_DNS].get("command") or [])
     local = set(re.findall(r"--local=/([^/\s]+)/(?=\s|$)", command))
-    forwarded = sorted(set(_dnsmasq_addresses(services)) - local)
+    forwarded = sorted(set(dnsmasq_addresses(services)) - local)
     assert not forwarded, (
         f"the DNS sidecar answers {forwarded} with an --address but has no --local for "
         "them, so their AAAA and other queries are forwarded out of the stack"
@@ -368,27 +345,18 @@ def test_every_answered_zone_is_kept_local() -> None:
 
 def test_agent_zone_reaches_the_agent_directory_through_the_proxy() -> None:
     services = _compose_services()
-    assert services.get(_AGENT_DIRECTORY) is not None, (
-        f"no {_AGENT_DIRECTORY!r} service in docker-compose.e2e.yml — no per-test "
+    assert services.get(AGENT_DIRECTORY_SERVICE) is not None, (
+        f"no {AGENT_DIRECTORY_SERVICE!r} service in docker-compose.e2e.yml — no per-test "
         "agent's key directory would be served anywhere"
     )
-    address, routes = proxy_zone_routes(services)
-    zones = _dnsmasq_addresses(services)
-    assert zones.get(AGENT_ZONE) == address, (
-        f"the DNS sidecar answers {AGENT_ZONE} with {zones.get(AGENT_ZONE)!r}, but the "
-        f"capture proxy, which serves the zone's https, holds {address!r}"
-    )
-    assert routes.get(AGENT_ZONE) == _AGENT_DIRECTORY, (
-        f"the capture proxy routes {AGENT_ZONE} to {routes.get(AGENT_ZONE)!r}, not "
-        f"{_AGENT_DIRECTORY!r} — every per-test agent's host would reach a service that "
-        "does not serve its directory"
-    )
+    problems = zone_route_problems(services, AGENT_ZONE, AGENT_DIRECTORY_SERVICE)
+    assert not problems, "\n".join(problems)
 
 
 def test_agent_directory_serves_the_zone_the_harness_mints_in() -> None:
-    environment = _compose_services()[_AGENT_DIRECTORY].get("environment") or {}
+    environment = _compose_services()[AGENT_DIRECTORY_SERVICE].get("environment") or {}
     assert environment.get("AGENT_ZONE") == AGENT_ZONE, (
-        f"{_AGENT_DIRECTORY!r} serves AGENT_ZONE={environment.get('AGENT_ZONE')!r}; the "
+        f"{AGENT_DIRECTORY_SERVICE!r} serves AGENT_ZONE={environment.get('AGENT_ZONE')!r}; the "
         f"harness mints agents under {AGENT_ZONE!r}, so it would refuse to register them"
     )
 
@@ -396,8 +364,10 @@ def test_agent_directory_serves_the_zone_the_harness_mints_in() -> None:
 def test_the_runner_waits_for_the_agent_directory() -> None:
     runner = _compose_services().get("runner") or {}
     deps = runner.get("depends_on") or {}
-    condition = deps.get(_AGENT_DIRECTORY, {}).get("condition") if isinstance(deps, dict) else None
+    condition = (
+        deps.get(AGENT_DIRECTORY_SERVICE, {}).get("condition") if isinstance(deps, dict) else None
+    )
     assert condition == "service_healthy", (
-        f"the runner does not wait for {_AGENT_DIRECTORY!r} to be healthy, so the first "
+        f"the runner does not wait for {AGENT_DIRECTORY_SERVICE!r} to be healthy, so the first "
         "test to mint an agent could register it before the service listens"
     )

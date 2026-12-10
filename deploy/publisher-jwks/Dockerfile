@@ -18,7 +18,7 @@ WORKDIR /build
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked --mount=type=cache,target=/root/.cache/go-build \
     go mod download
-COPY internal/clock/ ./internal/clock/
+COPY internal/ ./internal/
 COPY src/exchange/cmd/fora-sign-directory/ ./src/exchange/cmd/fora-sign-directory/
 ENV CGO_ENABLED=0 GOOS=linux
 ARG TARGETARCH

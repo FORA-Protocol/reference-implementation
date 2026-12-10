@@ -155,7 +155,7 @@ Only a sudden change in the `edge.deny.signature` rate is worth attention.
 | Visitors get `502` | The origin is down, or its address is wrong. | `edge.origin.fetch_failed` carries the message. If `ORIGIN_URL` is in use, confirm it does **not** resolve back to the Worker's own route — that loops until Cloudflare cuts it off. |
 | **Every** request fails after a deploy | Neither origin mode is set, so the Worker fails with an error before it can serve anything. | The error message names both variables. [`CONFIGURATION.md`](CONFIGURATION.md) §3.1. |
 | Search crawlers are blocked | Cloudflare's WAF managed rules and bot products run **before** the Worker; a blocked crawler never reaches it. | Check Security Events for the crawler, add a skip rule. [`DEPLOYMENT.md`](DEPLOYMENT.md) §7. |
-| AI bots never reach the Worker | Zone-level AI-bot blocking runs **before** the Worker, so the bot is refused without ever learning how to pay. | Turn off "Block AI bots" / Bot Fight Mode for the article paths. This loses money and does not add security. |
+| AI bots never reach the Worker | Zone-level bot protection runs **before** the Worker, so the bot is refused without ever learning how to pay. On a zone set up as [`DEPLOYMENT.md`](DEPLOYMENT.md) §7.2 describes, this is the expected answer for a bot without a signature. | Otherwise let AI bots through on the licensed paths, as in [`DEPLOYMENT.md`](DEPLOYMENT.md) §7.1: blocking them loses sales and adds no security. The Free plan's Bot Fight Mode cannot be limited to some paths, so switch it off for the zone. |
 | The Worker is reachable on `*.workers.dev` | `workers_dev` was left on, so the zone — and therefore the gate — can be bypassed. | Set `workers_dev = false` and redeploy. [`DEPLOYMENT.md`](DEPLOYMENT.md) §6.3. |
 | The publisher's content is not for sale | The discovery document on the publisher's origin carries no payee declaration, or another one, so every catalog push is rejected. | Check `ext.resource_owner_id` in the origin's file — [`CONFIGURATION.md`](CONFIGURATION.md) §3.5. |
 
@@ -377,10 +377,13 @@ to do, and no redeploy** — but the two key modes pick a rotation up differentl
   if that is too long, publish a new version (§4.1) — fresh isolates start with
   an empty cache and fetch immediately.
 - **Pinned (`FORA_VERIFY_KEYS` set).** A key id that is not in the pinned set
-  triggers one immediate directory fetch, so a rotation heals right away, with
-  no waiting. Still update the pinned list afterwards — add the new key
-  (keeping the old one until the Exchange stops using it) and deploy as in
-  §4.1 — so verification returns to running without a network fetch.
+  is looked up in the directory instead. The Worker fetches the directory at
+  once only when it holds no copy younger than one hour; otherwise it uses
+  that copy, and an address signed with a key the copy does not list is
+  refused with `signature_mismatch` until the copy expires, as in the default
+  mode. Update the pinned list after a rotation: add the new key (keeping the
+  old one until the Exchange stops using it) and deploy as in §4.1, so
+  verification runs without a network fetch again.
 
 Verify either way with a fresh signed address from the Exchange:
 
@@ -396,6 +399,32 @@ If signatures keep failing after the directory shows the new key, the Worker
 is still inside the one-hour cache lifetime described above —
 [`CONFIGURATION.md`](CONFIGURATION.md) §4. Wait for the cache to expire, or
 publish a new version to start fresh isolates.
+
+**When you stop trusting a seat, or a seat's key is revoked.** A seat is one
+Exchange tenant, with its own hostname and its own key directory. Four steps:
+
+1. **Remove the seat from `exchanges[]` in your `/.well-known/fora.json`.**
+   This stops the seat from pushing your catalog. It revokes nothing: the
+   Worker does not read this file to decide which keys it trusts.
+2. **Point `EXCHANGE_WBA_URL` at the directory of the seat you keep**, and
+   deploy as in §4.1. If you keep no seat, remove the Worker from the routes
+   instead.
+3. **If `FORA_VERIFY_KEYS` is set, remove the seat's keys from it** and deploy.
+   Pinned keys are imported once and never fetched again. A key id outside the
+   pinned set falls back to the directory, so a key is untrusted only when the
+   pin is gone AND the directory no longer lists it. When the seat's operator
+   revokes the key, the directory stops listing it.
+4. **Verify** with an address the seat signed: it is refused with `403` and
+   `signature_mismatch`, as soon as the Worker no longer trusts the key.
+
+What stays valid after these steps. An address already issued verifies until
+its `exp` passes only while the Worker still trusts the key that signed it.
+A Worker that fetches the directory keeps a removed key until its cached copy
+is older than one hour, and then refuses it; publishing a new version (§4.1)
+ends that hour at once. A Worker with the key pinned keeps it until the pin is
+removed and the Worker is redeployed. These are two different limits: the
+address lifetime is the Exchange's, five minutes by default, and the one-hour
+key cache is the Worker's ([`src/keys-cache.ts`](src/keys-cache.ts)).
 
 ### 4.3 Upgrade and rollback
 

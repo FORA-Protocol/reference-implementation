@@ -1,0 +1,101 @@
+# The e2e stack's TLS endpoint (the tls-front service in docker-compose.e2e.yml):
+# Caddy, terminating TLS for every name a hosts entry or the wildcard-DNS sidecar
+# points at it, under certificates issued over ACME, as a deployment's Caddy does.
+#
+# Each request goes on over plain http to the capture proxy, on the port the
+# party listens on, with its Host unchanged: the proxy records it and forwards it
+# to the party (tests/e2e/capture-proxy/main.go). Caddy names the scheme the
+# client used in X-Forwarded-Proto and the client's address in X-Forwarded-For,
+# as in front of a deployment; the proxy trusts both from this service alone.
+# Caddy sets both itself and ignores the values a client sends, because this
+# file names no trusted_proxies. A trusted_proxies range would make Caddy
+# believe the values a client inside it sends, and a header_up of
+# X-Forwarded-Proto would replace the scheme Caddy reads from the connection:
+# either could give a party a scheme other than the one the client used.
+#
+# The site addresses are the names in x-through-capture-proxy and the sidecar's
+# zones. tests/e2e/harness/test_guards_tls_front.py holds this file and that
+# list equal. A compose overlay that adds a service of its own adds that
+# service's site as a file under /etc/caddy/sites.d, imported just before the
+# ask router at the end of this file, and points the service's name at this
+# front for the runner and Pebble; the same guard holds each overlay's sites
+# and names equal.
+{
+	# Pebble (the pebble service) is the stack's ACME CA, in the place a
+	# deployment's public CA takes. The production Caddyfile names an operator's
+	# chosen CA with this same option
+	# (deploy/terraform/modules/compose-stack/templates/Caddyfile.tftpl).
+	acme_ca https://pebble:14000/dir
+	# Pebble serves its ACME directory under a test certificate its image ships,
+	# with the CA that signed it.
+	acme_ca_root /acme-ca/pebble.minica.pem
+	# Every certificate is issued at the first handshake for its name, so no
+	# client can reach a name before its certificate exists. Before it orders
+	# one, the front asks the ask router below, the last site in this file.
+	on_demand_tls {
+		ask http://127.0.0.1:9180/tls/ask
+	}
+}
+
+# A site of the stack: its certificate issued on demand, every request forwarded
+# to the capture proxy's listener for the party's port.
+(party) {
+	tls {
+		on_demand
+	}
+	reverse_proxy capture-proxy:{args[0]}
+}
+
+# The four Exchanges, the impostors, and exchange-a's hosted seats: port 8081.
+exchange, exchange:8081, exchange-b, exchange-b:8081, exchange-c, exchange-c:8081, exchange-d, exchange-d:8081 {
+	import party 8081
+}
+misbehaving-exchange, misbehaving-exchange:8081, unapproved-exchange, unapproved-exchange:8081, unlisted-exchange, unlisted-exchange:8081 {
+	import party 8081
+}
+second-seat.exchange.example, second-seat.exchange.example:8081, third-seat.exchange.example, third-seat.exchange.example:8081, fourth-seat.exchange.example, fourth-seat.exchange.example:8081 {
+	import party 8081
+}
+
+# The two Brokers: port 8082.
+broker, broker:8082, broker-es, broker-es:8082 {
+	import party 8082
+}
+
+# The publisher console under its three tenant hostnames: port 8085.
+console, console:8085, console-b, console-b:8085, console-c, console-c:8085 {
+	import party 8085
+}
+
+# The publisher edges, the static key-directory hosts, and the wildcard zones:
+# the identity service's agents, the suite's per-test agents and sites, and the
+# zone the suite fills the order queue from. Port 80.
+demo.fora-protocol.org, music.demo.fora-protocol.org, sfx.demo.fora-protocol.org, archive.demo.fora-protocol.org, annex.demo.fora-protocol.org, gallery.demo.fora-protocol.org, press.fourth-seat.example {
+	import party 80
+}
+examplenews, catalog-contributor-e2e, agent-nobilling-e2e, test-signer-e2e.v1 {
+	import party 80
+}
+foramcp.org, *.foramcp.org, agents.example, *.agents.example, sites.example, *.sites.example, kerameikos-agents.co.uk, *.kerameikos-agents.co.uk {
+	import party 80
+}
+
+# The sites a compose overlay adds. A stack without an overlay has no such file,
+# and Caddy imports nothing.
+import /etc/caddy/sites.d/*.caddy
+
+# The ask router: plain http on the loopback address, so it holds no certificate
+# and no client outside this container reaches it. A single-label name under
+# foramcp.org, the identity service's agent zone (its IDENTITY_BASE_DOMAIN), is
+# asked of the identity service's ask listener (IDENTITY_ASK_ADDR), which admits
+# only the names of registered agents. Every other name is admitted.
+http://127.0.0.1:9180 {
+	bind 127.0.0.1
+	@agent_zone expression `{http.request.uri.query.domain}.matches("^(?i)[^.]+[.]foramcp[.]org$")`
+	handle @agent_zone {
+		reverse_proxy identity:8087
+	}
+	handle {
+		respond 200
+	}
+}

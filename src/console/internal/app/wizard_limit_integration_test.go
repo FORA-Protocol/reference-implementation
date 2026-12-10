@@ -35,7 +35,11 @@ func TestConsole_SaysWhenTheUnverifiedLimitIsReached(t *testing.T) {
 	if n := f.exchange.Manifests.Calls() - fetched; n != 0 {
 		t.Fatalf("the lookup at the limit read the domain's document %d times; it asks nothing", n)
 	}
-	if held := f.ok(t, "/api/domain/lookup", map[string]any{"domain": "site0.stoa.example"}); held["limit_reached"] != false ||
+	if held := f.ok(
+		t,
+		"/api/domain/lookup",
+		map[string]any{"domain": "site0.stoa.example"},
+	); held["limit_reached"] != false ||
 		held["yours"] != true {
 		t.Fatalf("a domain the publisher already holds answered %v; want it named as theirs, not as one more", held)
 	}

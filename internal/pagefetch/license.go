@@ -15,7 +15,7 @@ import (
 // the same site: a licensing document hosted on another host would be another
 // party's statement about this publisher's content.
 func (f *Fetcher) LicenseDocument(ctx context.Context, domain string, site *Site) ([]byte, string, error) {
-	base := f.limits.scheme() + "://" + domain
+	base := f.SiteURL(domain, "")
 	if body, address, err := f.licenseAt(ctx, base+"/rsl.txt"); err != nil {
 		return nil, "", err
 	} else if body != nil {

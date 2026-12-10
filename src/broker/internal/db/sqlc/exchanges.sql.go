@@ -104,3 +104,55 @@ func (q *Queries) UpsertExchange(ctx context.Context, arg UpsertExchangeParams) 
 	)
 	return i, err
 }
+
+const upsertTenantFileExchange = `-- name: UpsertTenantFileExchange :one
+INSERT INTO broker.exchanges (
+    exchange_id, domain, endpoint, trust_level, supported_profiles, priority
+) VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (exchange_id) DO UPDATE
+    SET endpoint = EXCLUDED.endpoint,
+        trust_level = EXCLUDED.trust_level,
+        supported_profiles = EXCLUDED.supported_profiles,
+        priority = EXCLUDED.priority,
+        updated_at = NOW()
+    WHERE lower(broker.exchanges.domain) = lower(EXCLUDED.domain)
+RETURNING exchange_id, domain, endpoint, trust_level, supported_profiles, priority, last_health_check, created_at, updated_at, probe_state
+`
+
+type UpsertTenantFileExchangeParams struct {
+	ExchangeID        string           `json:"exchange_id"`
+	Domain            string           `json:"domain"`
+	Endpoint          string           `json:"endpoint"`
+	TrustLevel        BrokerTrustLevel `json:"trust_level"`
+	SupportedProfiles []byte           `json:"supported_profiles"`
+	Priority          int32            `json:"priority"`
+}
+
+// The seat registry file's upsert. It updates an existing row only when the
+// row has the entry's domain, so an entry can never move another exchange's
+// id to its own domain. No row comes back when the id belongs to another
+// domain.
+func (q *Queries) UpsertTenantFileExchange(ctx context.Context, arg UpsertTenantFileExchangeParams) (BrokerExchange, error) {
+	row := q.db.QueryRow(ctx, upsertTenantFileExchange,
+		arg.ExchangeID,
+		arg.Domain,
+		arg.Endpoint,
+		arg.TrustLevel,
+		arg.SupportedProfiles,
+		arg.Priority,
+	)
+	var i BrokerExchange
+	err := row.Scan(
+		&i.ExchangeID,
+		&i.Domain,
+		&i.Endpoint,
+		&i.TrustLevel,
+		&i.SupportedProfiles,
+		&i.Priority,
+		&i.LastHealthCheck,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ProbeState,
+	)
+	return i, err
+}

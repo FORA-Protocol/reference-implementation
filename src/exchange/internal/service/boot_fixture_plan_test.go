@@ -53,7 +53,7 @@ func TestPlanBootFixtureShapesTheRowsApplyCreates(t *testing.T) {
 		Path: "/boot/fixture.yml", SHA256: "abc",
 		Seats: []repo.NewSeat{{
 			TenantID: "seat", Domain: "exchange.example", Ed25519KeyRef: "k", RSAKeyRef: "cf-rsa-primary",
-			AllowBrokerRelay: true, ActivateNewAgentsByDefault: true,
+			AllowBrokerRelay: true, ActivateNewAgentsByDefault: true, Status: repo.TenantStatusActive,
 		}},
 		Publishers: []PlannedPublisher{{
 			Publisher: repo.NewPublisher{ID: "pub-1", DisplayName: "Stoa Press"},
@@ -84,11 +84,17 @@ func TestPlanBootFixtureRefusesTermsOrAScopeRegistrationWouldRefuse(t *testing.T
 		"an unknown terms member": {
 			fixtureWith(`{"pricing_model":"free","permitted_functions":["search"],"discount":"10%"}`), "terms_file",
 		},
-		"no permitted use":           {fixtureWith(`{"pricing_model":"free","permitted_functions":[]}`), "terms_file"},
-		"an unknown pricing model":   {fixtureWith(`{"pricing_model":"auction","permitted_functions":["search"]}`), "terms_file"},
-		"a second JSON value":        {fixtureWith(free + `{}`), "terms_file"},
-		"a scope entry without a /":  {fixtureWith(free, "articles/"), "content_path_scope"},
-		"a per-unit price with none": {fixtureWith(`{"pricing_model":"per_unit","permitted_functions":["search"]}`), "terms_file"},
+		"no permitted use": {fixtureWith(`{"pricing_model":"free","permitted_functions":[]}`), "terms_file"},
+		"an unknown pricing model": {
+			fixtureWith(`{"pricing_model":"auction","permitted_functions":["search"]}`),
+			"terms_file",
+		},
+		"a second JSON value":       {fixtureWith(free + `{}`), "terms_file"},
+		"a scope entry without a /": {fixtureWith(free, "articles/"), "content_path_scope"},
+		"a per-unit price with none": {
+			fixtureWith(`{"pricing_model":"per_unit","permitted_functions":["search"]}`),
+			"terms_file",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -107,7 +113,16 @@ func TestPlanBootFixtureRefusesTermsOrAScopeRegistrationWouldRefuse(t *testing.T
 func TestDriftNamesEachStoredSettingThatDiffers(t *testing.T) {
 	seat := repo.NewSeat{TenantID: "s", Domain: "d", Ed25519KeyRef: "k", AllowBrokerRelay: true}
 	stored := repo.Tenant{ID: "s", Domain: "d", Ed25519KeyRef: "k", ActivateNewAgentsByDefault: true}
-	if got, want := seatDrift(seat, stored), []string{"allow_broker_relay", "activate_new_agents_by_default"}; !reflect.DeepEqual(got, want) {
+	if got, want := seatDrift(
+		seat,
+		stored,
+	), []string{
+		"allow_broker_relay",
+		"activate_new_agents_by_default",
+	}; !reflect.DeepEqual(
+		got,
+		want,
+	) {
 		t.Errorf("seatDrift = %v, want %v", got, want)
 	}
 	if got := seatDrift(seat, repo.Tenant{ID: "s", Domain: "d", Ed25519KeyRef: "k", AllowBrokerRelay: true}); got != nil {
@@ -115,7 +130,13 @@ func TestDriftNamesEachStoredSettingThatDiffers(t *testing.T) {
 	}
 
 	site := repo.NewProvisionedSite{Domain: "x.example", PublisherID: "p", SigningScheme: "ED25519", CDN: "fastly"}
-	if got := siteDrift(site, repo.PublisherDomain{Domain: "x.example", PublisherID: "p", SigningScheme: "ED25519"}); !reflect.DeepEqual(got, []string{"cdn"}) {
+	if got := siteDrift(
+		site,
+		repo.PublisherDomain{Domain: "x.example", PublisherID: "p", SigningScheme: "ED25519"},
+	); !reflect.DeepEqual(
+		got,
+		[]string{"cdn"},
+	) {
 		t.Errorf("siteDrift = %v, want [cdn]", got)
 	}
 
@@ -132,7 +153,16 @@ func TestDriftNamesEachStoredSettingThatDiffers(t *testing.T) {
 	}
 	pending := sameTermsOtherOrder
 	pending.State, pending.ContentPathScope = repo.ListingStatePendingManifest, []string{"/a/"}
-	if got, want := listingDrift(listing, pending), []string{"state", "content_path_scope"}; !reflect.DeepEqual(got, want) {
+	if got, want := listingDrift(
+		listing,
+		pending,
+	), []string{
+		"state",
+		"content_path_scope",
+	}; !reflect.DeepEqual(
+		got,
+		want,
+	) {
 		t.Errorf("listingDrift of a pending, narrower listing = %v, want %v", got, want)
 	}
 }

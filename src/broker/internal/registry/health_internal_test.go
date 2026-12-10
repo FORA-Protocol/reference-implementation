@@ -17,7 +17,7 @@ func TestResolveHealthEndpoint(t *testing.T) {
 	}{
 		{"absolute on the serving host", "https://exchange.example/healthz", "https://exchange.example/healthz"},
 		{"absolute on another host", "https://status.exchange.example/up", "https://status.exchange.example/up"},
-		{"absolute with a port", "http://exchange.example:8081/healthz", "http://exchange.example:8081/healthz"},
+		{"absolute with a port", "https://exchange.example:8081/healthz", "https://exchange.example:8081/healthz"},
 		{"path-absolute resolves against the serving origin", "/healthz", "https://exchange.example/healthz"},
 		{"path-relative resolves against the manifest's directory", "status", "https://exchange.example/.well-known/status"},
 		{"dot segments are removed", "../healthz", "https://exchange.example/healthz"},
@@ -44,6 +44,7 @@ func TestResolveHealthEndpoint(t *testing.T) {
 func TestResolveHealthEndpointRefusals(t *testing.T) {
 	const manifest = "https://exchange.example/.well-known/fora.json"
 	for _, advertised := range []string{
+		"http://exchange.example/healthz",
 		"ftp://exchange.example/healthz",
 		"file:///etc/passwd",
 		"javascript:alert(1)",

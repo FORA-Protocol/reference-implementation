@@ -123,7 +123,10 @@ func TestManifestSchemaStatesNoProtocolRules(t *testing.T) {
 		if slices.Contains(repoOwnBounds, at) {
 			continue
 		}
-		t.Errorf("schema/fora-well-known.json carries %s — that is a rule about a value, and every rule about a value is stated once, in fora.proto, and run by protovalidate on the decoded message. Delete it here.", at)
+		t.Errorf(
+			"schema/fora-well-known.json carries %s — that is a rule about a value, and every rule about a value is stated once, in fora.proto, and run by protovalidate on the decoded message. Delete it here.",
+			at,
+		)
 	}
 }
 

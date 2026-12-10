@@ -21,7 +21,10 @@ console's.
 
 from __future__ import annotations
 
+import io
 import json
+import tomllib
+import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from http import HTTPStatus
@@ -67,6 +70,16 @@ class DomainLookup:
     yours: bool
     verified: bool
     link: str
+
+
+#: The Worker package the wizard hands a publisher behind Cloudflare.
+CLOUDFLARE_PACKAGE = "fora-cloudflare.zip"
+
+
+def wrangler_vars(package: bytes) -> dict[str, str]:
+    """The settings the wrangler.toml of a downloaded Cloudflare package binds."""
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        return dict(tomllib.loads(archive.read("wrangler.toml").decode())["vars"])
 
 
 @dataclass(frozen=True)
@@ -195,17 +208,18 @@ class Wizard:
         domain another publisher holds. It is required here, so a domain that was
         saved fails the call.
         """
-        response = self._browser.post_json(
-            f"{self._base}/api/domain", _domain_request(domain, cdn, content_paths)
-        )
-        assert response.status_code != httpx.codes.OK, response.text[:400]
-        return Refusal(HTTPStatus(response.status_code), response.json().get("error", ""))
+        return self._refused("/api/domain", _domain_request(domain, cdn, content_paths))
 
     def set_terms(self, domain: str, terms: dict[str, Any], *, sitemap_url: str) -> None:
         """The licensing step's Next: save ``terms`` on the saved ``domain``."""
-        self._call(
-            "/api/domain/terms", {"domain": domain, "terms": terms, "sitemap_url": sitemap_url}
-        )
+        self._call("/api/domain/terms", _terms_request(domain, terms, sitemap_url))
+
+    def set_terms_refused(self, domain: str, terms: dict[str, Any], *, sitemap_url: str) -> Refusal:
+        """The licensing step's Next, for terms the console or the Exchange refuses; the refusal.
+
+        It is required here, so terms that were saved fail the call.
+        """
+        return self._refused("/api/domain/terms", _terms_request(domain, terms, sitemap_url))
 
     def files(self, domain: str) -> dict[str, SetupFile]:
         """The last step's files for the saved ``domain``, by name."""
@@ -251,6 +265,12 @@ class Wizard:
         assert isinstance(answer, dict), (path, answer)
         return answer
 
+    def _refused(self, path: str, body: dict[str, Any]) -> Refusal:
+        """``body`` posted to ``path``, which the console must refuse; the refusal."""
+        response = self._browser.post_json(f"{self._base}{path}", body)
+        assert response.status_code != httpx.codes.OK, response.text[:400]
+        return Refusal(HTTPStatus(response.status_code), response.json().get("error", ""))
+
 
 def setup_step(browser: ConsoleBrowser, base: str, setup: str) -> str:
     """The step the page at ``setup`` reopens a saved domain's wizard on.
@@ -268,6 +288,11 @@ def setup_step(browser: ConsoleBrowser, base: str, setup: str) -> str:
 def _domain_request(domain: str, cdn: str, content_paths: str) -> dict[str, Any]:
     """The domain step's save, as the page sends it."""
     return {"domain": domain, "cdn": cdn, "content_paths": content_paths}
+
+
+def _terms_request(domain: str, terms: dict[str, Any], sitemap_url: str) -> dict[str, Any]:
+    """The licensing step's save, as the page sends it."""
+    return {"domain": domain, "terms": terms, "sitemap_url": sitemap_url}
 
 
 def unsigned_registration_status(exchange_url: str, request: dict[str, Any]) -> HTTPStatus:

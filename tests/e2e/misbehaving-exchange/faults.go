@@ -32,6 +32,9 @@ const (
 	modeFewer mode = "fewer"
 	// modeMore answers OK with one result item more than the items sent.
 	modeMore mode = "more"
+	// modeForeign answers OK with one result item per item sent, the first
+	// carrying an offer_id the Broker did not send: right count, wrong offer.
+	modeForeign mode = "foreign"
 )
 
 // fault is one agent's chosen mode, with the refusal it carries in modeRefuse.
@@ -123,7 +126,7 @@ func (b *faultBook) getArrivals(w http.ResponseWriter, r *http.Request) {
 func parseFault(body faultRequest) (fault, error) {
 	f := fault{mode: mode(body.Mode)}
 	switch f.mode {
-	case modeHonest, modeDrop, modeStall, modeFewer, modeMore:
+	case modeHonest, modeDrop, modeStall, modeFewer, modeMore, modeForeign:
 		if body.Code != "" || len(body.Detail) > 0 {
 			return fault{}, fmt.Errorf("mode %q takes no code or detail", body.Mode)
 		}

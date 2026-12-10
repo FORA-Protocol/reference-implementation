@@ -192,3 +192,44 @@ func TestRequestIDMinted_UnsetWhenNoMiddlewareRan(t *testing.T) {
 		t.Errorf("RequestIDMinted reported ok=true (minted=%v) with no middleware", minted)
 	}
 }
+
+// Transport forwards the id a request's context carries, sends none when the
+// context has none, and leaves an id the caller set on the request alone.
+func TestTransport_ForwardsOnlyTheContextsID(t *testing.T) {
+	t.Parallel()
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get(reqctx.HeaderRequestID))
+	}))
+	t.Cleanup(srv.Close)
+	client := &http.Client{Transport: reqctx.Transport(nil)}
+	send := func(ctx context.Context, preset string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, http.NoBody)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		if preset != "" {
+			req.Header.Set(reqctx.HeaderRequestID, preset)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("do: %v", err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	send(reqctx.WithID(context.Background(), "from-context"), "")
+	send(context.Background(), "")
+	send(reqctx.WithID(context.Background(), "from-context"), "set-by-caller")
+
+	want := []string{"from-context", "", "set-by-caller"}
+	if len(got) != len(want) {
+		t.Fatalf("server saw %d requests, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("request %d carried %q, want %q", i, got[i], want[i])
+		}
+	}
+}

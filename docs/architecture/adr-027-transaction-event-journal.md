@@ -101,19 +101,22 @@ row.
 | `SIGNATURE_INVALID` on the agent's acceptance | Yes | Raised after the entry resolved. |
 | `REPORTING_OVERDUE` | Yes | Raised after the entry resolved. |
 | `ACCOUNT_NOT_REGISTERED`, `ACCOUNT_INACTIVE`, `INSUFFICIENT_BALANCE` | Yes | Raised after the entry resolved. |
+| `DELEGATION_INVALID` | Yes | Raised after the entry resolved, for a subscription-gated item. |
+| `RELAY_NOT_ACCEPTED` | Yes | Raised after the entry resolved, for an item of a purchase a Broker relayed to a seat that does not accept relays. |
 | `ENTITLEMENT_*`, `SUBSCRIPTION_LAPSED` | Yes, by construction | They would be raised after the entry resolved. No Exchange code raises them today. |
 
-The expired-offer lookup is the same one the broker-relay gate already uses to find an
-item's seat without checking expiry. It verifies the Exchange signature itself instead
+The expired-offer lookup is the same one the broker-relay gate already uses to trace an
+item to its seat without checking expiry. It verifies the Exchange signature itself instead
 of relying on the order in which the SDK checks signature and expiry. An expired offer
 whose resource has since left the catalog stays `OFFER_EXPIRED` and is not attributed.
 
 A request refused as a whole — a request-level proof that does not verify, or a relayed
-request with an item acceptance that does not verify — is a transport error raised
-before any item runs. No item is denied, so no row is written.
+request with an item acceptance that does not verify or an item that cannot be traced to
+the seat — is a transport error raised before any item runs. No item is denied, so no
+row is written.
 
-The proto also defines `RATE_LIMITED`, `RESTRICTION_NOT_SATISFIED`, `QUOTA_EXCEEDED`,
-`DELEGATION_INVALID` and `SCOPE_INSUFFICIENT`. The Exchange produces none of them.
+The proto also defines `RATE_LIMITED`, `RESTRICTION_NOT_SATISFIED`, `QUOTA_EXCEEDED`
+and `SCOPE_INSUFFICIENT`. The Exchange produces none of them.
 
 The denial error carries the resolved catalog entry to the point where the row is
 written. It is an unexported wrapper around the domain error: it changes neither the
@@ -125,7 +128,8 @@ The Exchange decides once per request, at admission, whether the caller proved
 possession of the agent key. There are two ways:
 
 - the request-level proof (`agent_request_acceptance`) verifies. The request then also
-  holds a request-level claim;
+  holds a request-level claim, unless a Broker relayed it to a seat that does not accept
+  relays: such a request takes no claim, and its denied items are still written;
 - the request carries no request-level proof, and at least one item's acceptance
   verifies. An older client sends this shape; it gets no claim.
 
@@ -153,8 +157,9 @@ The table has `UNIQUE (event_type, agent_id, idempotency_key)`, and the insert i
 An exact retry of a request whose response was finalized onto its claim runs no item
 code, so it cannot write a second row. The same denial can still be raised twice for
 one key: an older client's retry re-executes, a claim whose request never finalized
-re-runs, and the losing copy of a concurrent duplicate re-runs once its wait expires.
-The constraint makes each of those a no-op.
+re-runs, the losing copy of a concurrent duplicate re-runs once its wait expires, and a
+relay the seat refuses, which takes no claim, re-runs its items on every retry. The
+constraint makes each of those a no-op.
 
 The constraint is scoped per agent. The protocol scopes idempotency the same way: the
 `idempotency_key` comment on `TransactionRequest` says uniqueness "is scoped to the

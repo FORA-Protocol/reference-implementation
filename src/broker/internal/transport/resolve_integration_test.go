@@ -117,6 +117,9 @@ type fixtureOpts struct {
 	// (xclient.NewSigningTransport). nil sends them unsigned, which is all a
 	// test about what the Broker routes where needs.
 	relayKey *xclient.RelayKey
+	// unregistered leaves mp.acme.example out of the registry, so a test can
+	// register it some other way and watch routing start.
+	unregistered bool
 }
 
 // fixtureRelayClient is the HTTP client the fixture's Broker sends Exchange
@@ -172,15 +175,17 @@ func newFixture(tb testing.TB, ctx context.Context, opts fixtureOpts) *fixture {
 	exSrv, exchangeURL := startFixtureExchange(tb, opts.upstream)
 
 	// Upsert exchange row pointing at the mock Exchange.
-	if _, err := exchangeRepo.UpsertFromBootstrap(ctx, repo.Exchange{
-		ID:                "mp-acme",
-		Domain:            "mp.acme.example",
-		Endpoint:          exchangeURL,
-		TrustLevel:        "VERIFIED",
-		SupportedProfiles: []string{"fora-news-v1"},
-		Priority:          10,
-	}); err != nil {
-		tb.Fatalf("upsert exchange: %v", err)
+	if !opts.unregistered {
+		if _, err := exchangeRepo.UpsertFromBootstrap(ctx, repo.Exchange{
+			ID:                "mp-acme",
+			Domain:            "mp.acme.example",
+			Endpoint:          exchangeURL,
+			TrustLevel:        "VERIFIED",
+			SupportedProfiles: []string{"fora-news-v1"},
+			Priority:          10,
+		}); err != nil {
+			tb.Fatalf("upsert exchange: %v", err)
+		}
 	}
 
 	// Provider fixture hosts /.well-known/fora.json.
@@ -261,7 +266,7 @@ func newFixture(tb testing.TB, ctx context.Context, opts fixtureOpts) *fixture {
 	}
 
 	probeClient := &rewritingHTTPClient{targets: probeTargets}
-	prober := probe.New(probeClient, logger, probe.Options{Scheme: "http"})
+	prober := probe.New(probeClient, logger, probe.Options{})
 	discovery := &exa.StaticClient{Candidates: exaCandidates}
 
 	// Production offer-signing-key resolver: the SAME constructor the broker
@@ -450,7 +455,10 @@ func TestResolve_RefusalKeepsZeroValuedFieldsOnJSONWire(t *testing.T) {
 
 	// Refusal path: 200-OK DiscoveryResponse carrying only ver + absence_reason,
 	// with empty offer_groups.
-	resp, err := client.Resolve(ctx, connect.NewRequest(buildDiscoveryRequest("agent-1", reqOpts{uri: "https://bare.example/item"})))
+	resp, err := client.Resolve(
+		ctx,
+		connect.NewRequest(buildDiscoveryRequest("agent-1", reqOpts{uri: "https://bare.example/item"})),
+	)
 	if err != nil {
 		t.Fatalf("Resolve returned transport error: %v", err)
 	}
@@ -550,8 +558,11 @@ func assertNoBrokerExt(t *testing.T, out *forav1.DiscoveryResponse) {
 	t.Helper()
 	for k := range out.GetExt().GetFields() {
 		if strings.HasPrefix(k, brokerExtPrefix) {
-			t.Errorf("broker ext key %q must NOT be emitted — the agent-facing response is pure canonical DiscoveryResponse (use the typed surface / SelectionLog): ext=%v",
-				k, out.GetExt().GetFields())
+			t.Errorf(
+				"broker ext key %q must NOT be emitted — the agent-facing response is pure canonical DiscoveryResponse (use the typed surface / SelectionLog): ext=%v",
+				k,
+				out.GetExt().GetFields(),
+			)
 		}
 	}
 }

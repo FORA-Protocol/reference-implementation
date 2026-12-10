@@ -48,6 +48,7 @@ from ..capture_proxy import CaptureProxy
 from ..exchanges import EXCHANGE_A_DOMAIN
 from ..mcp_agents import McpAgent, McpAgentFactory
 from ..mcp_client import mcp_session
+from ..mcp_helpers import status_entry
 from ..mcp_session import forged_bearer
 from ..mcp_transport import (
     LEGACY_VERSIONS,
@@ -89,9 +90,7 @@ _INVENTED_SESSION = "e2e-invented-session-id"
 async def _registered(stack: StackURLs, agent: McpAgent) -> bool:
     """Whether exchange-a itself reports an account for ``agent``, asked now."""
     async with mcp_session(stack, agent.bearer) as mcp:
-        status = (await mcp.call("fora_status", {"exchange": _EXCHANGE})).structured
-    (entry,) = status["accounts"]
-    assert entry["source"] == "exchange", f"not exchange-a's own answer: {entry}"
+        entry = await status_entry(mcp, _EXCHANGE)
     return bool(entry["registered"])
 
 

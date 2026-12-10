@@ -20,6 +20,7 @@ Vulture and ``make typecheck`` both read ``harness/`` whole, so those entries ar
 checked exactly like these, and no published file names the module they cover.
 """
 
+import shlex
 from typing import cast
 
 from harness.console_dashboard import _TreeBuilder
@@ -71,3 +72,9 @@ _ObligationMeta.__getattr__
 FixedKeys.resolve_private_key
 FixedKeys.resolve_public_key
 _CryptoOnlyVerifier.validate_created_and_expires
+
+# shlex.shlex reads these while it lexes. The key guard sets them so a word splits
+# on whitespace and shell operators only, and "#" stays part of a word (it removes
+# comments itself, quote-aware).
+shlex.shlex.whitespace_split
+shlex.shlex.commenters

@@ -30,44 +30,48 @@ func (q *Queries) GetAgent(ctx context.Context, agentID string) (ForaAgent, erro
 	return i, err
 }
 
-const setAgentBillingRef = `-- name: SetAgentBillingRef :one
-UPDATE fora.agents
-   SET billing_ref = $2,
-       accepted_terms_digest = $3
- WHERE agent_id = $1
-   AND billing_ref IS NULL
-RETURNING agent_id, public_key, discovery_url, requester_type, registered_at, billing_ref, accepted_terms_digest
+const getAgentOnTenant = `-- name: GetAgentOnTenant :one
+SELECT a.agent_id, a.public_key, a.discovery_url, a.requester_type, a.registered_at,
+       r.billing_ref AS registration_billing_ref,
+       r.accepted_terms_digest AS registration_accepted_terms_digest,
+       r.registered_at AS registration_registered_at
+  FROM fora.agents a
+  LEFT JOIN fora.agent_registrations r
+    ON r.agent_id = a.agent_id AND r.tenant_id = $1
+ WHERE a.agent_id = $2
 `
 
-type SetAgentBillingRefParams struct {
-	AgentID             string      `json:"agent_id"`
-	BillingRef          pgtype.Text `json:"billing_ref"`
-	AcceptedTermsDigest pgtype.Text `json:"accepted_terms_digest"`
+type GetAgentOnTenantParams struct {
+	TenantID string `json:"tenant_id"`
+	AgentID  string `json:"agent_id"`
 }
 
-// Stores the billing account id for an agent, plus the digest of the licensing
-// terms the registration accepted, first write wins. The billing_ref IS NULL
-// guard makes a repeat call a no-op (zero rows → pgx.ErrNoRows), so a stored ref
-// is never overwritten (ADR-021 D4).
-//
-// Both columns are written by this ONE guarded statement, so first-write-wins
-// covers them together and the account can never end up carrying a billing_ref
-// from one registration and an accepted digest from another. The digest is NULL
-// when the Exchange published none at the time.
-//
-// Neither column appears in UpsertAgent's update list: a key rotation re-upsert
-// must leave both intact (ADR-021 D3).
-func (q *Queries) SetAgentBillingRef(ctx context.Context, arg SetAgentBillingRefParams) (ForaAgent, error) {
-	row := q.db.QueryRow(ctx, setAgentBillingRef, arg.AgentID, arg.BillingRef, arg.AcceptedTermsDigest)
-	var i ForaAgent
+type GetAgentOnTenantRow struct {
+	AgentID                         string             `json:"agent_id"`
+	PublicKey                       []byte             `json:"public_key"`
+	DiscoveryUrl                    pgtype.Text        `json:"discovery_url"`
+	RequesterType                   ForaRequesterType  `json:"requester_type"`
+	RegisteredAt                    pgtype.Timestamptz `json:"registered_at"`
+	RegistrationBillingRef          pgtype.Text        `json:"registration_billing_ref"`
+	RegistrationAcceptedTermsDigest pgtype.Text        `json:"registration_accepted_terms_digest"`
+	RegistrationRegisteredAt        pgtype.Timestamptz `json:"registration_registered_at"`
+}
+
+// The agent row and its registration on one seat, in one read: the paid path
+// and the account RPCs need both and read them together (ADR-026 S2). The
+// registration columns are NULL when the agent has not registered on that seat.
+func (q *Queries) GetAgentOnTenant(ctx context.Context, arg GetAgentOnTenantParams) (GetAgentOnTenantRow, error) {
+	row := q.db.QueryRow(ctx, getAgentOnTenant, arg.TenantID, arg.AgentID)
+	var i GetAgentOnTenantRow
 	err := row.Scan(
 		&i.AgentID,
 		&i.PublicKey,
 		&i.DiscoveryUrl,
 		&i.RequesterType,
 		&i.RegisteredAt,
-		&i.BillingRef,
-		&i.AcceptedTermsDigest,
+		&i.RegistrationBillingRef,
+		&i.RegistrationAcceptedTermsDigest,
+		&i.RegistrationRegisteredAt,
 	)
 	return i, err
 }

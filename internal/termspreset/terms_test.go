@@ -258,7 +258,10 @@ func TestDefaultFree(t *testing.T) {
 // Exchange accepts.
 func TestDefaultsFillIn(t *testing.T) {
 	t.Parallel()
-	built, err := termspreset.FromControls(termspreset.Controls{PricingModel: "per_unit", Rate: "1"}, termspreset.Defaults{})
+	built, err := termspreset.FromControls(
+		termspreset.Controls{PricingModel: "per_unit", Rate: "1"},
+		termspreset.Defaults{},
+	)
 	if err != nil {
 		t.Fatalf("from controls: %v", err)
 	}

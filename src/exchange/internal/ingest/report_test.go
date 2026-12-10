@@ -203,7 +203,8 @@ func TestPushReport_UnconfirmedSubmissionIsNotCalledRefused(t *testing.T) {
 	if strings.Contains(got, "(entries 256-511) refused:") {
 		t.Errorf("error calls an unconfirmed submission refused:\n%s", got)
 	}
-	if !strings.Contains(got, "entries 0-255 were stored before it") || !strings.Contains(got, "entries 512-512 were not sent") {
+	if !strings.Contains(got, "entries 0-255 were stored before it") ||
+		!strings.Contains(got, "entries 512-512 were not sent") {
 		t.Errorf("error drops the stored or unsent range:\n%s", got)
 	}
 }
@@ -240,7 +241,10 @@ func TestWriteReport(t *testing.T) {
 	// operator reads it as the stronger claim.
 	out.Reset()
 	WriteReport(&out, refusedAt(513, 256, 256, 511, shortAcceptance(3, 256)))
-	if want := "  submission 2 of 3 (entries 256-511): NOT CONFIRMED (the range may or may not be stored): "; !strings.Contains(out.String(), want) {
+	if want := "  submission 2 of 3 (entries 256-511): NOT CONFIRMED (the range may or may not be stored): "; !strings.Contains(
+		out.String(),
+		want,
+	) {
 		t.Errorf("unconfirmed mid-run report lacks %q:\n%s", want, out.String())
 	}
 	if strings.Contains(out.String(), "REFUSED") {

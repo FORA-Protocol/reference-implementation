@@ -3,16 +3,15 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
-	audiencetest "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience/testutil"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantkeys"
 )
 
 // noopRegistry is a trivial agentreg.Registry that refuses everything. It
@@ -57,22 +56,9 @@ func (noopRegistry) RefreshDirectoryKey(_ context.Context, _ string) error {
 // still serve — lives at
 // src/exchange/internal/transport/admin_removed_e2e_test.go.
 func TestAdminRoutesReturn404(t *testing.T) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("ed25519: %v", err)
-	}
-	offerSigner, err := signing.NewEd25519Signer(pub, priv)
-	if err != nil {
-		t.Fatalf("offer signer: %v", err)
-	}
-	mux, _, err := buildMux(muxDeps{
-		pool:          nil, // healthzHandler tolerates nil
-		exchange:      nil, // Connect-Go handlers register against nil; never invoked here
-		catalog:       nil,
-		agentRegistry: noopRegistry{},
-		offerSigner:   offerSigner,
-		audience:      audiencetest.MustInterceptor(t, "exchange.example"),
-	})
+	// No pool (healthzHandler tolerates nil) and no services: the Connect-Go
+	// handlers register against nil and are never invoked here.
+	mux, err := buildMux(completeMuxDeps(t, muxDeps{}))
 	if err != nil {
 		t.Fatalf("build mux: %v", err)
 	}
@@ -92,8 +78,16 @@ func TestAdminRoutesReturn404(t *testing.T) {
 		// the public mux. These are unsigned, unauthenticated setters that
 		// change money and policy; only the separate internal listener (with
 		// IP-allowlist) should serve them.
-		{http.MethodPost, "/fora.admin.v1.AdminService/SetTenantFeeRate", strings.NewReader(`{"ver":"1.0","rate":{"tenant_id":"t_test","fee_rate_bps":100}}`)},
-		{http.MethodPost, "/fora.admin.v1.AdminService/SetReportingPolicy", strings.NewReader(`{"ver":"1.0","policy":{"tenant_id":"t_test"}}`)},
+		{
+			http.MethodPost,
+			"/fora.admin.v1.AdminService/SetTenantFeeRate",
+			strings.NewReader(`{"ver":"1.0","rate":{"tenant_id":"t_test","fee_rate_bps":100}}`),
+		},
+		{
+			http.MethodPost,
+			"/fora.admin.v1.AdminService/SetReportingPolicy",
+			strings.NewReader(`{"ver":"1.0","policy":{"tenant_id":"t_test"}}`),
+		},
 		// The operator evidence read is cross-tenant and unauthenticated, gated
 		// only by the internal listener's network allowlist. On the public mux it
 		// would serve one tenant's signatures and keys to anyone who asks.
@@ -135,12 +129,7 @@ func TestAdminRoutesReturn404(t *testing.T) {
 // buildMux didn't silently drop a route that the rest of the surface still
 // needs.
 func TestHealthzStillRegistered(t *testing.T) {
-	mux, _, err := buildMux(muxDeps{
-		pool:          nil,
-		agentRegistry: noopRegistry{},
-		offerSigner:   mustSigner(t),
-		audience:      audiencetest.MustInterceptor(t, "exchange.example"),
-	})
+	mux, err := buildMux(completeMuxDeps(t, muxDeps{}))
 	if err != nil {
 		t.Fatalf("build mux: %v", err)
 	}
@@ -161,15 +150,8 @@ func TestHealthzStillRegistered(t *testing.T) {
 	}
 }
 
-func mustSigner(t *testing.T) *signing.Ed25519Signer {
+// noKeys is a seat key store no seat map has loaded: these routes never sign.
+func noKeys(t *testing.T) *tenantkeys.Store {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("ed25519: %v", err)
-	}
-	s, err := signing.NewEd25519Signer(pub, priv)
-	if err != nil {
-		t.Fatalf("signer: %v", err)
-	}
-	return s
+	return tenantkeys.NewStore(tenantkeys.FixedSource(), time.Now)
 }

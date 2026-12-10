@@ -17,6 +17,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo/repotest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service/servicetest"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // sharedChainCorpus is the repository's verbatim copy of the pinned module's
@@ -87,9 +88,10 @@ func TestVerifySubscription_SharedChainCorpus(t *testing.T) {
 			svc := NewExchangeService(ExchangeDeps{
 				Subscriptions: trust,
 				Clk:           clock.NewDeterministic(tc.Now),
-				Config:        ExchangeConfig{Exchange: tc.Audience},
 			})
-			got, verr := svc.verifySubscription(ctx, tenantID, scope, []byte(tc.Token), tc.Holder)
+			// The delegation's audience is the selected seat's domain.
+			tenantCtx := tenantmap.WithTenant(ctx, repo.Tenant{ID: tenantID, Domain: tc.Audience})
+			got, verr := svc.verifySubscription(tenantCtx, tenantID, scope, []byte(tc.Token), tc.Holder)
 			assertCorpusVerdict(t, tc, got, verr, len(keys) != 0)
 		})
 	}

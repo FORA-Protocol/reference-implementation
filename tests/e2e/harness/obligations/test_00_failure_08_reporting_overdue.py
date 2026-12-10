@@ -55,7 +55,7 @@ from ..reporting import file_report, report_body
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 _SEAT = EXCHANGE_D_DOMAIN
-_LECTURE_NOTES = f"http://{DEMO_ARCHIVE_DOMAIN}/archive/lyceum-lecture-notes.txt"
+_LECTURE_NOTES = f"https://{DEMO_ARCHIVE_DOMAIN}/archive/lyceum-lecture-notes.txt"
 _WINDOW_SECONDS = 5
 _OVERDUE = "DENIAL_REASON_REPORTING_OVERDUE"
 _PENDING = "PENDING"

@@ -112,8 +112,8 @@ element.
 | computed from other fields | `"_source": false, "script_fields": {"url": {"script": {"source": "params.prefix + doc['slug'].value", "params": {"prefix": "https://publisher.example/articles/"}}}}` | `fields.url` |
 
 Whichever way it is built, **the URL must equal the URI the Exchange stores for
-that resource, byte for byte**: the Exchange's `EXCHANGE_CATALOG_URI_SCHEME`, then
-`://`, the domain and the path, as the publisher's feed gave them. The Exchange
+that resource, byte for byte**: `https://`, then the domain and the path, as the
+publisher's feed gave them. The Exchange
 looks a URL up by its bytes, with nothing decoded or case-folded, so a document
 whose URL differs in one character can never produce an offer.
 

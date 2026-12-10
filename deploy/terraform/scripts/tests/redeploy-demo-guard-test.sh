@@ -7,8 +7,19 @@
 #     Terraform, the VM replaced, the apply arguments passed through, and
 #     STACK_DIR pointing at the demo stack in every step;
 #   * the builds and the post-apply steps run from the exported commit, and
-#     the bundle lands where the stack deploys it from: the default path, or
-#     a lambda_zip_path set in tfvars;
+#     each of the two bundles lands where the stack deploys it from: the
+#     default path, or a lambda_zip_path set in tfvars; the music site's bundle
+#     is built for its own hostname and config, and copied before the first
+#     bundle's file is overwritten;
+#   * before anything is built, the music catalog's bucket (its name read from
+#     the state) is verified and its feed downloaded; a bucket missing from the
+#     state or a failed verification stops the run with the first-upload
+#     instructions;
+#   * the music site is seeded by a second seed call, with its hostname, payee,
+#     name, the verified feed and the smaller batch, and smoked: its fora.json,
+#     and an unsigned AI-bot fetch of the feed's first track refused with the
+#     headers naming its fora.json and the Exchange; a wrong answer to either
+#     stops the run;
 #   * the Lambda config and the onboarding switch come from the current
 #     configuration (terraform console, whose warnings precede the value on
 #     stdout), not from the last apply's state; every console read runs with
@@ -46,6 +57,18 @@ calls="${work}/calls"
 onboarding_src="${work}/src/onboarding"
 mkdir -p "${onboarding_src}"
 echo "FROM scratch" > "${onboarding_src}/Dockerfile"
+# The bucket script: records its call, and writes the verified feed to --out,
+# whose first track the smoke fetches. It fails when FAIL_STEP names it.
+cat > "${scripts}/music-catalog-bucket.py" <<STUB
+import os, sys
+root = os.path.abspath(os.path.join(os.path.dirname(sys.argv[0]), "../../.."))
+with open("${calls}", "a") as f:
+    f.write("music-catalog-bucket.py %s %s\\n" % ("worktree" if root == "${work}" else "export", " ".join(sys.argv[1:])))
+if os.environ.get("FAIL_STEP") == "music-catalog-bucket.py":
+    sys.exit(1)
+with open(sys.argv[sys.argv.index("--out") + 1], "w") as f:
+    f.write('{"domain":"music.demo.fora-protocol.org","path":"/tracks/000/000614.mp3"}\\n')
+STUB
 
 # Each called script records its name, whether it ran from the export or the
 # working tree, STACK_DIR and its arguments, and fails when its name is
@@ -58,7 +81,11 @@ root="\$(cd "\$(dirname "\$0")/../../.." && pwd)"
 echo "${s} \${from} STACK_DIR=\${STACK_DIR} \$*" >> "${calls}"
 if [ "${s}" = build-lambda-edge.sh ]; then
     mkdir -p "\${root}/src/edge/dist"
-    echo "bundle from \${from}" > "\${root}/src/edge/dist/lambda-edge.zip"
+    echo "bundle from \${from} for \$2" > "\${root}/src/edge/dist/lambda-edge.zip"
+fi
+if [ "${s}" = seed-staging.sh ]; then
+    echo "domain=\${PUBLISHER_DOMAIN:-} id=\${PUBLISHER_ID:-} name=\${PUBLISHER_NAME:-} feed=\${FEED:-} batch=\${INGEST_BATCH:-}" >> "${work}/seeds"
+    [ -z "\${FEED:-}" ] || cp "\${FEED}" "${work}/seeded-feed"
 fi
 [ "\${FAIL_STEP:-}" != "${s}" ]
 STUB
@@ -75,14 +102,20 @@ case "\$1 \${3:-}" in
         # Like the real console: a warning on stdout first.
         printf 'Warning: Due to the problems above, some expressions may produce unexpected results.\n\n\n'
         case "\$(cat)" in
+            *music_lambda_edge_config*) echo "\"\$(printf '{"LICENSED_PATHS_JSON":"[]"}' | base64)\"" ;;
+            *music_lambda_zip_path*) echo "\"\$(printf '%s' "\${MUSIC_ZIP_PATH:-./../../../../src/edge/dist/lambda-edge-music.zip}" | base64)\"" ;;
+            *music_publisher_fqdn*) echo "\"\$(printf '%s' demo-music.publisher.example | base64)\"" ;;
             *lambda_edge_config*) echo "\"\$(printf '{"FORA_ENFORCE_BINDING":"false"}' | base64)\"" ;;
             *lambda_zip_path*) echo "\"\$(printf '%s' "\${ZIP_PATH:-./../../../../src/edge/dist/lambda-edge.zip}" | base64)\"" ;;
             *publisher_fqdn*) echo "\"\$(printf '%s' demo.publisher.example | base64)\"" ;;
+            *aws_s3_bucket.music_audio.bucket*) [ "\${NO_BUCKET:-0}" = 0 ] || exit 1; echo "\"\$(printf '%s' demo-music-audio-1 | base64)\"" ;;
             local.onboarding_enabled) [ "\${ONBOARDING:-0}" = 1 ] && echo true || echo false ;;
             *) exit 1 ;;
         esac ;;
     "output lambda_edge_config") echo '{"FORA_ENFORCE_BINDING":"true"}' ;;
     "output vm_public_ip") echo 192.0.2.10 ;;
+    "output music_resource_owner_id") echo demo-music-owner ;;
+    "output exchange_url") echo https://exchange.demo.example ;;
     "output caddy_hostnames") echo "exchange.demo.example login.demo.example" ;;
     apply*) echo "terraform \$*" >> "${calls}" ;;
     *) exit 1 ;;
@@ -98,7 +131,9 @@ case "\$3" in
 esac
 STUB
 # ssh prints a Caddy log with one error per hostname, or fails when SSH_FAIL
-# is set. curl fails for the hostname named in NO_TLS.
+# is set. curl fails for the hostname named in NO_TLS. For the music site's
+# smoke it answers -w with MUSIC_DOC_CODE (default 200) and -D with the
+# refusal the edge sends an AI bot, or MUSIC_BOT_HEADERS when set.
 cat > "${work}/bin/ssh" <<STUB
 #!/usr/bin/env bash
 echo "ssh \$*" >> "${calls}"
@@ -113,13 +148,17 @@ cat > "${work}/bin/curl" <<STUB
 #!/usr/bin/env bash
 host="\${!#}"; host="\${host#https://}"; host="\${host%/}"
 echo "curl \${host}" >> "${calls}"
+case " \$* " in
+    *" -w "*) printf '%s' "\${MUSIC_DOC_CODE:-200}" ;;
+    *" -D "*) printf '%b' "\${MUSIC_BOT_HEADERS:-HTTP/2 403\\r\\nX-Content-Rules: https://demo-music.publisher.example/.well-known/fora.json\\r\\nX-FORA-Exchange: https://exchange.demo.example\\r\\n\\r\\n}" ;;
+esac
 [ "\${host}" != "\${NO_TLS:-}" ]
 STUB
 printf '#!/usr/bin/env bash\necho "ssh-keygen $*" >> "%s"\n' "${calls}" > "${work}/bin/ssh-keygen"
 chmod +x "${scripts}"/*.sh "${work}/bin"/*
 
 run_script() {
-    rm -f "${calls}" "${work}/console-calls" "${work}/src/edge/dist/lambda-edge.zip"
+    rm -f "${calls}" "${work}/console-calls" "${work}/seeds" "${work}/seeded-feed" "${work}/src/edge/dist/lambda-edge.zip" "${work}/src/edge/dist/lambda-edge-music.zip"
     touch "${calls}"
     out="$(env -u STACK_DIR -u TAG PATH="${work}/bin:${PATH}" PREFIX="${PREFIX-group/project}" REGISTRY=reg.example \
         "${scripts}/redeploy-demo.sh" "$@" 2>&1)" && return 0 || return $?
@@ -131,7 +170,7 @@ img="reg.example/group/project"
 
 # A clean run: every step, in order.
 run_script -auto-approve || fail "clean run exited $?: ${out}"
-[ "$(steps)" = "build-push-images.sh build-lambda-edge.sh terraform ssh-keygen ssh curl curl bootstrap-identity.sh seed-staging.sh fund-staging-agent.sh smoke.sh" ] \
+[ "$(steps)" = "music-catalog-bucket.py build-push-images.sh build-lambda-edge.sh build-lambda-edge.sh terraform ssh-keygen ssh curl curl bootstrap-identity.sh seed-staging.sh seed-staging.sh fund-staging-agent.sh smoke.sh curl curl" ] \
     || fail "clean run steps: $(steps)"
 grep -qx "build-push-images.sh export STACK_DIR=${stack} --tag=${tag} exchange broker identity publisher" "${calls}" \
     || fail "images not built from the export with the commit tag: $(grep build-push "${calls}")"
@@ -139,8 +178,23 @@ grep -qx "build-lambda-edge.sh export STACK_DIR=${stack} ${stack}/lambda-edge-co
     || fail "the edge bundle was not built from the export, the rendered config and the configured publisher domain"
 [ "$(cat "${stack}/lambda-edge-config.json")" = '{"FORA_ENFORCE_BINDING":"false"}' ] \
     || fail "the Lambda config was not rendered from the current configuration: $(cat "${stack}/lambda-edge-config.json")"
-[ "$(cat "${work}/src/edge/dist/lambda-edge.zip" 2>/dev/null)" = "bundle from export" ] \
+[ "$(cat "${work}/src/edge/dist/lambda-edge.zip" 2>/dev/null)" = "bundle from export for demo.publisher.example" ] \
     || fail "the bundle built from the export is not where the stack deploys it from"
+grep -qx "build-lambda-edge.sh export STACK_DIR=${stack} ${stack}/lambda-edge-music-config.json demo-music.publisher.example" "${calls}" \
+    || fail "the music bundle was not built from its own config for its own hostname"
+[ "$(cat "${stack}/lambda-edge-music-config.json")" = '{"LICENSED_PATHS_JSON":"[]"}' ] \
+    || fail "the music Lambda config was not rendered from the current configuration"
+[ "$(cat "${work}/src/edge/dist/lambda-edge-music.zip" 2>/dev/null)" = "bundle from export for demo-music.publisher.example" ] \
+    || fail "the music bundle is not where the stack deploys it from"
+[[ "$(sed -n 1p "${calls}")" == "music-catalog-bucket.py export verify --bucket demo-music-audio-1 --out /"*"/music-feed.jsonl" ]] \
+    || fail "the bucket was not verified from the export with the bucket in the state: $(sed -n 1p "${calls}")"
+[ "$(sed -n 1p "${work}/seeds")" = "domain= id= name= feed= batch=" ] || fail "the first seed call was given a site: $(sed -n 1p "${work}/seeds")"
+[[ "$(sed -n 2p "${work}/seeds")" == "domain=demo-music.publisher.example id=demo-music-owner name=Music sample catalog (demo) feed=/"*"/music-feed.jsonl batch=128" ]] \
+    || fail "the music seed call: $(sed -n 2p "${work}/seeds")"
+grep -q '"/tracks/000/000614.mp3"' "${work}/seeded-feed" || fail "the music seed did not push the feed the bucket verification wrote"
+for u in demo-music.publisher.example/.well-known/fora.json demo-music.publisher.example/tracks/000/000614.mp3; do
+    grep -qx "curl ${u}" "${calls}" || fail "the music smoke did not fetch ${u}"
+done
 grep -qx "terraform apply -replace=module.vm.aws_instance.this -var=image_registry=reg.example -var=image_prefix=group/project -var=image_tag=${tag} -auto-approve" "${calls}" \
     || fail "apply arguments: $(grep '^terraform' "${calls}")"
 [ -s "${work}/console-calls" ] || fail "no terraform console read was recorded"
@@ -171,9 +225,24 @@ grep -q -- "-var=onboarding_image=" "${calls}" && fail "an onboarding image was 
 grep -q "does not carry its source" <<<"${out}" || fail "the skipped rebuild is not reported: ${out}"
 
 # A lambda_zip_path set in tfvars: the bundle is copied there.
-ZIP_PATH="${work}/custom/edge.zip" run_script || fail "custom zip path run exited $?: ${out}"
-[ "$(cat "${work}/custom/edge.zip" 2>/dev/null)" = "bundle from export" ] \
+ZIP_PATH="${work}/custom/edge.zip" MUSIC_ZIP_PATH="${work}/custom/music.zip" run_script || fail "custom zip path run exited $?: ${out}"
+[ "$(cat "${work}/custom/edge.zip" 2>/dev/null)" = "bundle from export for demo.publisher.example" ] \
     || fail "the bundle was not copied to the lambda_zip_path from tfvars"
+[ "$(cat "${work}/custom/music.zip" 2>/dev/null)" = "bundle from export for demo-music.publisher.example" ] \
+    || fail "the music bundle was not copied to the music_lambda_zip_path from tfvars"
+
+# The music site's smoke stops the run on a wrong answer.
+if MUSIC_DOC_CODE=404 run_script; then fail "a missing music fora.json did not fail the run"; fi
+[[ "${out}" == *"/.well-known/fora.json returned 404"* ]] || fail "the missing music fora.json was not reported: ${out}"
+if MUSIC_BOT_HEADERS='HTTP/2 200\r\n\r\n' run_script; then fail "an AI bot served the music test track without failing the run"; fi
+[[ "${out}" == *'no "HTTP/[0-9.]* 403"'* ]] || fail "the served AI-bot fetch was not reported: ${out}"
+if MUSIC_BOT_HEADERS='HTTP/2 403\r\nX-Content-Rules: https://demo.publisher.example/.well-known/fora.json\r\nX-FORA-Exchange: https://exchange.demo.example\r\n\r\n' run_script; then
+    fail "a refusal pointing at the other site's fora.json did not fail the run"
+fi
+[[ "${out}" == *'no "x-content-rules: https://demo-music.publisher.example/.well-known/fora.json"'* ]] || fail "the wrong X-Content-Rules was not reported: ${out}"
+if MUSIC_BOT_HEADERS='HTTP/2 403\r\nX-Content-Rules: https://demo-music.publisher.example/.well-known/fora.json\r\n\r\n' run_script; then
+    fail "a refusal without X-FORA-Exchange did not fail the run"
+fi
 
 # A hostname without a trusted certificate stops the run before the bootstrap,
 # and the output names the hostname and Caddy's error for it only.
@@ -188,10 +257,19 @@ if SSH_FAIL=1 NO_TLS=login.demo.example TLS_WAIT_SECONDS=0 run_script; then fail
 
 # A failing step stops the run: nothing after the seed.
 if FAIL_STEP=seed-staging.sh run_script; then fail "a failed seed did not fail the run"; fi
-[ "$(steps)" = "build-push-images.sh build-lambda-edge.sh terraform ssh-keygen ssh curl curl bootstrap-identity.sh seed-staging.sh" ] \
+[ "$(steps)" = "music-catalog-bucket.py build-push-images.sh build-lambda-edge.sh build-lambda-edge.sh terraform ssh-keygen ssh curl curl bootstrap-identity.sh seed-staging.sh" ] \
     || fail "steps after a failed seed: $(steps)"
 if FAIL_STEP=build-push-images.sh run_script; then fail "a failed image build did not fail the run"; fi
-[ "$(steps)" = "build-push-images.sh" ] || fail "steps after a failed build: $(steps)"
+[ "$(steps)" = "music-catalog-bucket.py build-push-images.sh" ] || fail "steps after a failed build: $(steps)"
+
+# A bucket that does not hold a verified catalog, or that is not in the state
+# yet, stops the run before anything is built, with the first-upload steps.
+if FAIL_STEP=music-catalog-bucket.py run_script; then fail "a failed bucket verification did not fail the run"; fi
+[ "$(steps)" = "music-catalog-bucket.py" ] || fail "steps after a failed bucket verification: $(steps)"
+[[ "${out}" == *"terraform apply -target=aws_s3_bucket.music_audio"* ]] || fail "the first-upload steps were not printed: ${out}"
+if NO_BUCKET=1 run_script; then fail "a bucket missing from the state did not fail the run"; fi
+[ ! -s "${calls}" ] || fail "a bucket missing from the state still ran: $(steps)"
+[[ "${out}" == *"(not in the state yet)"* ]] || fail "the missing bucket was not reported: ${out}"
 
 # Refused before anything runs.
 if DIRTY=1 run_script; then fail "a dirty tree was accepted"; fi

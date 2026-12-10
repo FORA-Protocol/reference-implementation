@@ -6,11 +6,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/FORA-Protocol/protocol/sdk/go/resolvers"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
@@ -21,6 +24,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/exchangeclient"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/repo"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // noLogin is a login provider nobody signs in through: the key directory is
@@ -59,7 +63,21 @@ func startConsoleAt(t *testing.T, clk clock.Clock) *httptest.Server {
 	if _, err := rand.Read(key); err != nil {
 		t.Fatalf("session key: %v", err)
 	}
+	// The tenant map is never refreshed: the key directory answers before any
+	// tenant lookup has succeeded, because the Exchange verifies the lookup
+	// itself against this directory.
+	tenants, err := tenant.New(tenant.Config{
+		PublicOrigin: "https://console.example", Upstream: noLogin{}, ExchangeURL: "https://exchange.example",
+		Lookup: client.LookupTenant, Logger: testutil.DiscardLogger(),
+		NewUpstream: func(context.Context, string, string, string) (tenant.Upstream, error) {
+			return nil, errors.New("this console loads no credentials file")
+		},
+	})
+	if err != nil {
+		t.Fatalf("tenant map: %v", err)
+	}
 	handler, err := app.Build(app.Config{
+		Tenants:       tenants,
 		Logger:        testutil.DiscardLogger(),
 		Accounts:      repo.NewAccountRepo(sqlc.New(pool)),
 		Upstream:      noLogin{},
@@ -105,6 +123,26 @@ func fetchDirectory(t *testing.T, base string) *forawellknown.WBAFile {
 	return f
 }
 
+// sdkSelectsThePublishedKey checks that the SDK's selector, reading f at now,
+// selects the key the console publishes. That selection is what a verifier of
+// the console's signatures makes when it reads this directory.
+func sdkSelectsThePublishedKey(t *testing.T, f *forawellknown.WBAFile, now time.Time) {
+	t.Helper()
+	pub, err := resolvers.ActiveEd25519Key(f, now)
+	if err != nil {
+		t.Fatalf("at %s the SDK selects none of the directory's %d keys: %v",
+			now.Format(time.RFC3339), len(f.GetKeys()), err)
+	}
+	published, err := forawellknown.PublicKey(f.GetKeys()[0])
+	if err != nil {
+		t.Fatalf("decode the published key: %v", err)
+	}
+	if !pub.Equal(published) {
+		t.Fatalf("at %s the SDK selects a key other than the one the console publishes",
+			now.Format(time.RFC3339))
+	}
+}
+
 // TestKeyDirectory_WindowMovesWithTheClock checks what the Exchange depends on
 // to keep trusting a long-running console: the published key is active at
 // every instant the console is up, not only in the ninety days after start-up.
@@ -115,18 +153,13 @@ func TestKeyDirectory_WindowMovesWithTheClock(t *testing.T) {
 	clk := clock.NewDeterministic(start)
 	srv := startConsoleAt(t, clk)
 
-	if got := forawellknown.ActiveKeys(fetchDirectory(t, srv.URL), clk.Now()); len(got) != 1 {
-		t.Fatalf("at start-up: %d active keys, want 1", len(got))
-	}
+	sdkSelectsThePublishedKey(t, fetchDirectory(t, srv.URL), clk.Now())
 
 	// Past the ninety-day window the start-up document declared. A document
 	// stamped once would now carry only a lapsed key.
 	clk.Advance(91 * 24 * time.Hour)
 	f := fetchDirectory(t, srv.URL)
-	if got := forawellknown.ActiveKeys(f, clk.Now()); len(got) != 1 {
-		t.Fatalf("after 91 days: %d active keys, want 1 (not_after %q, now %s)",
-			len(got), f.GetKeys()[0].GetNotAfter(), clk.Now().Format(time.RFC3339))
-	}
+	sdkSelectsThePublishedKey(t, f, clk.Now())
 	notAfter, err := time.Parse(time.RFC3339, f.GetKeys()[0].GetNotAfter())
 	if err != nil {
 		t.Fatalf("not_after: %v", err)

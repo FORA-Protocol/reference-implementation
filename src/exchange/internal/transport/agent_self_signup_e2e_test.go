@@ -25,6 +25,7 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	rwktestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 )
 
@@ -116,7 +117,13 @@ type agentCombinedOrigin struct {
 	agentPriv    ed25519.PrivateKey
 }
 
-func newAgentCombinedOrigin(t *testing.T, provider string, contributors []string, agentID string, agentPriv ed25519.PrivateKey) *agentCombinedOrigin {
+func newAgentCombinedOrigin(
+	t *testing.T,
+	provider string,
+	contributors []string,
+	agentID string,
+	agentPriv ed25519.PrivateKey,
+) *agentCombinedOrigin {
 	t.Helper()
 	o := &agentCombinedOrigin{
 		provider: provider, contributors: contributors,
@@ -204,9 +211,7 @@ func TestAgentSelfSignup_ExplicitRegister(t *testing.T) {
 	h := newAgentHarness(t)
 
 	// Step 1: a separate publisher caller pushes three URIs against the harness's
-	// tenant domain. The term's Pricing.estimated_quantity is set so the
-	// zero-estimate strict-reject branch of the validator does not fire when the
-	// e2e flow later reports ConsumedQuantity = 1.
+	// tenant domain.
 	entries := []*forav1.ResourceEntry{
 		{Domain: h.publisherDom, Path: "/articles/one", Terms: []*forav1.LicenseTerm{seedPricedTermEst(1)}},
 		{Domain: h.publisherDom, Path: "/articles/two", Terms: []*forav1.LicenseTerm{seedPricedTermEst(1)}},
@@ -263,9 +268,10 @@ func TestAgentSelfSignup_ExplicitRegister(t *testing.T) {
 		t.Fatalf("signed url parse: %v", err)
 	}
 	// The items[] path persists under the DERIVED key idempotency_key:offer_id.
-	txRec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(h.ctx, idempotencyKey+":"+first.GetOfferId())
+	txRec, err := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(h.ctx, h.tenantID, idempotencyKey+":"+first.GetOfferId())
 	if err != nil {
-		t.Fatalf("TransactionRepo.ByIdempotencyKey: %v", err)
+		t.Fatalf("TransactionRepo.ByTenantAndIdempotencyKey: %v", err)
 	}
 	if len(txRec.SignedURLHash) != 32 {
 		t.Fatalf("signed_url_hash len = %d, want 32", len(txRec.SignedURLHash))
@@ -280,7 +286,17 @@ func TestAgentSelfSignup_ExplicitRegister(t *testing.T) {
 	}
 
 	// Step 8: ReportUsage accepted=true.
-	repResp, err := h.exchange.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-"+uuid.NewString(), item.GetTransactionId(), item.GetBillingId(), &forav1.Usage{ConsumedQuantity: 1, Function: []string{"ai_input"}})))
+	repResp, err := h.exchange.ReportUsage(
+		h.ctx,
+		connect.NewRequest(
+			newUsageReport(
+				"r-"+uuid.NewString(),
+				item.GetTransactionId(),
+				item.GetBillingId(),
+				&forav1.Usage{ConsumedQuantity: 1, Function: []string{exchangetest.AIInput}},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("ReportUsage: %v", err)
 	}
@@ -338,7 +354,10 @@ func (h *agentHarness) discoverOffers(
 	for i, e := range entries {
 		uris[i] = "https://" + e.GetDomain() + e.GetPath()
 	}
-	discResp, err := h.exchange.DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester(agentID, agentID), uris)))
+	discResp, err := h.exchange.DiscoverResources(
+		h.ctx,
+		connect.NewRequest(newResourceQuery(newRequester(agentID, agentID), uris)),
+	)
 	if err != nil {
 		t.Fatalf("DiscoverResources: %v", err)
 	}
@@ -390,9 +409,12 @@ func TestAgentSelfSignup_LazyFirstSeen(t *testing.T) {
 	}
 
 	client := h.signedCat(lazyAgentID, priv)
-	pushResp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(lazyTenantID, lazyAgentID, []*forav1.ResourceEntry{
-		{Domain: lazyAgentID, Path: "/feed/latest"},
-	})))
+	pushResp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(lazyTenantID, lazyAgentID, []*forav1.ResourceEntry{
+			{Domain: lazyAgentID, Path: "/feed/latest"},
+		})),
+	)
 	if err != nil {
 		t.Fatalf("lazy push: %v", err)
 	}
@@ -447,7 +469,8 @@ func TestAgentSelfSignup_RotatedKeyRepinnedAndAccepted(t *testing.T) {
 	h.registerHost(agentID, originA.server.URL)
 
 	if _, err := h.signedCat(agentID, keyAPriv).PushResources(h.ctx,
-		connect.NewRequest(newPushRequest(tenantID, agentID, []*forav1.ResourceEntry{{Domain: agentID, Path: "/feed/a"}}))); err != nil {
+		connect.NewRequest(newPushRequest(tenantID, agentID, []*forav1.ResourceEntry{{Domain: agentID, Path: "/feed/a"}})),
+	); err != nil {
 		t.Fatalf("first push (self-signup with keyA): %v", err)
 	}
 

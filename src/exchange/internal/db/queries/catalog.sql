@@ -5,17 +5,19 @@ SELECT * FROM fora.catalog WHERE tenant_id = $1 ORDER BY uri_prefix;
 SELECT * FROM fora.catalog ORDER BY tenant_id, uri_prefix;
 
 -- name: ListCatalogOwnership :many
--- The rows the URI-ownership gate checks one push against: every row that holds
--- one of the pushed URIs or one of the pushed resource ids. Both columns are
--- indexed (UNIQUE(uri), PRIMARY KEY), so the read costs the size of the push,
--- not of the catalog. admin:cross_tenant — ownership is a global property.
+-- The rows the URI-ownership gate checks one push against: every row of the
+-- pushing tenant that holds one of the pushed URIs or one of the pushed
+-- resource ids. Both columns are indexed (UNIQUE (tenant_id, uri), PRIMARY
+-- KEY), so the read is as large as the push, not as large as the catalog.
+-- Tenant-scoped.
 SELECT resource_id, uri
   FROM fora.catalog
- WHERE uri = ANY(sqlc.arg(uris)::text[])
-    OR resource_id = ANY(sqlc.arg(resource_ids)::text[]);
+ WHERE tenant_id = sqlc.arg(tenant_id)
+   AND (uri = ANY(sqlc.arg(uris)::text[])
+        OR resource_id = ANY(sqlc.arg(resource_ids)::text[]));
 
 -- name: GetCatalogEntry :one
-SELECT * FROM fora.catalog WHERE resource_id = $1;
+SELECT * FROM fora.catalog WHERE resource_id = $1 AND tenant_id = $2;
 
 -- name: UpsertCatalogEntry :one
 INSERT INTO fora.catalog (
@@ -23,8 +25,9 @@ INSERT INTO fora.catalog (
     delivery_method, metadata, resource_owner_id, title, auto_imported, domain
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (resource_id) DO UPDATE
-   SET tenant_id = EXCLUDED.tenant_id,
-       uri = EXCLUDED.uri,
+   -- tenant_id is not in this list: an upsert never moves a row to another
+   -- tenant. The guard below refuses one that tries.
+   SET uri = EXCLUDED.uri,
        -- The domain is part of the address, which the guard below keeps
        -- unchanged, so this rewrites the value the row already holds.
        domain = EXCLUDED.domain,
@@ -52,7 +55,12 @@ ON CONFLICT (resource_id) DO UPDATE
  -- race-safe backstop: when the conflicting row holds a different uri the
  -- update is suppressed and RETURNING yields no row, which the repository
  -- surfaces as an immutability error.
+ -- The tenant guard keeps a row on its tenant. A pushed resource_id is derived
+ -- from the selected tenant, so a public push never names another tenant's
+ -- row. Should a write ever do so, the update is suppressed and RETURNING
+ -- yields no row, instead of the row being handed to the writer's tenant.
  WHERE fora.catalog.uri = EXCLUDED.uri
+   AND fora.catalog.tenant_id = EXCLUDED.tenant_id
 RETURNING *;
 
 -- name: ListCatalogPagesOfSite :many

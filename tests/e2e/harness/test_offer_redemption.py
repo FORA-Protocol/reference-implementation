@@ -92,7 +92,7 @@ pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 # PRICED demo resource, so a price tamper is meaningful AND the happy path
 # delivers a real fetch + an observable cost. Sold by exchange-c on the
 # CloudFront RSA scheme.
-_RESOURCE_URI = f"http://{DEMO_SFX_DOMAIN}/sfx/wooden-door-creak.json"
+_RESOURCE_URI = f"https://{DEMO_SFX_DOMAIN}/sfx/wooden-door-creak.json"
 
 
 def _verified_offer(agent: FreshAgent) -> VerifiedOffer:

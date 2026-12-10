@@ -102,7 +102,6 @@ type HTTPDoer = forawellknown.HTTPDoer
 type Options struct {
 	TTL     time.Duration
 	Timeout time.Duration
-	Scheme  string
 	// Clk is the time source consulted to stamp Result.FetchedAt on the
 	// success path and to drive the shared cache's TTL comparisons.
 	// Defaults to clock.System{}.
@@ -145,7 +144,6 @@ func New(client HTTPDoer, logger *slog.Logger, opts Options) *Prober {
 	}
 	cache := forawellknown.NewCache(forawellknown.CacheOptions{
 		Client:     client,
-		Scheme:     opts.Scheme,
 		TTL:        opts.TTL,
 		Timeout:    opts.Timeout,
 		Clk:        opts.Clk,

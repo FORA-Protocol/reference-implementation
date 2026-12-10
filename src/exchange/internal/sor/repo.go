@@ -16,20 +16,27 @@ import (
 // It owns the row↔domain mapping (including the extra JSONB round-trip) so the
 // adapter above it speaks only in domain Accounts.
 type AccountRepo interface {
-	// InsertIfAbsent persists acct unless an account for its subdomain already
-	// exists. inserted reports which happened: (acct, true, nil) on a fresh
+	// InsertIfAbsent persists acct unless an account for its (tenant,
+	// subdomain) already exists. inserted reports which happened: (acct, true, nil) on a fresh
 	// insert; (zero, false, nil) when the subdomain already has an account —
 	// the "already exists" outcome is a SUCCESS signal, never an error, and
 	// the existing row is deliberately untouched (ADR-021 D4).
 	InsertIfAbsent(ctx context.Context, acct Account) (stored Account, inserted bool, err error)
-	// BySubdomain returns the account for a subdomain, or ErrAccountNotFound.
-	BySubdomain(ctx context.Context, subdomain string) (Account, error)
+	// BySubdomain returns the account for a subdomain on a tenant, or
+	// ErrAccountNotFound.
+	BySubdomain(ctx context.Context, tenantID, subdomain string) (Account, error)
 	// ActiveByBillingRef returns the SoR-owned active flag for an account, or
 	// ErrAccountNotFound when no account has that billing_ref.
 	ActiveByBillingRef(ctx context.Context, billingRef string) (bool, error)
 	// SetActive sets the SoR-owned active flag of the account with this
 	// billing_ref, or returns ErrAccountNotFound when no account has it.
 	SetActive(ctx context.Context, billingRef string, active bool) error
+	// AssignUnowned sets tenantID on every account that has no tenant and
+	// returns how many rows it changed.
+	//
+	// admin:cross_tenant — not filtered by tenant on purpose: the rows it
+	// changes have none. Its call sites carry the same marker.
+	AssignUnowned(ctx context.Context, tenantID string) (int64, error)
 }
 
 // NewAccountRepo composes an AccountRepo over a generated sqlc.Querier.
@@ -43,6 +50,7 @@ func (r *accountRepo) InsertIfAbsent(ctx context.Context, acct Account) (Account
 		return Account{}, false, err
 	}
 	row, err := r.q.InsertAgentAccountIfAbsent(ctx, sqlc.InsertAgentAccountIfAbsentParams{
+		TenantID:                nullableText(acct.TenantID),
 		BillingRef:              acct.BillingRef,
 		Subdomain:               acct.Subdomain,
 		Email:                   nullableText(acct.Email),
@@ -59,7 +67,7 @@ func (r *accountRepo) InsertIfAbsent(ctx context.Context, acct Account) (Account
 		Extra:                   extra,
 	})
 	if err != nil {
-		// ON CONFLICT (subdomain) DO NOTHING returns zero rows when the
+		// ON CONFLICT (tenant_id, subdomain) DO NOTHING returns zero rows when the
 		// account already exists, so the :one query surfaces pgx.ErrNoRows on
 		// the idempotent-repeat path. That is the success signal "already
 		// exists", not an error.
@@ -75,8 +83,11 @@ func (r *accountRepo) InsertIfAbsent(ctx context.Context, acct Account) (Account
 	return stored, true, nil
 }
 
-func (r *accountRepo) BySubdomain(ctx context.Context, subdomain string) (Account, error) {
-	row, err := r.q.GetAgentAccountBySubdomain(ctx, subdomain)
+func (r *accountRepo) BySubdomain(ctx context.Context, tenantID, subdomain string) (Account, error) {
+	row, err := r.q.GetAgentAccountBySubdomain(ctx, sqlc.GetAgentAccountBySubdomainParams{
+		TenantID:  nullableText(tenantID),
+		Subdomain: subdomain,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Account{}, ErrAccountNotFound
@@ -111,12 +122,21 @@ func (r *accountRepo) SetActive(ctx context.Context, billingRef string, active b
 	return nil
 }
 
+func (r *accountRepo) AssignUnowned(ctx context.Context, tenantID string) (int64, error) {
+	n, err := r.q.AssignUnownedAgentAccounts(ctx, nullableText(tenantID)) // admin:cross_tenant — see the port doc
+	if err != nil {
+		return 0, fmt.Errorf("assign unowned agent accounts: %w", err)
+	}
+	return n, nil
+}
+
 func accountFromRow(row sqlc.SorAgentAccount) (Account, error) {
 	extra, err := unmarshalExtra(row.Extra)
 	if err != nil {
 		return Account{}, err
 	}
 	return Account{
+		TenantID:   textOrZero(row.TenantID),
 		BillingRef: row.BillingRef,
 		Subdomain:  row.Subdomain,
 		Active:     row.Active,

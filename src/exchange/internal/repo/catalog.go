@@ -52,13 +52,22 @@ type CatalogRepo interface {
 	// UpsertTx runs the same upsert inside an open transaction so a batch of
 	// entries commits atomically (Arch rule 7).
 	UpsertTx(ctx context.Context, tx pgx.Tx, e CatalogEntry) (CatalogEntry, error)
+	// ListAll reads every tenant's rows (admin:cross_tenant). Its one
+	// production caller is the catalog snapshot's load at Bootstrap, which
+	// indexes every tenant's rows from a single read; every other production
+	// read names its tenant.
 	ListAll(ctx context.Context) ([]CatalogEntry, error)
-	ByID(ctx context.Context, resourceID string) (CatalogEntry, error)
-	// OwnersOf returns who holds each of uris and where each of resourceIDs
-	// lives: one CatalogURIOwner per stored row whose uri is in uris or whose
-	// resource_id is in resourceIDs, across every tenant. The read is indexed on
-	// both columns, so it costs the size of the request, not of the catalog.
-	OwnersOf(ctx context.Context, uris, resourceIDs []string) ([]CatalogURIOwner, error)
+	// ListByTenant reads the rows of one tenant.
+	ListByTenant(ctx context.Context, tenantID string) ([]CatalogEntry, error)
+	// ByID reads one tenant's row by its resource_id. A row of another tenant
+	// reads as ErrCatalogNotFound.
+	ByID(ctx context.Context, tenantID, resourceID string) (CatalogEntry, error)
+	// OwnersOf returns, for one tenant, who holds each of uris and where each of
+	// resourceIDs is stored: one CatalogURIOwner per row of that tenant whose
+	// uri is in uris or whose resource_id is in resourceIDs. The read is indexed
+	// on both columns, so it reads as many rows as the request names, however
+	// large the catalog is.
+	OwnersOf(ctx context.Context, tenantID string, uris, resourceIDs []string) ([]CatalogURIOwner, error)
 }
 
 // CatalogURIOwner pairs a stored catalog row's resource_id with its URI: which
@@ -79,6 +88,14 @@ var ErrCatalogNotFound = errors.New("repo: catalog entry not found")
 // race-safe database backstop (the upsert's DO UPDATE is guarded on an
 // unchanged uri and returns no row when the guard fails).
 var ErrCatalogURIImmutable = errors.New("repo: catalog uri is immutable for an existing resource_id")
+
+// ErrCatalogRowOfAnotherTenant is returned when an upsert names a resource_id
+// whose row belongs to a different tenant. The upsert never moves a row
+// between tenants: its DO UPDATE is guarded on an unchanged tenant_id and
+// returns no row when the guard fails. A public push cannot reach this, because
+// the service derives every resource_id from the selected tenant; the guard is
+// the database backstop should a write ever name another tenant's row.
+var ErrCatalogRowOfAnotherTenant = errors.New("repo: catalog resource_id belongs to another tenant")
 
 // ErrCatalogOwnerNotRegistered is returned when an entry names a payee that is
 // not a registered publisher. The push gate already refuses an entry whose
@@ -119,11 +136,8 @@ func upsertCatalog(ctx context.Context, q sqlc.Querier, e CatalogEntry) (Catalog
 		Domain:          e.Domain,
 	})
 	if err != nil {
-		// The guarded DO UPDATE (WHERE catalog.uri = EXCLUDED.uri) is the only
-		// way this INSERT ... RETURNING yields no row: the resource exists and
-		// the push tried to move its URI.
 		if errors.Is(err, pgx.ErrNoRows) {
-			return CatalogEntry{}, ErrCatalogURIImmutable
+			return CatalogEntry{}, refusedUpsertCause(ctx, q, e)
 		}
 		return CatalogEntry{}, mapInsertErr(
 			err, "upsert catalog entry", nil,
@@ -132,21 +146,49 @@ func upsertCatalog(ctx context.Context, q sqlc.Querier, e CatalogEntry) (Catalog
 	return catalogFromRow(row), nil
 }
 
+// refusedUpsertCause names why the guarded DO UPDATE returned no row. The
+// guard (same uri AND same tenant_id) fails for one of two reasons. When the
+// writer's own tenant holds the resource_id, the push tried to move its URI.
+// Otherwise the row belongs to another tenant. The check reads only the
+// writer's tenant, through the same querier, so inside UpsertTx it sees the
+// same transaction.
+func refusedUpsertCause(ctx context.Context, q sqlc.Querier, e CatalogEntry) error {
+	_, err := q.GetCatalogEntry(ctx, sqlc.GetCatalogEntryParams{
+		ResourceID: e.ResourceID, TenantID: e.TenantID,
+	})
+	switch {
+	case err == nil:
+		return ErrCatalogURIImmutable
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrCatalogRowOfAnotherTenant
+	default:
+		return fmt.Errorf("read catalog entry after refused upsert: %w", err)
+	}
+}
+
 func (r *catalogRepo) ListAll(ctx context.Context) ([]CatalogEntry, error) {
 	rows, err := r.q.ListAllCatalog(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list all catalog: %w", err)
 	}
+	return catalogFromRows(rows), nil
+}
+
+func catalogFromRows(rows []sqlc.ForaCatalog) []CatalogEntry {
 	out := make([]CatalogEntry, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, catalogFromRow(row))
 	}
-	return out, nil
+	return out
 }
 
-func (r *catalogRepo) OwnersOf(ctx context.Context, uris, resourceIDs []string) ([]CatalogURIOwner, error) {
+func (r *catalogRepo) OwnersOf(
+	ctx context.Context,
+	tenantID string,
+	uris, resourceIDs []string,
+) ([]CatalogURIOwner, error) {
 	rows, err := r.q.ListCatalogOwnership(ctx, sqlc.ListCatalogOwnershipParams{
-		Uris: uris, ResourceIds: resourceIDs,
+		TenantID: tenantID, Uris: uris, ResourceIds: resourceIDs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list catalog ownership: %w", err)
@@ -158,8 +200,18 @@ func (r *catalogRepo) OwnersOf(ctx context.Context, uris, resourceIDs []string) 
 	return out, nil
 }
 
-func (r *catalogRepo) ByID(ctx context.Context, resourceID string) (CatalogEntry, error) {
-	row, err := r.q.GetCatalogEntry(ctx, resourceID)
+func (r *catalogRepo) ListByTenant(ctx context.Context, tenantID string) ([]CatalogEntry, error) {
+	rows, err := r.q.ListCatalogByTenant(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list catalog by tenant: %w", err)
+	}
+	return catalogFromRows(rows), nil
+}
+
+func (r *catalogRepo) ByID(ctx context.Context, tenantID, resourceID string) (CatalogEntry, error) {
+	row, err := r.q.GetCatalogEntry(ctx, sqlc.GetCatalogEntryParams{
+		ResourceID: resourceID, TenantID: tenantID,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return CatalogEntry{}, ErrCatalogNotFound

@@ -11,8 +11,10 @@ import (
 	connect "connectrpc.com/connect"
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 	foraconnect "github.com/FORA-Protocol/protocol/gen/go/fora/v1/forav1connect"
+	"github.com/FORA-Protocol/protocol/sdk/go/resolvers"
 	"github.com/google/uuid"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/catalogfeed"
 	rwtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
@@ -66,7 +68,7 @@ func (e *Exchange) Buyer(t testing.TB) *Buyer {
 	if _, err := repo.NewAgentRepo(m.queries).Upsert(m.ctx, repo.Agent{
 		ID:            id,
 		PublicKey:     pub,
-		DiscoveryURL:  "https://" + id + "/.well-known/http-message-signatures-directory",
+		DiscoveryURL:  resolvers.WBADirectoryURL("https", id),
 		RequesterType: string(sqlc.ForaRequesterTypeAGENT),
 	}); err != nil {
 		t.Fatalf("agent %s: %v", id, err)
@@ -77,7 +79,7 @@ func (e *Exchange) Buyer(t testing.TB) *Buyer {
 	if err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
-	m.ledger.fund(t, m.salt, resp.Msg.GetBillingRef(), startingBalance)
+	m.ledger.fund(t, m.salt, m.ledgerNamespace(t), resp.Msg.GetBillingRef(), startingBalance)
 	return &Buyer{m: m, id: id, priv: priv, client: client}
 }
 
@@ -97,7 +99,7 @@ func (b *Buyer) Buy(t testing.TB, domain, path string, term *forav1.LicenseTerm)
 func (b *Buyer) BuyTitled(t testing.TB, domain, path, title string, term *forav1.LicenseTerm) Sale {
 	t.Helper()
 	b.m.push(t, domain, path, title, term)
-	uri := "https://" + domain + path
+	uri := catalogfeed.ResourceURI(domain, path)
 	requester := Requester(b.id, b.id)
 	found, err := b.client.DiscoverResources(b.m.ctx, connect.NewRequest(
 		ResourceQuery(b.m.exchange, requester, []string{uri})))

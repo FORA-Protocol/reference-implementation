@@ -38,7 +38,6 @@ linters:
     - cyclop
     - funlen
     - gocognit
-    - gocyclo
     - lll
     - maintidx
     - nestif
@@ -55,18 +54,17 @@ linters:
     - forbidigo
   settings:
     cyclop:
-      max-complexity: 15
+      max-complexity: 10
     funlen:
       lines: 80
       statements: 50
       ignore-comments: true
     gocognit:
-      min-complexity: 20
-    gocyclo:
       min-complexity: 15
     lll:
-      line-length: 120
-      tab-width: 1
+      # golines below formats to the same width and tab size.
+      line-length: &line-length 120
+      tab-width: &tab-width 1
     maintidx:
       under: 20
     nestif:
@@ -74,6 +72,11 @@ linters:
     gosec:
       excludes:
         - G104 # handled by errcheck
+      config:
+        global:
+          # A #nosec comment does not switch a gosec rule off. An exemption
+          # goes in the exclusions below, with its reason.
+          nosec: true
     revive:
       rules:
         - name: var-naming
@@ -84,6 +87,8 @@ linters:
             - max: 500
               skipBlankLines: false
               skipComments: false
+        - name: argument-limit
+          arguments: [5]
     depguard:
       rules:
         # Canonical signing payloads (RFC 8785 JCS over proto-JSON) are
@@ -138,6 +143,34 @@ linters:
               desc: "shared code must not import broker internals; use protocol via Connect-Go"
           files:
             - "**/src/console/**/*_test.go"
+        # tlsclient reads a nil pool as the system roots.
+        tlsclient-only-under-tlstrust-and-httptesttls:
+          deny:
+            - pkg: "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/tlsclient"
+              desc: "build a TLS client through tlstrust (TransportTrusting, TransportSystemRoots, ConfigSystemRoots)"
+          files:
+            - "!**/internal/tlstrust/**"
+            - "!**/internal/testutil/httptesttls/**"
+        # Test code is every file no production binary compiles: a _test.go
+        # file, a file built only under a build tag, and a file of a package
+        # no command under src/*/cmd imports. TestTLSTrustRuleCoversAllTestCode
+        # in internal/guards fails when such a file is outside these globs.
+        tlstrust-not-in-test-code:
+          deny:
+            - pkg: "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/tlstrust"
+              desc: "test code reaches a service's trust through its CA-file setting: write the CA to a file and set the setting"
+          files:
+            - "$test"
+            - "**/testutil/**"
+            - "**/*test/*.go"
+            - "**/tests/e2e/**"
+            - "**/tests/gatefixtures/**"
+            - "**/e2econtrol/**"
+            - "**/*_e2e.go"
+            - "**/internal/tcstart/**"
+            - "**/internal/db/testing.go"
+            - "**/internal/db/schemaprobe.go"
+            - "**/internal/dialaddr/**"
         broker-no-exchange-internals:
           deny:
             - pkg: "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange"
@@ -174,6 +207,16 @@ linters:
           msg: "ADR-008 D1: derive elapsed time from clock.Clock.Now(), not time.Since"
         - pattern: '^time\.Until$'
           msg: "ADR-008 D1: derive remaining time from clock.Clock.Now(), not time.Until"
+        # Boot settings: a setting the Exchange server reads in
+        # boot_settings.go (loadBootSettings) is decided before the database
+        # opens, so a refused value stops the boot before any one-time step
+        # writes. The rule sends every read there. The exclusions below
+        # confine it to src/exchange/cmd/server and list the files that still
+        # read settings of their own.
+        - pattern: '^runhttp\.Env[A-Za-z]*$'
+          msg: "boot settings: read the environment in boot_settings.go (loadBootSettings) and pass the value down"
+        - pattern: '^os\.(Getenv|LookupEnv)$'
+          msg: "boot settings: read the environment in boot_settings.go (loadBootSettings) and pass the value down"
 
   exclusions:
     rules:
@@ -183,8 +226,26 @@ linters:
           - forbidigo
       # Production roots may reference the wall clock when constructing
       # the system clock or stamping startup-time metadata that does not
-      # gate behaviour at request time.
+      # gate behaviour at request time. Only the clock rule is lifted in the
+      # Exchange server, which the boot-settings rule below still covers.
       - path: 'src/exchange/cmd/server/'
+        text: 'ADR-008 D1'
+        linters:
+          - forbidigo
+      # The boot-settings rule applies to the Exchange server alone.
+      - path-except: 'src/exchange/cmd/server/'
+        text: 'boot settings'
+        linters:
+          - forbidigo
+      # Boot-settings rule: boot_settings.go, where the rule sends every read,
+      # and the Exchange server files that still read settings of their own.
+      # Most of those reads happen after the database opens. registration.go
+      # is read through loadBootSettings, and main.go reads the log level
+      # before run() and EXCHANGE_DSN when it opens the database.
+      # The list only shrinks: a file leaves with the change that moves its
+      # reads into boot_settings.go, and no file joins it.
+      - path: 'src/exchange/cmd/server/(boot_settings|adapters|admin|agent_credit|billing_namespace_e2e|billing_namespace_production|billing_tigerbeetle|console|keyresolver|keys|main|registration|sor|wellknown_wiring)\.go'
+        text: 'boot settings'
         linters:
           - forbidigo
       - path: 'src/broker/cmd/server/'
@@ -195,23 +256,11 @@ linters:
       - path: _test\.go
         linters:
           - forbidigo
-      # Relax a few size/security lints inside tests only.
+      # gosec is relaxed inside tests. The size and complexity limits apply
+      # to tests like any other file.
       - path: _test\.go
         linters:
           - gosec
-          - gocyclo
-          - gocognit
-          - funlen
-          - lll
-          - maintidx
-      # Test files take the 800-line cap that scripts/check-file-length.py
-      # enforces for every language, not revive's 500-line source cap. Before
-      # the build-tagged lint passes existed revive never loaded a tagged test
-      # file, so the two caps had not met; the length gate owns test files.
-      - path: _test\.go
-        text: 'file-length-limit'
-        linters:
-          - revive
       # Generated code is exempt across the board (sqlc output trees: the
       # Exchange/Broker main DBs and the SoR's own DB).
       - path: 'internal/(db|sor/db)/sqlc/'
@@ -242,11 +291,13 @@ linters:
         linters:
           - gosec
       # gosec G704 (SSRF via taint analysis): SSRF is a server being tricked
-      # into making a request on someone else's behalf. fora-ledger is an
-      # operator CLI, and the URL it fetches is the one the operator typed on
-      # their own command line, so there is no other party whose input reaches
-      # it. gosec sees only that a flag and an environment variable reach
-      # http.NewRequestWithContext, which is the tool's entire purpose.
+      # into making a request on someone else's behalf. The base URL fora-ledger
+      # fetches is the operator's, from a flag or an environment variable, which
+      # is the tool's entire purpose. In serve mode one visitor value also
+      # reaches the request: the transaction id, in the query string. The page
+      # passes it on only after uuid.Parse accepts it and only in canonical
+      # UUID form, which cannot change the host, the path or another parameter;
+      # the client also escapes it into a single query value.
       # Routing this through the SDK's SSRF-guarded client would break it: the
       # admin plane is not exposed, so the URL is normally a loopback tunnel
       # such as http://127.0.0.1:8091, exactly what that guard rejects.
@@ -300,7 +351,18 @@ formatters:
   enable:
     - gofumpt
     - goimports
+    # Wraps long lines at lll's limit. It leaves comments and string literals
+    # alone, so lll still reports those.
+    - golines
+  settings:
+    golines:
+      max-len: *line-length
+      tab-len: *tab-width
 
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
+  # Report every finding on a line. The default keeps the first that arrives
+  # and drops the rest, so fixing one finding could reveal another that the
+  # baseline never recorded.
+  uniq-by-line: false

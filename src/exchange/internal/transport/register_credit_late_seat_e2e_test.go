@@ -9,6 +9,7 @@ import (
 	connect "connectrpc.com/connect"
 	"github.com/google/uuid"
 
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo/repotest"
 )
 
@@ -31,25 +32,25 @@ func lateSeatExchange(t *testing.T, credits map[string]*big.Rat) (*registerHarne
 	t.Helper()
 	domain := "late-seat-" + uuid.NewString() + ".example"
 	late := newRegisterHarness(t).restartedWith(t, func(deps *exchangeServerDeps) {
-		deps.defaultTenantDomain = domain
+		deps.tenantHost = domain
 		deps.defaultAgentCredits = credits
 	})
 	return late, domain
 }
 
-// registerAfterSeatCreated registers a fresh agent on h twice: once while the
-// default seat is missing, which must be refused FailedPrecondition, and once
+// registerAfterSeatCreated registers a fresh agent on h twice: once while no
+// seat answers on the seat's hostname, which must be refused NotFound, and once
 // after the seat is created. The refusal is what proves the service was built
 // and serving before the seat existed. It returns the agent.
 func registerAfterSeatCreated(t *testing.T, h *registerHarness, seatDomain, agentID string) *registerAgent {
 	t.Helper()
 	a := h.newAgent(t, agentID)
-	_, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(nil)))
-	if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
-		t.Fatalf("Register before the seat exists: code = %v, want FailedPrecondition (err=%v)", got, err)
+	_, err := a.client.Register(h.ctx, connect.NewRequest(exchangetest.RegisterRequest(seatDomain, nil, "")))
+	if got := connect.CodeOf(err); got != connect.CodeNotFound {
+		t.Fatalf("Register before the seat exists: code = %v, want NotFound (err=%v)", got, err)
 	}
 	repotest.SeedSeat(t, h.ctx, h.pool, repotest.Seat{Domain: seatDomain})
-	registerCaller(t, h.ctx, a.client)
+	registerCallerAt(t, h.ctx, a.client, seatDomain)
 	return a
 }
 
@@ -61,7 +62,7 @@ func TestRegisterDefaultCredit_SeatCreatedAfterStartIsGranted(t *testing.T) {
 	h, seat := lateSeatExchange(t, harnessCredit(t, "7.25"))
 	a := registerAfterSeatCreated(t, h, seat, "late-seat-agent.example")
 
-	assertOnlyBalance(t, statusBalances(t, h.ctx, a.client), "7.25")
+	assertOnlyBalance(t, statusBalancesAt(t, h.ctx, a.client, seat), "7.25")
 }
 
 // TestRegisterDefaultCredit_SeatCreatedAfterStartUnconfiguredGrantsNothing is
@@ -71,5 +72,5 @@ func TestRegisterDefaultCredit_SeatCreatedAfterStartUnconfiguredGrantsNothing(t 
 	h, seat := lateSeatExchange(t, nil)
 	a := registerAfterSeatCreated(t, h, seat, "late-seat-unfunded-agent.example")
 
-	assertOnlyBalance(t, statusBalances(t, h.ctx, a.client), "0")
+	assertOnlyBalance(t, statusBalancesAt(t, h.ctx, a.client, seat), "0")
 }

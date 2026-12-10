@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -197,28 +196,12 @@ func verifyConsoleSignature(
 	return nil
 }
 
-// ConsoleDirectoryOrigin is the https origin of the console's key directory:
-// the scheme and host of the configured directory URL. A URL that is not https,
-// or names no origin, is refused: a key directory is only fetched over https,
-// and the console's signatures name their directory as an https origin, so
-// such a configuration could match no console signature at all.
-func ConsoleDirectoryOrigin(directoryURL string) (string, error) {
-	u, err := url.Parse(directoryURL)
-	if err != nil {
-		return "", fmt.Errorf("console directory %q is not a URL: %w", directoryURL, err)
-	}
-	origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
-	if err := helpers.CheckHTTPSOrigin(origin); err != nil {
-		return "", fmt.Errorf("console directory %q does not name an https origin: %w", directoryURL, err)
-	}
-	return origin, nil
-}
-
 // ConsoleKeyResolver builds the resolver the console surface verifies against.
 // The signature's key is resolved in the directory its own Signature-Agent
 // member names, like every other signature's, and the member must be the ONE
-// console origin this deployment configured (ConsoleDirectoryOrigin); a
-// signature naming any other directory resolves no key here.
+// console origin this deployment configured, the https origin of its console
+// directory URL (runhttp.HTTPSOriginOfSetting); a signature naming any other
+// directory resolves no key here.
 //
 // Refusing every other member is the point. A caller signing with a key from a
 // directory of its own choosing would otherwise verify, and the Exchange would

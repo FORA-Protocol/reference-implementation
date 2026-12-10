@@ -162,6 +162,29 @@ data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
   name = "Managed-AllViewerExceptHostHeader"
 }
 
+# The optional S3 origin's access control: CloudFront signs every request to
+# the bucket (SigV4), so the bucket stays private and answers nobody else.
+resource "aws_cloudfront_origin_access_control" "s3" {
+  count = var.s3_origin == null ? 0 : 1
+
+  name                              = "${var.name_prefix}-s3"
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
+}
+
+# The one function association every behavior carries. The QUALIFIED
+# (versioned) ARN, because publish = true above exists for it; and no body:
+# the function verifies the URL and headers only, and request bodies flow to
+# the origin on pass-through without ever being exposed to it.
+locals {
+  edge_association = {
+    event_type   = "viewer-request"
+    lambda_arn   = aws_lambda_function.edge.qualified_arn
+    include_body = false
+  }
+}
+
 resource "aws_cloudfront_distribution" "this" {
   enabled         = true
   is_ipv6_enabled = true
@@ -182,7 +205,16 @@ resource "aws_cloudfront_distribution" "this" {
     }
   }
 
-  # ONE behavior on purpose: the shared app answers its well-known routes,
+  dynamic "origin" {
+    for_each = var.s3_origin == null ? [] : [var.s3_origin]
+    content {
+      origin_id                = "${var.name_prefix}-s3"
+      domain_name              = origin.value.bucket_regional_domain_name
+      origin_access_control_id = aws_cloudfront_origin_access_control.s3[0].id
+    }
+  }
+
+  # ONE behavior by default: the shared app answers its well-known routes,
   # and hands the publisher's own discovery document and RSL file back to
   # CloudFront, before its bot gate, so nothing needs a function-bypass
   # behavior, and a single behavior keeps a single code path. Caching is disabled for the
@@ -207,12 +239,34 @@ resource "aws_cloudfront_distribution" "this" {
     trusted_key_groups = []
 
     lambda_function_association {
-      event_type = "viewer-request"
-      # The QUALIFIED (versioned) ARN — publish = true above exists for this.
-      lambda_arn = aws_lambda_function.edge.qualified_arn
-      # The function verifies the URL and headers only; request bodies flow
-      # to the origin on pass-through without ever being exposed to it.
-      include_body = false
+      event_type   = local.edge_association.event_type
+      lambda_arn   = local.edge_association.lambda_arn
+      include_body = local.edge_association.include_body
+    }
+  }
+
+  # The S3 paths: the same function at viewer-request, so a signed URL is
+  # required exactly as on the default behavior. No origin request policy:
+  # S3 needs no viewer header, query string or cookie, and CloudFront signs
+  # the request to the bucket itself. Read methods only, since S3 serves
+  # nothing else here.
+  dynamic "ordered_cache_behavior" {
+    for_each = var.s3_origin == null ? [] : var.s3_origin.path_patterns
+    content {
+      path_pattern           = ordered_cache_behavior.value
+      target_origin_id       = "${var.name_prefix}-s3"
+      viewer_protocol_policy = "redirect-to-https"
+      allowed_methods        = ["GET", "HEAD"]
+      cached_methods         = ["GET", "HEAD"]
+      compress               = false
+      cache_policy_id        = data.aws_cloudfront_cache_policy.caching_disabled.id
+      trusted_key_groups     = []
+
+      lambda_function_association {
+        event_type   = local.edge_association.event_type
+        lambda_arn   = local.edge_association.lambda_arn
+        include_body = local.edge_association.include_body
+      }
     }
   }
 

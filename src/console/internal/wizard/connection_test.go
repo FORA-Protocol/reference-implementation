@@ -20,7 +20,11 @@ func TestConnectionOf(t *testing.T) {
 	}}
 	absent := EdgeReport{State: EdgeAbsent, Checks: []EdgeCheck{agentCheck(EdgeAbsent), passedCheck()}}
 	answering := func(document Outcome) EdgeReport {
-		return EdgeReport{State: EdgeDeployed, Checks: []EdgeCheck{agentCheck(EdgeDeployed), passedCheck()}, Document: document}
+		return EdgeReport{
+			State:    EdgeDeployed,
+			Checks:   []EdgeCheck{agentCheck(EdgeDeployed), passedCheck()},
+			Document: document,
+		}
 	}
 
 	for _, tc := range []struct {

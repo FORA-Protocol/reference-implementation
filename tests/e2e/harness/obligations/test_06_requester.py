@@ -58,7 +58,7 @@ from ..sdk_client import BeforeSign
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 #: Sold by exchange-c at 0.25 USD per access: priced, so a purchase moves money.
-_URI = f"http://{DEMO_SFX_DOMAIN}/sfx/wooden-door-creak.json"
+_URI = f"https://{DEMO_SFX_DOMAIN}/sfx/wooden-door-creak.json"
 
 #: How each path builds the control purchase: (agent, offer) to a Request.
 Purchase = Callable[[FreshAgent, VerifiedOffer], Request[Any, Any]]

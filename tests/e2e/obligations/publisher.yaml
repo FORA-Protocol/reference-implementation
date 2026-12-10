@@ -334,3 +334,131 @@
     A purchase of the publisher's page that the Exchange denies is counted, by
     reason, in the publisher's totals for its period.
   negative: []
+
+- id: PUB-020
+  title: The importer pushes each seat's listings to that seat's own hostname
+  level: MUST
+  actor: importer
+  surface: console
+  source:
+    cite: src/exchange/RUNBOOK.md
+    quote: >-
+      Each active seat's listings are pushed to that seat's own hostname,
+      `https://<seat domain>`: the Host selects the seat, and the push names that
+      domain as its recipient.
+  positive: >-
+    One run over two seats of one Exchange, each with a site registered through its
+    own console, completes both listings. Every push of each site names its own seat
+    as the Host and as the recipient, and each seat then offers the first and last
+    pages of its own site and neither of the other seat's.
+  negative: []
+
+- id: PUB-021
+  title: A seat whose hostname does not answer leaves its listing unconfirmed, and the run goes on
+  level: MUST
+  actor: importer
+  surface: console
+  source:
+    cite: src/exchange/RUNBOOK.md
+    quote: >-
+      A seat whose hostname does not answer gives its listing the outcome
+      `unconfirmed` (the entry count is kept), the other seats' listings still run,
+      and the run exits non-zero.
+  positive: >-
+    The listing of the seat imported after the one that does not answer completes in
+    the same run, and that seat offers its site's first page. Once the first seat
+    answers again, the next run completes its listing too.
+  negative:
+    - code: unconfirmed
+      reason: >-
+        the listing outcome of the run in which every push to the seat's hostname got
+        no answer: every entry counted and unconfirmed, none accepted, refused or unsent
+      side_effect: >-
+        the seat does not offer the listing's first page, and the run exits non-zero
+
+- id: PUB-022
+  title: Every push the importer makes carries the automatic import's label, once
+  level: MUST
+  actor: importer
+  surface: console
+  source:
+    cite: src/exchange/RUNBOOK.md
+    quote: >-
+      Every push the importer makes carries the request header
+      `X-Fora-Catalog-Source: auto-import`
+  positive: >-
+    Every push of one run, for a listing larger than one submission and for a listing
+    on another seat, carries X-Fora-Catalog-Source exactly once, with the value
+    auto-import.
+  negative: []
+
+- id: PUB-023
+  title: One run's pushes and log lines carry one request id
+  level: MUST
+  actor: importer
+  surface: console
+  source:
+    cite: src/exchange/RUNBOOK.md
+    quote: >-
+      Every `importer.*` line of one run carries the same `request_id`, and every
+      push of that run sends it as `X-Request-ID`
+  positive: >-
+    Every importer.* line of one run carries the same request_id, and every push of
+    that run carries exactly one X-Request-ID, equal to it.
+  negative: []
+
+- id: PUB-024
+  title: Every push the importer makes names the contributor's own origin as its Signature-Agent
+  level: MUST
+  actor: importer
+  surface: console
+  source:
+    cite: src/exchange/RUNBOOK.md
+    quote: >-
+      Every push names `https://<contributor-id>` as its `Signature-Agent`
+  positive: >-
+    Every push of one run carries Signature-Agent sig1="https://<kid>", the https
+    origin of the operator's contributor key.
+  negative: []
+
+- id: PUB-025
+  title: The listing deadline ends a submission that gets no answer, and the submissions accepted before it stay
+  level: MUST
+  actor: importer
+  surface: console
+  source:
+    cite: src/exchange/RUNBOOK.md
+    quote: >-
+      when it runs out during submission the run stops sending, and its outcome says
+      what was stored
+  positive: >-
+    In a run whose listing timeout is far shorter than a seat takes to answer the
+    second push of a listing, the first push is accepted, and its first and last
+    pages stay offered after the run.
+  negative:
+    - code: unconfirmed
+      reason: >-
+        the listing outcome when the listing deadline ends the second push before the
+        seat answers it: the first push's entries accepted, the second push's
+        unconfirmed, none refused or unsent
+      side_effect: >-
+        the seat offers neither the first nor the last page of the second push, and the
+        run exits non-zero
+
+- id: PUB-026
+  title: A run logs importer.start, one importer.listing line per listing with its tenant_id, then importer.done
+  level: MUST
+  actor: importer
+  surface: console
+  source:
+    cite: src/exchange/RUNBOOK.md
+    quote: >-
+      Expect: importer.start, one importer.listing line per listing (each with its
+      tenant_id), then importer.done
+  positive: >-
+    In one run over two seats, importer.start, logged at INFO, comes before every
+    per-listing line and importer.done after them. Its listings count equals the
+    per-listing lines the run logged, its tenants count equals the seats it counts
+    listings for, and its count for each seat equals that seat's per-listing lines,
+    a seat with none counting zero.
+  negative: []

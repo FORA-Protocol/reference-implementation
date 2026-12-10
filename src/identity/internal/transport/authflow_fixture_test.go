@@ -5,55 +5,38 @@ package transport_test
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/oidcup"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/session"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/account"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/app"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/directory"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/keystore"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/oauthserver"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/publisher"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/repo"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/signup"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/token"
 )
 
-// Shared driving harness for the sign-up flow, exercised over HTTP exactly as an
-// MCP client's OAuth machinery would (DCR -> authorize -> [upstream] -> callback
-// -> consent -> token), against the real wired server (real Postgres + Vault). The
-// upstream leg is pluggable via the fixture's drive func: the fast integration
-// tier fakes it at the oidcup.Authenticator port (deterministic, no container),
-// and the `zitadel` tier drives a REAL Zitadel through a headless login. Success
-// is the provisioning outcome — keys + card served on the minted subdomain, and
-// the developer's own row readable behind them — observed through the service's
-// own read surfaces. Per project doctrine the fake survives only for what a real Zitadel
-// cannot stage on demand (an upstream-exchange failure); everything reachable
-// through a genuine login runs against Zitadel in authflow_zitadel_test.go.
+// Shared driving harness for the parts of the sign-up flow that end before a
+// developer is signed up: client registration, the authorize request and the
+// callback's refusals, exercised over HTTP against the real wired server (real
+// Postgres + Vault), with the upstream leg faked at the oidcup.Authenticator
+// port.
 
 const (
-	// The label the fixture's slug generator mints first, so f.subdomain names the
-	// identity the first sign-up in a test provisions. It is countedSlug(1) spelled
-	// out, and the consent-render assertions fail if the two ever drift.
+	// The label the fixture's slug generator mints, so f.subdomain names the
+	// identity a sign-up in a test provisions.
 	flowSlug      = "agent-flow0001"
 	flowClientURI = "http://127.0.0.1:5599/callback"
 
@@ -63,29 +46,10 @@ const (
 	// every check made against this value.
 	flowIssuer = "http://auth.foramcp.org"
 
-	// flowState is the state the downstream client sends at /authorize. The
-	// approved redirect must echo it back.
+	// flowState is the state the downstream client sends at /authorize. A
+	// redirect to the client must echo it back.
 	flowState = "cli-state"
-
-	// The consent form's controls as they go over the wire: the decision field with
-	// its two values, and the hidden CSRF field. These tests are a black-box package
-	// driving the server over HTTP, so they spell each name the way a browser submits
-	// it rather than reaching into the handler's unexported constants — and they use
-	// the handler's own names for them, so one grep finds both copies.
-	consentField   = "decision"
-	consentApprove = "approve"
-	consentDeny    = "deny"
-	csrfField      = "csrf_token"
-
-	// The refusal both /consent legs answer when the sealed pending cookie is
-	// missing — handleConsentGet for the render, readPendingPOST for the
-	// submission.
-	noSessionRefusal = "no active sign-in session"
 )
-
-// csrfInputRe extracts the hidden CSRF token the consent screen renders, so a
-// submit carries it the way a real browser would.
-var csrfInputRe = regexp.MustCompile(`name="` + csrfField + `"\s+value="([^"]*)"`)
 
 // fakeUpstream stands in for Zitadel: it records the leg parameters /authorize
 // hands it and returns canned claims on exchange, checking the nonce the way the
@@ -137,21 +101,6 @@ type fixedSlug struct{ v string }
 
 func (s fixedSlug) New() (string, error) { return s.v, nil }
 
-// countingSlug hands out a distinct label per call, starting at flowSlug. Sign-up
-// asks for a slug only when it is reserving a NEW account, so which subdomain a
-// flow lands on separates "resolved the account this developer already has" from
-// "minted a second one". fixedSlug cannot make that distinction: every account it
-// mints carries the same string, and a second developer signing up under it
-// collides until reserve runs out of attempts.
-type countingSlug struct{ n int }
-
-func (s *countingSlug) New() (string, error) {
-	s.n++
-	return countedSlug(s.n), nil
-}
-
-func countedSlug(n int) string { return fmt.Sprintf("agent-flow%04d", n) }
-
 type authFixture struct {
 	srv       *httptest.Server
 	client    *http.Client
@@ -159,28 +108,18 @@ type authFixture struct {
 	devs      *repo.PgxDeveloperRepo
 	up        oidcup.Authenticator
 	subdomain string
-	// seen carries the identity the upstream asserted, filled in by the recording
-	// wrapper the server was actually built with. f.up stays the bare upstream so
-	// the negatives can still reach the fake's recorded state.
-	seen *upstreamIdentity
 	// drive completes the upstream leg: given the /authorize 302 Location it
-	// returns the code + state the client presents to /callback. The fake tiers
-	// synthesize it; the real tier runs a headless Zitadel login.
+	// returns the code + state the client presents to /callback, synthesized by
+	// the fake upstream.
 	drive func(t *testing.T, authorizeLoc string) (code, state string)
 }
 
 // authServerOpts tunes the auth server the fixture wires. The zero value drives
-// the everyday flow with a wall clock and the server's default code TTL; the
-// expired-code negative overrides clk + codeTTL to advance time deterministically,
-// and the keystore-outage negative overrides keyMount to point custody at a mount
-// that does not exist so every keystore op fails with keystore.ErrUnavailable.
+// the everyday flow; the keystore-outage negative overrides keyMount to point
+// custody at a mount that does not exist, so every keystore op fails with
+// keystore.ErrUnavailable.
 type authServerOpts struct {
-	clk      clock.Clock
-	codeTTL  time.Duration
 	keyMount string
-	// slugs overrides the subdomain generator, which defaults to the fixed label
-	// every flow test but the returning-developer one wants.
-	slugs signup.SlugGen
 }
 
 // buildAuthFixture wires the real server through the production composition root
@@ -212,7 +151,6 @@ func buildAuthFixture(
 	// server builds its own repo over the same pool inside app.Build.
 	devs := repo.NewDeveloperRepo(pool)
 	tokens := newTokenIssuer(t)
-	seen := &upstreamIdentity{}
 
 	// A deterministic session key keeps the fixture reproducible; the httptest server
 	// is plain http, so the issuer is http and cookies are not Secure (the production
@@ -222,40 +160,28 @@ func buildAuthFixture(
 	for i := range sessionKey {
 		sessionKey[i] = byte(i + 1)
 	}
-	clk := clock.Clock(clock.System{})
-	if opts.clk != nil {
-		clk = opts.clk
-	}
-	slugs := signup.SlugGen(fixedSlug{v: flowSlug})
-	if opts.slugs != nil {
-		slugs = opts.slugs
-	}
-
 	handler, _, err := app.Build(app.Config{
-		Pool:            pool,
-		Keys:            store,
-		Logger:          testutil.DiscardLogger(),
-		BaseDomain:      baseZone,
-		DirectoryTTL:    publisher.DefaultTTL,
-		WellKnownScheme: "http",
-		Clock:           clk,
-		Health:          func(context.Context) error { return nil },
+		Pool:         pool,
+		Keys:         store,
+		Logger:       testutil.DiscardLogger(),
+		BaseDomain:   baseZone,
+		DirectoryTTL: publisher.DefaultTTL,
+		Clock:        clock.System{},
+		Health:       func(context.Context) error { return nil },
 		Auth: &app.AuthConfig{
 			Issuer:        flowIssuer,
-			Upstream:      &recordingUpstream{Authenticator: up, seen: seen},
+			Upstream:      up,
 			SessionKey:    sessionKey,
 			Tokens:        tokens,
-			Slugs:         slugs,
+			Slugs:         fixedSlug{v: flowSlug},
 			SecureCookies: false,
-			CodeTTL:       opts.codeTTL,
 		},
 		// The FORA adapter is mandatory in app.Build, so it is wired here to keep this
 		// fixture faithful to the wiring cmd/server ships. These auth-flow tests never
 		// call an MCP tool; the peer URLs are unused placeholders (the FORA client does
 		// not dial at construction), so no Broker/Exchange double is needed.
 		MCP: &app.MCPConfig{
-			BrokerURL:       "http://broker.invalid",
-			WellKnownScheme: "http",
+			BrokerURL: "http://broker.invalid",
 		},
 	})
 	if err != nil {
@@ -266,7 +192,7 @@ func buildAuthFixture(
 
 	return &authFixture{
 		srv: srv, client: newFlowClient(true), tokens: tokens, devs: devs, up: up,
-		subdomain: flowSlug + "." + baseZone, drive: drive, seen: seen,
+		subdomain: flowSlug + "." + baseZone, drive: drive,
 	}
 }
 
@@ -274,89 +200,18 @@ func buildAuthFixture(
 const (
 	stubUpstreamIssuer  = "https://idp.example"
 	stubUpstreamSubject = "user-1"
-
-	// A second, unrelated developer, for a test that needs two accounts on one server.
-	otherUpstreamSubject = "user-2"
 )
-
-// upstreamIdentity holds the (issuer, subject) pair the upstream asserted on the
-// last successful exchange. The developer repo is keyed on that pair, so this is
-// how a test asks whether a developer was provisioned. What went with the account
-// tools' old register payload is their USE of the by-subdomain lookup, not the
-// lookup: the repository read is live production code, and the publisher calls it
-// as the presence gate for an agent's commercial overlay.
-//
-// The pair is observed rather than assumed because it is only knowable in
-// advance on the fake tiers. A real Zitadel mints its own user id, and the
-// bootstrap that seeds the login user does not learn it: the import call is
-// treated as successful on a 409, so a re-used instance returns no id at all.
-//
-// The server exchanges on the httptest handler's goroutine while the test reads
-// from the test goroutine, so the pair is mutex-guarded.
-type upstreamIdentity struct {
-	mu      sync.Mutex
-	issuer  string
-	subject string
-}
-
-func (u *upstreamIdentity) record(c oidcup.Claims) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.issuer, u.subject = c.Issuer, c.Subject
-}
-
-func (u *upstreamIdentity) get() (issuer, subject string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.issuer, u.subject
-}
-
-// recordingUpstream forwards every call to the authenticator under test and keeps
-// the identity of the last exchange that succeeded. A flow that never got a
-// successful exchange leaves the pair empty, and the read-back below then finds
-// nothing — which is exactly the answer the negatives that must provision no
-// developer assert, since provisioning only happens on the claims an exchange
-// returned.
-type recordingUpstream struct {
-	oidcup.Authenticator
-	seen *upstreamIdentity
-}
-
-func (r *recordingUpstream) Exchange(ctx context.Context, code, verifier, nonce string) (oidcup.Claims, error) {
-	claims, err := r.Authenticator.Exchange(ctx, code, verifier, nonce)
-	if err != nil {
-		return claims, err
-	}
-	r.seen.record(claims)
-	return claims, nil
-}
-
-// developer reads back the developer the flow under test would have provisioned,
-// keyed on the identity the upstream actually asserted. It is the documented
-// tier-2 fallback: there is no public read surface for a developer record, so
-// these assertions go through the production repository rather than the database.
-//
-// For a flow that SUCCEEDS. A negative must not use it — see
-// noDeveloperProvisioned.
-func (f *authFixture) developer(t *testing.T) (account.Developer, error) {
-	t.Helper()
-	issuer, subject := f.seen.get()
-	return f.devs.BySubject(t.Context(), issuer, subject)
-}
 
 // noDeveloperProvisioned asserts the flow under test created no developer
 // account.
 //
 // Keyed on the identity the fake upstream asserts, which is known BEFORE the
-// flow runs. Keying it on what the upstream was OBSERVED to assert cannot fail:
-// f.seen is written only after a successful exchange, and a flow that must
-// provision nothing is a flow that never had one — so the pair is ("", ""), the
-// query asks for a row with an empty issuer and an empty subject, and no row can
-// carry that. The assertion would hold with the provisioning left in.
+// flow runs, so a flow that leaked a sign-up would put its row under this key.
 //
-// TestAuthFlow_HappyPathProvisions is the positive control for this exact key: a
-// flow that completes puts a row under it, so absence here is a real answer
-// rather than a lookup that could never find anything.
+// TestAuthFlow_CallbackServesUnavailableOnKeystoreOutage is the positive
+// control for this exact key: its sign-up reserves the account before custody
+// fails, and it finds that row here, so absence in the other tests is a real
+// answer rather than a lookup that could never find anything.
 func (f *authFixture) noDeveloperProvisioned(t *testing.T) {
 	t.Helper()
 	_, err := f.devs.BySubject(t.Context(), stubUpstreamIssuer, stubUpstreamSubject)
@@ -392,18 +247,6 @@ func newFailingUpstreamFixture(t *testing.T) *authFixture {
 	}, authServerOpts{})
 }
 
-// newExpiredCodeFixture wires the fake-upstream fixture with a deterministic clock
-// and a short code TTL, and returns that clock so a test can advance past the TTL
-// and drive the /token expiry branch. It must use the fake upstream: a real
-// Zitadel needs the wall clock for its own ID-token verification, so the code-TTL
-// clock can only be steered on the fake tier.
-func newExpiredCodeFixture(t *testing.T, codeTTL time.Duration) (*authFixture, *clock.DeterministicClock) {
-	clk := clock.NewDeterministic(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	up, drive := fakeUpstreamWith()
-	f := buildAuthFixture(t, up, drive, authServerOpts{clk: clk, codeTTL: codeTTL})
-	return f, clk
-}
-
 // newKeystoreOutageFixture wires the fake-upstream fixture with custody pointed at a
 // mount that does not exist, so every keystore op fails with keystore.ErrUnavailable —
 // simulating a Vault outage during provisioning without a real Vault fault seam.
@@ -430,15 +273,14 @@ func newTokenIssuer(t *testing.T) *token.Issuer {
 
 // --- flow driving helpers ---
 
-func pkcePair(t *testing.T) (verifier, challenge string) {
+// pkceChallenge is the S256 challenge of a fresh verifier.
+func pkceChallenge(t *testing.T) string {
 	t.Helper()
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatalf("pkce entropy: %v", err)
+	verifier, err := oidcup.RandomToken(32)
+	if err != nil {
+		t.Fatalf("pkce verifier: %v", err)
 	}
-	verifier = base64.RawURLEncoding.EncodeToString(b)
-	sum := sha256.Sum256([]byte(verifier))
-	return verifier, base64.RawURLEncoding.EncodeToString(sum[:])
+	return oidcup.Challenge(verifier)
 }
 
 // flowResp is the extracted result of one request. The helpers return this rather
@@ -470,15 +312,6 @@ func (f *authFixture) do(t *testing.T, req *http.Request) flowResp {
 	return f.doWith(t, f.client, req)
 }
 
-// doAsStranger issues req from a client that holds no cookies, so none of the
-// sealed session state the fixture's own client was handed travels with it. It
-// is how a test asks what an unrelated caller sees while a real session exists
-// on the server.
-func (f *authFixture) doAsStranger(t *testing.T, req *http.Request) flowResp {
-	t.Helper()
-	return f.doWith(t, newFlowClient(false), req)
-}
-
 func (f *authFixture) doWith(t *testing.T, client *http.Client, req *http.Request) flowResp {
 	t.Helper()
 	resp, err := client.Do(req)
@@ -493,10 +326,15 @@ func (f *authFixture) doWith(t *testing.T, client *http.Client, req *http.Reques
 	return flowResp{status: resp.StatusCode, location: resp.Header.Get("Location"), body: body}
 }
 
-func (f *authFixture) register(t *testing.T, redirectURI string) string {
+func (f *authFixture) register(t *testing.T) string {
 	t.Helper()
-	body := `{"redirect_uris":["` + redirectURI + `"],"client_name":"Claude Code"}`
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, f.srv.URL+oauthserver.RegisterPath, strings.NewReader(body))
+	body := `{"redirect_uris":["` + flowClientURI + `"],"client_name":"Claude Code"}`
+	req, _ := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		f.srv.URL+oauthserver.RegisterPath,
+		strings.NewReader(body),
+	)
 	req.Header.Set("Content-Type", "application/json")
 	r := f.do(t, req)
 	if r.status != http.StatusCreated {
@@ -542,114 +380,25 @@ func (f *authFixture) authorizeThenCallback(t *testing.T, clientID, redirectURI,
 	t.Helper()
 	code, state := f.drive(t, f.startAuthorize(t, clientID, redirectURI, challenge))
 	cb := url.Values{"code": {code}, "state": {state}}
-	creq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, f.srv.URL+oauthserver.CallbackPath+"?"+cb.Encode(), nil)
+	creq, _ := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		f.srv.URL+oauthserver.CallbackPath+"?"+cb.Encode(),
+		nil,
+	)
 	return f.do(t, creq)
-}
-
-// driveToConsent runs a fresh flow up to the consent screen and returns the
-// registered client_id and the downstream PKCE verifier, so a test can pick up
-// from a known-good mid-flow state.
-func (f *authFixture) driveToConsent(t *testing.T) (clientID, verifier string) {
-	t.Helper()
-	return f.driveToConsentVia(t, flowClientURI)
-}
-
-// driveToConsentVia is driveToConsent for a client that registers redirectURI
-// instead of the package's usual one.
-func (f *authFixture) driveToConsentVia(t *testing.T, redirectURI string) (clientID, verifier string) {
-	t.Helper()
-	var challenge string
-	verifier, challenge = pkcePair(t)
-	clientID = f.register(t, redirectURI)
-	cb := f.authorizeThenCallback(t, clientID, redirectURI, challenge)
-	if cb.status != http.StatusFound || cb.location != oauthserver.ConsentPath {
-		t.Fatalf("callback = %d -> %q, want 302 -> /consent", cb.status, cb.location)
-	}
-	return clientID, verifier
-}
-
-// getConsent GETs the consent screen (exercising the GET /consent render) and returns
-// the response together with the CSRF token scraped from the hidden field.
-func (f *authFixture) getConsent(t *testing.T) (flowResp, string) {
-	t.Helper()
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, f.srv.URL+oauthserver.ConsentPath, nil)
-	r := f.do(t, req)
-	var csrf string
-	if m := csrfInputRe.FindSubmatch(r.body); m != nil {
-		csrf = string(m[1])
-	}
-	return r, csrf
-}
-
-// decideConsent posts the given decision ("approve"/"deny") to the consent screen,
-// carrying the CSRF token scraped from the rendered form.
-func (f *authFixture) decideConsent(t *testing.T, decision string) flowResp {
-	t.Helper()
-	vals := url.Values{consentField: {decision}}
-	if _, csrf := f.getConsent(t); csrf != "" {
-		vals.Set(csrfField, csrf)
-	}
-	return f.do(t, f.newConsentPOST(t, vals.Encode()))
-}
-
-// newConsentPOST builds the POST the consent form submits, with an arbitrary body so
-// the negatives can drive a malformed or unauthorized submission. It is the one
-// place the request line is spelled; a header the submission later needs is added
-// here and every caller sends it. The caller chooses who issues it — f.do for the
-// developer holding the session, f.doAsStranger for anyone else.
-func (f *authFixture) newConsentPOST(t *testing.T, body string) *http.Request {
-	t.Helper()
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost,
-		f.srv.URL+oauthserver.ConsentPath, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	return req
-}
-
-// postConsent submits body to /consent as the developer whose session the fixture
-// holds.
-func (f *authFixture) postConsent(t *testing.T, body string) flowResp {
-	t.Helper()
-	return f.do(t, f.newConsentPOST(t, body))
-}
-
-// approvedRedirect takes an authenticated, provisioned flow the rest of the way:
-// it approves the requesting client and returns the query of the redirect back to
-// it. That redirect has passed clientRedirectQuery, and it must carry an
-// authorization code and echo the client's own state. It is the one place a test
-// spells what an approved consent does, so a change to that path is one edit and
-// not one per call site.
-func (f *authFixture) approvedRedirect(t *testing.T) url.Values {
-	t.Helper()
-	q := clientRedirectQuery(t, f.decideConsent(t, consentApprove))
-	if q.Get("code") == "" {
-		t.Fatalf("the approved redirect carries no code: %v", q)
-	}
-	if got := q.Get("state"); got != flowState {
-		t.Fatalf("the approved redirect echoes state %q, want the client's own %q", got, flowState)
-	}
-	return q
-}
-
-// grantCode is approvedRedirect for a test that needs only the authorization code
-// the client receives.
-func (f *authFixture) grantCode(t *testing.T) string {
-	t.Helper()
-	return f.approvedRedirect(t).Get("code")
-}
-
-func (f *authFixture) exchangeToken(t *testing.T, code, verifier, clientID string) flowResp {
-	t.Helper()
-	return f.postToken(t, url.Values{
-		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {flowClientURI},
-		"client_id": {clientID}, "code_verifier": {verifier},
-	})
 }
 
 // postToken POSTs an arbitrary url-encoded body to /token, so negative tests can drive
 // the parse-level and binding-mismatch rejections exchangeToken's fixed body cannot.
 func (f *authFixture) postToken(t *testing.T, vals url.Values) flowResp {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, f.srv.URL+oauthserver.TokenPath, strings.NewReader(vals.Encode()))
+	req, _ := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		f.srv.URL+oauthserver.TokenPath,
+		strings.NewReader(vals.Encode()),
+	)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return f.do(t, req)
 }
@@ -658,97 +407,11 @@ func (f *authFixture) postToken(t *testing.T, vals url.Values) flowResp {
 // request line; startAuthorize sends the standard request, this drives the rejections.
 func (f *authFixture) getAuthorize(t *testing.T, params url.Values) flowResp {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, f.srv.URL+oauthserver.AuthorizePath+"?"+params.Encode(), nil)
+	req, _ := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		f.srv.URL+oauthserver.AuthorizePath+"?"+params.Encode(),
+		nil,
+	)
 	return f.do(t, req)
-}
-
-// assertConsentNames requires the consent screen to render, and to name the given
-// subdomain — the identity this sign-in resolved to, and the one a code would be
-// issued for. The e2e harness scrapes that subdomain by matching the
-// id="agent-subdomain" span, so the whole fragment is asserted rather than the
-// subdomain appearing somewhere: a template edit that would break the harness fails
-// here first, in the always-run tier and in the language the template is written in.
-func (f *authFixture) assertConsentNames(t *testing.T, want string) {
-	t.Helper()
-	r, _ := f.getConsent(t)
-	if r.status != http.StatusOK {
-		t.Fatalf("GET /consent = %d, want 200", r.status)
-	}
-	span := fmt.Sprintf(`<span class="sub" id="agent-subdomain">%s</span>`, want)
-	if !strings.Contains(string(r.body), span) {
-		t.Fatalf("consent body %s missing subdomain span %q", r.body, span)
-	}
-}
-
-// assertProvisioned checks the sign-in produced a real agent identity, observed
-// through the service's own read surfaces: the WBA directory, the card and the
-// FORA commercial overlay are served on the minted subdomain, and the developer
-// account behind them exists.
-//
-// The account row is read through the developer repository — the documented
-// tier-2 fallback, because a developer's own account is not something any public
-// surface exposes. It is a SEPARATE effect from the three documents rather than a
-// strengthening of them, and the load-bearing part is that the lookup finds a row
-// at all: it is keyed on the (issuer, subject) the upstream asserted, so a row
-// under that key is what shows sign-in bound THAT identity to the subdomain the
-// documents are served on. The documents cannot show it — the keystore and the
-// card store are both keyed by subdomain and know nothing about the upstream
-// identity behind it.
-func (f *authFixture) assertProvisioned(t *testing.T) {
-	t.Helper()
-	if status, _ := f.getForHostVia(t, f.subdomain, forawellknown.WBAPath); status != http.StatusOK {
-		t.Errorf("WBA directory status = %d, want 200 (key not published)", status)
-	}
-	status, cardBody := f.getForHostVia(t, f.subdomain, directory.CardPath)
-	if status != http.StatusOK {
-		t.Fatalf("card status = %d, want 200", status)
-	}
-	if !strings.Contains(string(cardBody), "https://"+f.subdomain) {
-		t.Errorf("card body %s missing client_uri for %q", cardBody, f.subdomain)
-	}
-	f.assertManifestServed(t)
-	dev, err := f.developer(t)
-	if err != nil {
-		t.Fatalf("developer read-back: %v", err)
-	}
-	if dev.Subdomain != f.subdomain {
-		t.Errorf("developer = %+v, want the row behind the served card to carry subdomain %q",
-			dev, f.subdomain)
-	}
-}
-
-// assertManifestServed reads the FORA commercial overlay off the minted subdomain and
-// holds it to the protocol contract. The bytes go through ParseManifest rather than a
-// string match, so the protocol's own schema and its role expectation gate what the
-// registry publishes: a document that drifts out of shape fails here rather than
-// reaching a consumer. domain is checked against the requested host because the
-// overlay is derived per request — every registered agent's differs only in that
-// field, so serving one agent's domain under another's host is the failure this
-// document can have and the card cannot.
-func (f *authFixture) assertManifestServed(t *testing.T) {
-	t.Helper()
-	status, body := f.getForHostVia(t, f.subdomain, forawellknown.Path)
-	if status != http.StatusOK {
-		t.Fatalf("manifest status = %d, want 200", status)
-	}
-	m, err := forawellknown.ParseManifest(body, forawellknown.RoleAgent)
-	if err != nil {
-		t.Fatalf("served manifest invalid: %v (body %s)", err, body)
-	}
-	if m.GetVer() != forawellknown.Version {
-		t.Errorf("manifest ver = %q, want %q", m.GetVer(), forawellknown.Version)
-	}
-	if m.GetDomain() != f.subdomain {
-		t.Errorf("manifest domain = %q, want the requested host %q", m.GetDomain(), f.subdomain)
-	}
-}
-
-// getForHostVia issues GET path with the given Host header, which drives well-known
-// dispatch to the agent's subdomain.
-func (f *authFixture) getForHostVia(t *testing.T, host, path string) (int, []byte) {
-	t.Helper()
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, f.srv.URL+path, nil)
-	req.Host = host
-	r := f.do(t, req)
-	return r.status, r.body
 }

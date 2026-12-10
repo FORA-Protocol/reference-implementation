@@ -37,7 +37,7 @@ import (
 //     with B's OWN transport + acceptance keys, reusing A's idempotency_key +
 //     offer. Full PROTOCOL round-trip; asserts the rejection through the RPC.
 //   - side-effect ABSENCE (A's row untouched, A not re-charged) is a PERSISTENCE
-//     check via the production repo.TransactionRepo.ByIdempotencyKey (tier-2:
+//     check via the production repo.TransactionRepo.ByTenantAndIdempotencyKey (tier-2:
 //     No public transaction-read RPC exists) plus
 //     the billing adapter GetBalance. No raw sqlc / SQL (Testing Doctrine §9).
 func TestExecuteTransaction_ReplayRejectsForeignCaller(t *testing.T) {
@@ -69,7 +69,7 @@ func TestExecuteTransaction_ReplayRejectsForeignCaller(t *testing.T) {
 	if len(aItems) != 1 || aItems[0].GetRetrievalEndpoint() == "" {
 		t.Fatalf("agent A call did not yield a signed retrieval endpoint: %+v", aItems)
 	}
-	balAfterA, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterA, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(billing_ref) after A: %v", err)
 	}
@@ -111,10 +111,10 @@ func TestExecuteTransaction_ReplayRejectsForeignCaller(t *testing.T) {
 	// rejected replay neither re-served nor re-billed A's transaction.
 	derivedKey := idem + ":" + offer.GetOfferId()
 	repoTx := repo.NewTransactionRepo(h.queries)
-	if _, rerr := repoTx.ByIdempotencyKey(ctx, derivedKey); rerr != nil {
+	if _, rerr := repoTx.ByTenantAndIdempotencyKey(ctx, h.tenantID, derivedKey); rerr != nil {
 		t.Fatalf("A's persisted row must survive B's rejected replay: %v", rerr)
 	}
-	balAfterB, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterB, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(billing_ref) after B: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestExecuteTransaction_ReplayRejectsForeignCallerWithoutRequestProof(t *tes
 	if items := aResp.Msg.GetItems(); len(items) != 1 || items[0].GetRetrievalEndpoint() == "" {
 		t.Fatalf("agent A call did not yield a signed retrieval endpoint: %+v", items)
 	}
-	balAfterA, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterA, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(billing_ref) after A: %v", err)
 	}
@@ -203,10 +203,11 @@ func TestExecuteTransaction_ReplayRejectsForeignCallerWithoutRequestProof(t *tes
 	}
 
 	// A's row survives and A is charged exactly once.
-	if _, rerr := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(ctx, idem+":"+offer.GetOfferId()); rerr != nil {
+	if _, rerr := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(ctx, h.tenantID, idem+":"+offer.GetOfferId()); rerr != nil {
 		t.Fatalf("A's persisted row must survive B's rejected replay: %v", rerr)
 	}
-	balAfterB, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterB, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(billing_ref) after B: %v", err)
 	}
@@ -259,7 +260,7 @@ func TestExecuteTransaction_ReplayWithCopiedRequesterLabelRejected(t *testing.T)
 	if _, err := h.exchangeClient.ExecuteTransaction(ctx, connect.NewRequest(aReq)); err != nil {
 		t.Fatalf("agent A original call must succeed: %v", err)
 	}
-	balAfterA, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterA, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(billing_ref) after A: %v", err)
 	}
@@ -293,10 +294,10 @@ func TestExecuteTransaction_ReplayWithCopiedRequesterLabelRejected(t *testing.T)
 	// Side effects: A's row survives, A not re-charged.
 	derivedKey := idem + ":" + offer.GetOfferId()
 	repoTx := repo.NewTransactionRepo(h.queries)
-	if _, rerr := repoTx.ByIdempotencyKey(ctx, derivedKey); rerr != nil {
+	if _, rerr := repoTx.ByTenantAndIdempotencyKey(ctx, h.tenantID, derivedKey); rerr != nil {
 		t.Fatalf("A's persisted row must survive the refused replay: %v", rerr)
 	}
-	balAfterCopiedLabel, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	balAfterCopiedLabel, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance(billing_ref) after the copied-label replay: %v", err)
 	}
@@ -350,7 +351,8 @@ func TestExecuteTransaction_CopiedRequesterLabelLeavesNoVictimClaim(t *testing.T
 	resp, respErr := clientB.ExecuteTransaction(ctx, connect.NewRequest(copiedLabelReq))
 	assertItemDenied(t, resp, respErr, forav1.DenialReason_DENIAL_REASON_ACCOUNT_NOT_REGISTERED)
 	// The attacker charged nothing and reserved nothing.
-	if _, rerr := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(ctx, idem+":"+offer.GetOfferId()); rerr == nil {
+	if _, rerr := repo.NewTransactionRepo(h.queries).
+		ByTenantAndIdempotencyKey(ctx, h.tenantID, idem+":"+offer.GetOfferId()); rerr == nil {
 		t.Fatal("the label-copying request persisted a row under the derived key; want none")
 	}
 
@@ -367,7 +369,7 @@ func TestExecuteTransaction_CopiedRequesterLabelLeavesNoVictimClaim(t *testing.T
 	}
 	// The victim was charged exactly once (0.05 → 9.95); the refused
 	// label-copying request charged nothing.
-	bal, err := h.billing.GetBalance(ctx, h.billingRef, harnessCurrency)
+	bal, err := h.billing.GetBalance(ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
 	if err != nil {
 		t.Fatalf("GetBalance: %v", err)
 	}

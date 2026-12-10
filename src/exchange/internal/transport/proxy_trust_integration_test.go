@@ -40,7 +40,11 @@ func proxiedCatalogClient(
 // the request must clear the connectserver verify seam.
 func proxiedExchangeClient(t *testing.T, h *pushHarness) foraconnect.ExchangeServiceClient {
 	t.Helper()
-	rt := newSigningTransport(testutil.TLSTerminatingProxyTransport{Base: h.baseTransport}, h.discoverKeyID, h.discoverPriv)
+	rt := newSigningTransport(
+		testutil.TLSTerminatingProxyTransport{Base: h.baseTransport},
+		h.discoverKeyID,
+		h.discoverPriv,
+	)
 	return foraconnect.NewExchangeServiceClient(
 		&http.Client{Transport: rt}, testutil.HTTPSVariant(t, h.server.URL), connect.WithGRPC(),
 	)
@@ -115,14 +119,18 @@ func TestExchangeRPC_ProxiedTLSTermination_VerifiesForwardedScheme(t *testing.T)
 		t.Fatalf("gen caller key: %v", err)
 	}
 	h.publishAgent(t, callerID, priv)
-	if _, err := h.signedCat(callerID, priv).PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
-		Domain: h.publisherDom, Path: "/articles/seeded",
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}}))); err != nil {
+	if _, err := h.signedCat(callerID, priv).
+		PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{{
+			Domain: h.publisherDom, Path: "/articles/seeded",
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}}))); err != nil {
 		t.Fatalf("seed push: %v", err)
 	}
 
-	discovered, err := proxiedExchangeClient(t, h).DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester(h.discoverKeyID, "agent.example"), []string{"https://" + h.publisherDom + "/articles/seeded"})))
+	discovered, err := proxiedExchangeClient(
+		t,
+		h,
+	).DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester(h.discoverKeyID, "agent.example"), []string{"https://" + h.publisherDom + "/articles/seeded"})))
 	if err != nil {
 		t.Fatalf("proxied discover: %v", err)
 	}
@@ -137,6 +145,9 @@ func TestExchangeRPC_ProxiedTLSTermination_VerifiesForwardedScheme(t *testing.T)
 // rejected unauthenticated.
 func TestExchangeRPC_DirectExposure_SpoofedForwardedProtoIgnored(t *testing.T) {
 	h := newPushHarness(t)
-	_, err := proxiedExchangeClient(t, h).DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester(h.discoverKeyID, "agent.example"), []string{"https://" + h.publisherDom + "/articles/any"})))
+	_, err := proxiedExchangeClient(
+		t,
+		h,
+	).DiscoverResources(h.ctx, connect.NewRequest(newResourceQuery(newRequester(h.discoverKeyID, "agent.example"), []string{"https://" + h.publisherDom + "/articles/any"})))
 	assertConnectCode(t, err, connect.CodeUnauthenticated)
 }

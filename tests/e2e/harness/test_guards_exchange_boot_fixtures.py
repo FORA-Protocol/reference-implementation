@@ -20,10 +20,12 @@ mistake it is:
   funded at Register. The check is agreement with that constant, so a change to
   the constant and every fixture together passes it; the e2e funding checks are
   what catch that.
-* THE SECOND SEAT. exchange-a declares the second seat the tenant-isolation suite
-  names from its surfaces, and no other Exchange declares any second seat.
+* THE HOSTED SEATS. exchange-a declares two hosted seats, the second and the
+  third, both accepting the Broker relay and activating new agents, and no other
+  Exchange declares any further seat.
 * THE SITES. Each Exchange sells exactly the sites ``seed.E2E_PUBLISHERS`` places
-  on it, each listed on the Exchange's seat with the shared terms. A site missing
+  on it or on one of its hosted seats, each listed on that seat with the shared
+  terms. A site missing
   here is one the seed's ingest is refused for. A site's signing scheme is written
   in its fixture alone: the Exchange refuses to boot on a CloudFront RSA site with
   no key-pair id, and the edge in front of a site refuses a URL signed under the
@@ -56,8 +58,11 @@ from .exchange_boot_fixtures import (
 from .exchanges import (
     EXCHANGE_A_DOMAIN,
     RELAY_REFUSING_EXCHANGES,
+    HOSTED_SEAT_HOSTS,
     SECOND_SEAT_OF_EXCHANGE_A,
     SECOND_SEAT_OF_EXCHANGE_A_DOMAIN,
+    THIRD_SEAT_OF_EXCHANGE_A,
+    THIRD_SEAT_OF_EXCHANGE_A_DOMAIN,
     SERVICE_IDENTITIES,
     seat_tenant_id,
 )
@@ -101,7 +106,8 @@ def _expected_seats(identity: str) -> dict[str, tuple[str, bool, bool]]:
         ),
     }
     if identity == EXCHANGE_A_DOMAIN:
-        seats[SECOND_SEAT_OF_EXCHANGE_A] = (SECOND_SEAT_OF_EXCHANGE_A_DOMAIN, False, False)
+        seats[SECOND_SEAT_OF_EXCHANGE_A] = (SECOND_SEAT_OF_EXCHANGE_A_DOMAIN, True, True)
+        seats[THIRD_SEAT_OF_EXCHANGE_A] = (THIRD_SEAT_OF_EXCHANGE_A_DOMAIN, True, True)
     return seats
 
 
@@ -137,9 +143,9 @@ def _seat_problems(service: str, identity: str, svc: dict[str, Any], fixture: di
 def _expected_listings(identity: str) -> dict[str, list[dict[str, str]]]:
     """The listings of each site the Exchange answering as ``identity`` sells, as its file writes them."""
     return {
-        domain: [{"tenant_id": seat_tenant_id(identity), "terms_file": TERMS_FILE}]
-        for domain, exchange, _feed, _key in E2E_PUBLISHERS
-        if exchange == identity
+        row.domain: [{"tenant_id": seat_tenant_id(row.exchange), "terms_file": TERMS_FILE}]
+        for row in E2E_PUBLISHERS
+        if HOSTED_SEAT_HOSTS.get(row.exchange, row.exchange) == identity
     }
 
 

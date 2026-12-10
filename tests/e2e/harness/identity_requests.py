@@ -54,7 +54,10 @@ ROUTED_URIS = {
 }
 
 #: A resource exchange-c sells at 0.25 USD per access: a purchase of it moves money.
-PRICED_URI = f"http://{DEMO_SFX_DOMAIN}/sfx/wooden-door-creak.json"
+PRICED_URI = f"https://{DEMO_SFX_DOMAIN}/sfx/wooden-door-creak.json"
+
+#: The Exchange that sells PRICED_URI.
+PRICED_SELLER = EXCHANGE_C_DOMAIN
 
 #: The signature validity the SDK signs with by default, in seconds: the Web Bot
 #: Auth profile's ceiling.

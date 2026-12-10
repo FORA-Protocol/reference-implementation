@@ -30,12 +30,12 @@ import re
 import pytest
 import yaml
 
-from ._compose import stack_files
+from ._compose import stack_documents
+from ._compose import zone_route_problems
 from .conftest import REPO_ROOT
 from .constants import KEY_DIRECTORIES_SERVICE
 from .guard_harness import guard_marks
 from .publisher_sites import SITE_ZONE
-from .test_guards_identity_lists import proxy_zone_routes
 
 _COMPOSE = REPO_ROOT / "docker-compose.e2e.yml"
 _TEMPLATE = REPO_ROOT / "deploy/terraform/modules/compose-stack/templates/docker-compose.yml.tftpl"
@@ -58,9 +58,9 @@ _OPTIONAL_SITE_READERS = ("onboarding",)
 _CONTRIBUTOR_KEY = "catalog_contributor_key.json"
 _CONTRIBUTOR_DIRECTORY = KEY_DIRECTORIES_SERVICE
 _DENOMINATION = ("EXCHANGE_TERMS_CURRENCY", "EXCHANGE_TERMS_UNIT")
-#: Settings the stack's importer adds for this network only: the address guard and
-#: the plaintext refusal relaxed, and the log level the job's lines are read at.
-_E2E_ONLY = frozenset({"SKIP_SSRF", "ALLOW_INSECURE", "EXCHANGE_LOG_LEVEL"})
+#: Settings the stack's importer adds for this network only: the log level the
+#: job's lines are read at, and the trust in the stack's CA.
+_E2E_ONLY = frozenset({"EXCHANGE_LOG_LEVEL", "SSL_CERT_FILE"})
 
 
 def _services() -> dict:
@@ -77,8 +77,8 @@ def _stack_services() -> dict:
     one file sets on that service, and a caller must read no other key.
     """
     merged: dict = {}
-    for path in stack_files():
-        for name, service in (yaml.safe_load(path.read_text()).get("services") or {}).items():
+    for _, document in stack_documents():
+        for name, service in (document.get("services") or {}).items():
             merged[name] = {**merged.get(name, {}), **(service or {})}
     return merged
 
@@ -103,16 +103,8 @@ def test_the_sites_zone_reaches_the_sites_service_through_the_proxy() -> None:
     services = _services()
     sites = services.get(_SITES)
     assert sites is not None, f"no {_SITES!r} service: no per-test site would be served"
-    address, routes = proxy_zone_routes(services)
-    command = " ".join(services[_DNS].get("command") or [])
-    zones = dict(re.findall(r"--address=/([^/\s]+)/(\S+)", command))
-    assert zones.get(SITE_ZONE) == address, (
-        f"the DNS sidecar answers {SITE_ZONE} with {zones.get(SITE_ZONE)!r}, but the "
-        f"capture proxy, which serves the zone's https, holds {address!r}"
-    )
-    assert routes.get(SITE_ZONE) == _SITES, (
-        f"the capture proxy routes {SITE_ZONE} to {routes.get(SITE_ZONE)!r}, not {_SITES!r}"
-    )
+    problems = zone_route_problems(services, SITE_ZONE, _SITES)
+    assert not problems, "\n".join(problems)
     assert (sites.get("environment") or {}).get("SITE_ZONE") == SITE_ZONE, sites
 
 
@@ -162,7 +154,12 @@ def test_the_importer_is_a_profiled_job_on_the_seat_image() -> None:
         "the importer must run the image the exchange is built from"
     )
     environment = importer.get("environment") or {}
-    assert environment.get("EXCHANGE_DOMAIN") == services[_SEAT]["environment"]["EXCHANGE_DOMAIN"]
+    # The importer reads the seats from this Exchange's database and pushes to
+    # each at https://<its hostname>, so every seat hostname must lead to this
+    # Exchange: through the capture proxy, with the stack's CA trusted.
+    seat_host = services[_SEAT]["environment"]["EXCHANGE_DOMAIN"].split(":", 1)[0]
+    assert seat_host in (importer.get("extra_hosts") or {}), importer.get("extra_hosts")
+    assert environment.get("SSL_CERT_FILE") == services[_SEAT]["environment"].get("SSL_CERT_FILE")
     for name in _DENOMINATION:
         assert environment.get(name) == services[_SEAT]["environment"].get(name), name
 

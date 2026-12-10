@@ -46,6 +46,8 @@ VERSION_HEADER = "Mcp-Protocol-Version"
 METHOD_HEADER = "Mcp-Method"
 NAME_HEADER = "Mcp-Name"
 SESSION_HEADER = "Mcp-Session-Id"
+#: The correlation header a caller may send and every answer carries back.
+REQUEST_ID_HEADER = "X-Request-ID"
 
 #: The ``_meta`` key a stateless-version request names its version under.
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
@@ -160,6 +162,8 @@ class McpHttpAnswer:
     www_authenticate: str
     #: The ``Mcp-Session-Id`` header, None when absent.
     session_id: str | None
+    #: The ``X-Request-ID`` header the answer carries, None when absent.
+    request_id: str | None
     #: The JSON-RPC message the body carries, None when it is not one.
     message: dict[str, Any] | None
     #: The start of the body, for a failure message.
@@ -218,6 +222,7 @@ def send(identity_url: str, request: McpHttpRequest) -> McpHttpAnswer:
         allow=response.headers.get("Allow", ""),
         www_authenticate=response.headers.get("WWW-Authenticate", ""),
         session_id=response.headers.get(SESSION_HEADER),
+        request_id=response.headers.get(REQUEST_ID_HEADER),
         message=message,
         excerpt=response.text[:300],
     )

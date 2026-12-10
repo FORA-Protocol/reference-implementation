@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forawellknown"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo/repotest"
 )
@@ -85,10 +86,7 @@ func TestPublisherOnboarding_HappyPath(t *testing.T) {
 
 	// Step 4: signed push. Lazy self-signup runs implicitly; accepted = 3.
 	// Each entry carries a priced term (pricing is term-derived, and an
-	// entry needs an eligible priced term to yield an offer). The term's
-	// Pricing.estimated_quantity is set so the zero-estimate strict-reject branch
-	// of the validator (implementation plan Q2) does not fire when the e2e flow
-	// later reports ConsumedQuantity = 1.
+	// entry needs an eligible priced term to yield an offer).
 	entries := []*forav1.ResourceEntry{
 		{Domain: publisherDomain, Path: "/articles/one", Terms: []*forav1.LicenseTerm{seedPricedTermEst(1)}},
 		{Domain: publisherDomain, Path: "/articles/two", Terms: []*forav1.LicenseTerm{seedPricedTermEst(1)}},
@@ -155,7 +153,17 @@ func TestPublisherOnboarding_HappyPath(t *testing.T) {
 	}
 
 	// Step 9: report usage → accepted=true.
-	repResp, err := h.exchange.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-"+uuid.NewString(), item.GetTransactionId(), item.GetBillingId(), &forav1.Usage{ConsumedQuantity: 1, Function: []string{"ai_input"}})))
+	repResp, err := h.exchange.ReportUsage(
+		h.ctx,
+		connect.NewRequest(
+			newUsageReport(
+				"r-"+uuid.NewString(),
+				item.GetTransactionId(),
+				item.GetBillingId(),
+				&forav1.Usage{ConsumedQuantity: 1, Function: []string{exchangetest.AIInput}},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("ReportUsage: %v", err)
 	}

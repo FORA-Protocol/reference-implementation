@@ -23,7 +23,6 @@ import (
 // have none because each is the deployment's statement about its own index.
 const (
 	envESURL            = "BROKER_ES_URL"
-	envESAllowHTTP      = "BROKER_ES_ALLOW_HTTP"
 	envESIndex          = "BROKER_ES_INDEX"
 	envESTemplateID     = "BROKER_ES_TEMPLATE_ID"
 	envESTemplateFile   = "BROKER_ES_TEMPLATE_FILE"
@@ -50,14 +49,14 @@ const maxTemplateFileBytes = 64 << 10
 // esFieldSetting names the settings behind each Config field, so a refusal names
 // what the operator can change.
 var esFieldSetting = map[essearch.Field]string{
-	essearch.FieldEndpoint:   envESURL + " (" + envESAllowHTTP + " for plain http)",
+	essearch.FieldEndpoint:   envESURL,
 	essearch.FieldIndex:      envESIndex,
 	essearch.FieldTemplate:   envESTemplateEither,
 	essearch.FieldHitURLPath: envESHitURLPath,
 	essearch.FieldLimit:      envESResultLimit,
 	essearch.FieldTimeout:    envESTimeout,
 	essearch.FieldAuth:       envESAuth + " and its credentials",
-	essearch.FieldCACert:     envESCAFile,
+	essearch.FieldCAFile:     envESCAFile,
 }
 
 // esFaults collects what is wrong with the settings, so one refusal lists them
@@ -118,7 +117,6 @@ func esConfigFromEnv() (esSettings, error) {
 		Endpoint:   runhttp.EnvTrimmed(envESURL),
 		Index:      runhttp.EnvTrimmed(envESIndex),
 		HitURLPath: runhttp.EnvTrimmed(envESHitURLPath),
-		AllowHTTP:  runhttp.EnvOptIn(envESAllowHTTP),
 	}
 	requireESSetting(faults, cfg.Endpoint, essearch.FieldEndpoint, envESURL)
 	requireESSetting(faults, cfg.Index, essearch.FieldIndex, envESIndex)
@@ -128,7 +126,7 @@ func esConfigFromEnv() (esSettings, error) {
 	cfg.Limit = esResultLimit(faults)
 	cfg.Timeout = esTimeout(faults)
 	esAuth(faults, &cfg)
-	cfg.CACertPEM = esCACert(faults)
+	cfg.CAFile = runhttp.EnvTrimmed(envESCAFile)
 	cfg.Filters = esFilterSchema(faults)
 	// Validate holds the rules. It reports a field already faulted a second time,
 	// usually as "is required", so only the fields read cleanly above count.
@@ -224,15 +222,6 @@ func esAuth(faults *esFaults, cfg *essearch.Config) {
 	}
 }
 
-// esCACert reads the CA bundle, or returns nil for the system roots.
-func esCACert(faults *esFaults) []byte {
-	pem, err := runhttp.EnvFile(envESCAFile)
-	if err != nil {
-		faults.fail(essearch.FieldCACert, err.Error())
-	}
-	return pem
-}
-
 // esFilterSchema reads and loads the filter schema, inline or from its _FILE
 // companion. Unset is no schema: the search then applies no filter.
 func esFilterSchema(faults *esFaults) *searchfilters.Schema {
@@ -271,8 +260,8 @@ func buildElasticsearchSearcher(ctx context.Context, logger *slog.Logger) (catal
 	return searcher, nil
 }
 
-// logEnabled records the configuration the Broker runs with, and warns about the
-// two choices that leave the cluster connection unprotected. The endpoint
+// logEnabled records the configuration the Broker runs with, and warns when the
+// cluster is reached without credentials. The endpoint
 // carries no credential (Validate refuses userinfo), and only the mode of the
 // credentials is logged.
 func logEnabled(logger *slog.Logger, settings esSettings) {
@@ -285,9 +274,6 @@ func logEnabled(logger *slog.Logger, settings esSettings) {
 		"endpoint", cfg.Endpoint, "index", cfg.Index, "template", settings.template,
 		"hit_url_path", cfg.HitURLPath, "limit", cfg.Limit, "timeout", cfg.Timeout.String(),
 		"auth", string(cfg.Auth), "filter_keys", filterKeys)
-	if strings.HasPrefix(cfg.Endpoint, "http://") {
-		logger.Warn("broker.es.plain_http", "endpoint", cfg.Endpoint)
-	}
 	if cfg.Auth == essearch.AuthNone {
 		logger.Warn("broker.es.no_auth", "endpoint", cfg.Endpoint)
 	}

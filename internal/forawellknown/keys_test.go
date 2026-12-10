@@ -36,47 +36,6 @@ func TestKeyFromEncodedX_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestActiveKeys_WindowEdges(t *testing.T) {
-	t.Parallel()
-	hour := time.Hour
-	tests := []struct {
-		name string
-		key  *forawellknown.Key
-		want bool
-	}{
-		{"inside window", keyWindow("inside", -hour, hour), true},
-		{"not_before == now is active (inclusive lower)", keyWindow("lower", 0, hour), true},
-		{"not_after == now is inactive (exclusive upper)", keyWindow("upper", -hour, 0), false},
-		{"entirely future", keyWindow("future", hour, 2*hour), false},
-		{"entirely past", keyWindow("past", -2*hour, -hour), false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := testutil.WBAFile(tc.key)
-			active := forawellknown.ActiveKeys(f, anchor)
-			got := len(active) == 1
-			if got != tc.want {
-				t.Fatalf("ActiveKeys active=%v, want %v (count=%d)", got, tc.want, len(active))
-			}
-		})
-	}
-}
-
-func TestActiveKeys_PreservesOrderAndFilters(t *testing.T) {
-	t.Parallel()
-	k1 := keyWindow("k1", -time.Hour, time.Hour)
-	k2 := keyWindow("k2", -time.Minute, time.Hour)
-	f := testutil.WBAFile(k1, keyWindow("expired", -2*time.Hour, -time.Hour), k2)
-	active := forawellknown.ActiveKeys(f, anchor)
-	if len(active) != 2 {
-		t.Fatalf("want 2 active, got %d", len(active))
-	}
-	if active[0].GetX() != k1.GetX() || active[1].GetX() != k2.GetX() {
-		t.Fatal("order not preserved")
-	}
-}
-
 func TestKeyByThumbprint(t *testing.T) {
 	t.Parallel()
 	present := keyWindow("present", -time.Hour, time.Hour)
@@ -138,7 +97,14 @@ func TestDecodeJWKEd25519(t *testing.T) {
 	}
 
 	// Right type, undecodable x → ErrSchemaInvalid.
-	if _, err := forawellknown.DecodeJWKEd25519("OKP", "Ed25519", "not!base64!"); !errors.Is(err, forawellknown.ErrSchemaInvalid) {
+	if _, err := forawellknown.DecodeJWKEd25519(
+		"OKP",
+		"Ed25519",
+		"not!base64!",
+	); !errors.Is(
+		err,
+		forawellknown.ErrSchemaInvalid,
+	) {
 		t.Fatalf("bad x: want ErrSchemaInvalid, got %v", err)
 	}
 }

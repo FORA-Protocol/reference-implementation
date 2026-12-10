@@ -186,7 +186,7 @@ console, which each have one schema, one table and one database of their own:
 
 | Object | Database | Owned by | Created by | Contents |
 |---|---|---|---|---|
-| Schema `fora` | `EXCHANGE_DSN` | Exchange | The Exchange's first migration | 12 tables: tenants, publishers, publisher domains, publisher domain listings, publisher grants, agents, catalog, transaction log, transaction evidence, reporting obligations, per-owner fee overrides, admin audit log. |
+| Schema `fora` | `EXCHANGE_DSN` | Exchange | The Exchange's first migration | 17 tables: tenants, publishers, publisher domains, publisher domain listings, publisher grants, agents, agent registrations (an agent's account on each seat), catalog, transaction log, transaction evidence, transaction events, transaction request claims, reporting obligations, subscription records, per-owner fee overrides, audit log, one-time steps. |
 | Schema `broker` | `BROKER_DSN` | Broker | The Broker's first migration | 2 tables: the Exchange registry, and the discovery selection log. |
 | Schema `sor` | `EXCHANGE_SOR_DSN` | Exchange | The SoR's first migration | 1 table, `sor.agent_accounts`: the account register (§2.1). |
 | Schema `identity` | `IDENTITY_DSN` | Identity Service | The Identity Service's first migration | 5 tables: agent cards, key revocations, developer accounts, and two for the sign-in flow. Only present if you run that service. |
@@ -239,13 +239,18 @@ create it before you start the console. Its settings are in
 **Two Exchange instances that are meant to serve different tenants must not share a
 database.**
 
-Discovery — the call that turns a list of URLs into offers — reads the whole
-catalog, deliberately without filtering by tenant. The catalog is one single index
-for the whole Exchange, and what keeps it correct is how rows are written: the
-Exchange works out a resource's owning tenant itself, from the tenant's domain, and
-a URI belongs to exactly one catalog row (§4.1). Within one Exchange that works.
-Across two Exchanges sharing one database it does not: each would serve the
-other's catalog.
+Discovery — the call that turns a list of URLs into offers — reads the index of
+the tenant that the request's Host selected. The Exchange loads every tenant's
+catalog rows in one read and keeps one index per tenant, so a request sees only
+the rows of its own tenant, even where two tenants store the same URL (§4.1). A
+row's tenant is the one the push selected by its Host, never a value the caller
+supplies. A purchase binds its offer through the same per-tenant index.
+
+The rule still holds because the Exchange also reads its tenants from the
+database. Every Exchange on one database loads every tenant in `fora.tenants` and
+answers for any of them whose hostname a request names. So two Exchanges that share
+one database are, in effect, one Exchange with one set of tenants: each would serve
+the other's tenants and their catalogs.
 
 Two Exchange **replicas of the same logical Exchange** sharing one database is
 correct and expected. The rule is one catalog database per *Exchange*, not per
@@ -300,14 +305,15 @@ re-applied. See [`RUNBOOK.md`](RUNBOOK.md) §5.
 
 ### 4.1 Global uniqueness worth knowing
 
-Four constraints are global rather than per-tenant. They are the ones most likely
-to surprise you when a write is rejected.
+Three constraints are global rather than per-tenant, and one is per tenant where
+you might expect it to be global. They are the ones most likely to surprise you when
+a write is rejected.
 
 | Constraint | Scope | Why |
 |---|---|---|
 | `fora.tenants.domain` | Globally unique | The seat's own hostname, which is the Exchange's. One seat per deployment, so it must name exactly one tenant. |
 | `fora.publisher_domains.domain` | Globally unique | One site belongs to one publisher, deployment-wide. Two publishers cannot claim the same hostname. |
-| `fora.catalog.uri` | **Globally unique — deliberately not per tenant** | A per-tenant key would let two tenants claim the same URL. Discovery resolves a URL to exactly one owning row, so the URL must belong to exactly one row across the whole catalog. |
+| `fora.catalog (tenant_id, uri)` | **Unique per tenant** (`catalog_tenant_uri_key`) | One site may be listed on two tenants, and each tenant stores its own row for the same URL under its own terms. Discovery resolves a URL to at most one row of the tenant the request selected. |
 | `fora.transaction_log.idempotency_key` | Globally unique | The last guard against a double charge: a repeated request cannot produce a second charge. |
 
 > The idempotency-key constraint kept its original auto-generated name when the

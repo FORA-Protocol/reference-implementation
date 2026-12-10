@@ -24,25 +24,31 @@ import (
 func TestTigerBeetleExpiry_LateRecordRelease(t *testing.T) {
 	adapter, ns := newTBAdapter("expiry", time.Second) // 1s = minimum native expiry granularity
 	led := confLedger()
-	led.MustFundAgent(t, ns, "ag", "10.00")
+	led.MustFundAgent(t, ns, confSeat.LedgerNamespace, "ag", "10.00")
 	ctx := context.Background()
 
 	res, err := adapter.Authorize(ctx, billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "1.00", "USD"), Quantity: 1,
 		IdempotencyKey: "exp", ResourceOwnerID: confResourceOwner, FeeRateBps: 1000,
 	})
 	if err != nil || !res.Approved {
 		t.Fatalf("authorize = (%+v, %v), want approved", res, err)
 	}
-	agentID := tbtest.MustAccountID(t, tigerbeetle.PrefixAgent, led.Currency(t), ns+"ag")
+	agentID := tbtest.MustAccountID(
+		t,
+		tigerbeetle.PrefixAgent,
+		led.Currency(t),
+		tigerbeetle.Scope(ns, confSeat.LedgerNamespace)+"ag",
+	)
 	waitPendingCleared(t, led, agentID)
 
 	// Late Record must not settle an expired hold (linked-split path at fee!=0).
-	if err := adapter.Record(ctx, res.BillingID, 1, "exp-rec"); !errors.Is(err, billing.ErrUnknownBillingID) {
+	if err := adapter.Record(ctx, confSeat, res.BillingID, 1, "exp-rec"); !errors.Is(err, billing.ErrUnknownBillingID) {
 		t.Fatalf("late Record on expired hold: err = %v, want ErrUnknownBillingID", err)
 	}
 	// Late Release is likewise a no-op mapped to ErrUnknownBillingID.
-	if err := adapter.Release(ctx, res.BillingID, "exp-rel"); !errors.Is(err, billing.ErrUnknownBillingID) {
+	if err := adapter.Release(ctx, confSeat, res.BillingID, "exp-rel"); !errors.Is(err, billing.ErrUnknownBillingID) {
 		t.Fatalf("late Release on expired hold: err = %v, want ErrUnknownBillingID", err)
 	}
 	// No settlement landed: the agent balance is fully restored.

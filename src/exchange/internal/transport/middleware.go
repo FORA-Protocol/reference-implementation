@@ -9,6 +9,7 @@ import (
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // RequestIDMiddleware extracts (or mints) X-Request-ID, annotates the context,
@@ -39,10 +40,15 @@ var LogHTTPSigReject = reqctx.NewRejectLogger("exchange")
 // CatalogService uses its own per-contributor signature check in
 // CatalogHandler.verifyCallerSignature. Shared by cmd/server (buildWrapped) and
 // the integration harness (startExchangeServer) so both exercise identical wiring.
+//
+// TenantSelectionMiddleware sits inside the URL-normalizing layers, so Host is
+// the header the client sent, and outside every handler and signature check, so
+// a request for no seat is refused before anything reads its body.
 func WrapPublicSurface(
 	logger *slog.Logger,
+	tenants *tenantmap.Map,
 	mux http.Handler,
 	opts runhttp.PublicSurfaceOptions,
 ) http.Handler {
-	return runhttp.WrapPublicSurface(logger, CatalogSignatureMiddleware(mux), opts)
+	return runhttp.WrapPublicSurface(logger, TenantSelectionMiddleware(tenants, CatalogSignatureMiddleware(mux)), opts)
 }

@@ -3,10 +3,7 @@
 This is how the e2e gets a usable agent for the Go MCP endpoint: it drives the
 SAME sign-up an SDK-less developer would — register an OAuth client at identity,
 start the authorize flow, log in through the real Zitadel UI headlessly, and let
-identity's /callback provision the agent. Provisioning mints the agent's Ed25519
-key in identity's Vault and hosts its WBA directory at ``<subdomain>.foramcp.org``
-by the time the callback lands, so the agent can already sign FORA requests —
-which is all the discover/execute/report tools need.
+identity's /callback provision the agent.
 
 The bearer is then minted directly with the deterministic e2e token key
 (:func:`mint_bearer`) rather than by finishing the consent → token dance:
@@ -31,10 +28,12 @@ import re
 import secrets
 import time
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -65,7 +64,11 @@ CLIENT_REDIRECT = "http://127.0.0.1:5599/callback"
 # The authorization server's metadata (RFC 8414), at a fixed path on its issuer.
 _METADATA_PATH = "/.well-known/oauth-authorization-server"
 
-_TIMEOUT_SEC = 15.0
+SIGN_UP_WAIT_S = 45.0
+
+EXCHANGE_LONGEST_READ_S = 10.0
+
+_TIMEOUT_SEC = 60.0
 
 # The consent page renders two spans with class "sub" — the subdomain and the
 # redirect URI — so the id is what disambiguates them. The Go integration test
@@ -112,21 +115,10 @@ def provision_agent(
     separate per-host browser inside the provider login. ``password`` is the
     bootstrap logins' shared one unless the caller minted a login of its own.
     """
-    # A single identity client carries the flow cookie authorize sets and
-    # callback reads. Redirects are followed manually so each Location is visible.
-    with _identity_client(identity_base) as idc:
-        client_id = _register_client(idc)
-        _, challenge = _pkce()
-        _through_callback(
-            idc,
-            identity_base,
-            client_id,
-            challenge,
-            Login(login_name, password, registration),
-            browser,
-        )
-        subdomain, _ = _consent(idc)
-        return subdomain
+    with pending_sign_in(
+        identity_base, Login(login_name, password, registration), browser=browser
+    ) as pending:
+        return pending.subdomain
 
 
 @dataclass(frozen=True)
@@ -150,33 +142,142 @@ def sign_in(identity_base: str, *, login_name: str, password: str) -> SignIn:
     developer approves the consent screen, and the client redeems the code with its
     PKCE verifier at the token endpoint.
     """
-    with _identity_client(identity_base) as idc:
-        client_id = _register_client(idc)
-        verifier, challenge = _pkce()
-        _through_callback(idc, identity_base, client_id, challenge, Login(login_name, password))
-        subdomain, csrf = _consent(idc)
-        approved = idc.post("/consent", data={"csrf_token": csrf, "decision": "approve"})
-        if approved.status_code != httpx.codes.FOUND:
-            raise SignupError(f"consent POST: {approved.status_code} {approved.text[:256]}")
-        target, response = _split_redirect(approved.headers.get("location", ""))
-        if target != CLIENT_REDIRECT or not response.get("code"):
-            raise SignupError(f"the approval redirected to {target!r} with {response}")
-        redeemed = idc.post(
-            "/token",
-            data={
-                "grant_type": "authorization_code",
-                "code": response["code"],
-                "code_verifier": verifier,
-                "client_id": client_id,
-                "redirect_uri": CLIENT_REDIRECT,
-            },
+    with pending_sign_in(identity_base, Login(login_name, password)) as pending:
+        response = pending.approve()
+        redeemed = pending.redeem(response["code"])
+    if redeemed.status != HTTPStatus.OK or not redeemed.access_token:
+        raise SignupError(f"token: {redeemed.status} {redeemed.error}")
+    return SignIn(
+        subdomain=pending.subdomain, response=response, access_token=redeemed.access_token
+    )
+
+
+@dataclass(frozen=True)
+class ConsentAnswer:
+    """How /consent answered: its status, its body, and where it redirected, if it did."""
+
+    status: HTTPStatus
+    body: str
+    #: The Location header, empty when the answer did not redirect.
+    location: str
+
+
+def _consent_answer(resp: httpx.Response) -> ConsentAnswer:
+    return ConsentAnswer(
+        status=HTTPStatus(resp.status_code),
+        body=resp.text,
+        location=resp.headers.get("location", ""),
+    )
+
+
+@dataclass(frozen=True)
+class PendingSignIn:
+    """A sign-in carried to the consent screen, with the client that holds its session."""
+
+    identity_base: str
+    _client: httpx.Client
+    client_id: str
+    verifier: str
+    redirect_uri: str
+    #: The agent the consent screen names.
+    subdomain: str
+
+    def submit_consent(self, body: str, *, as_stranger: bool = False) -> ConsentAnswer:
+        """POST ``body`` to /consent as a form; return how /consent answered."""
+        with self._sender(as_stranger) as client:
+            return _consent_answer(_post_consent(client, body))
+
+    def render_consent(self, *, as_stranger: bool = False) -> ConsentAnswer:
+        """GET /consent; return how it answered."""
+        with self._sender(as_stranger) as client:
+            return _consent_answer(client.get("/consent"))
+
+    @contextmanager
+    def _sender(self, as_stranger: bool) -> Iterator[httpx.Client]:
+        """This sign-in's client, or a new client of identity with none of its cookies."""
+        if not as_stranger:
+            yield self._client
+            return
+        with _identity_client(self.identity_base) as stranger:
+            yield stranger
+
+    def decide(self, decision: str) -> AuthorizationAnswer:
+        """Submit ``decision`` on the consent screen with its form token; return the answer."""
+        _, csrf = _consent(self._client)
+        return _authorization_answer(
+            _post_consent(self._client, urlencode({"csrf_token": csrf, "decision": decision}))
         )
-    if redeemed.status_code != httpx.codes.OK:
-        raise SignupError(f"token: {redeemed.status_code} {redeemed.text[:256]}")
-    token = str(redeemed.json().get("access_token", ""))
-    if not token:
-        raise SignupError(f"the token endpoint answered no access_token: {redeemed.text[:256]}")
-    return SignIn(subdomain=subdomain, response=response, access_token=token)
+
+    def approve(self) -> dict[str, str]:
+        """Approve the consent screen; return the parameters it redirected the client with."""
+        answer = self.decide("approve")
+        if answer.status != HTTPStatus.FOUND:
+            raise SignupError(f"consent POST answered {answer.status}")
+        if answer.target != _split_redirect(self.redirect_uri)[0] or not answer.params.get("code"):
+            raise SignupError(f"the approval redirected to {answer.target!r} with {answer.params}")
+        return answer.params
+
+    def redeem(self, code: str, **overrides: str) -> TokenAnswer:
+        """Redeem ``code`` at the token endpoint; ``overrides`` replace request members."""
+        data = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "code_verifier": self.verifier,
+            "client_id": self.client_id,
+            "redirect_uri": self.redirect_uri,
+        }
+        data.update(overrides)
+        return _token_answer(self._client.post("/token", data=data))
+
+
+def _post_consent(client: httpx.Client, body: str) -> httpx.Response:
+    """POST ``body`` to /consent as a form."""
+    return client.post(
+        "/consent", content=body, headers={"Content-Type": "application/x-www-form-urlencoded"}
+    )
+
+
+@contextmanager
+def pending_sign_in(
+    identity_base: str,
+    login: Login,
+    *,
+    redirect_uri: str = CLIENT_REDIRECT,
+    browser: Browser | None = None,
+    before_callback: Callable[[], None] | None = None,
+) -> Iterator[PendingSignIn]:
+    """Sign ``login`` in up to the consent screen, registering a client for ``redirect_uri``.
+
+    ``browser`` keeps the provider's session for the caller to inspect afterwards;
+    ``before_callback`` runs just before /callback is called.
+    """
+    with _identity_client(identity_base) as idc:
+        start = _start(idc, redirect_uri)
+        answer = _callback_answer(
+            idc, identity_base, start, login, browser=browser, before_callback=before_callback
+        )
+        if answer.status_code != httpx.codes.FOUND:
+            raise SignupError(f"callback: {answer.status_code} {answer.text[:256]}")
+        subdomain, _ = _consent(idc)
+        yield PendingSignIn(
+            identity_base, idc, start.client_id, start.verifier, start.redirect_uri, subdomain
+        )
+
+
+def callback_and_consent_status(
+    identity_base: str, login: Login, *, before_callback: Callable[[], None]
+) -> tuple[HTTPStatus, HTTPStatus]:
+    """Sign ``login`` in to /callback; return how /callback answered, and then /consent.
+
+    ``before_callback`` runs once the provider has handed the code back and just
+    before /callback is called.
+    """
+    with _identity_client(identity_base) as idc:
+        callback = _callback_answer(
+            idc, identity_base, _start(idc), login, before_callback=before_callback
+        )
+        consent = idc.get("/consent")
+    return HTTPStatus(callback.status_code), HTTPStatus(consent.status_code)
 
 
 @dataclass(frozen=True)
@@ -188,31 +289,41 @@ class AuthorizationAnswer:
     target: str
     #: The query parameters of the redirect.
     params: dict[str, str]
+    #: Every ``iss`` value the redirect carries, in order: one, when the server
+    #: names itself and nothing else does.
+    issuers: tuple[str, ...]
 
 
-def authorize_with(identity_base: str, *, challenge_method: str | None) -> AuthorizationAnswer:
+def _authorization_answer(resp: httpx.Response) -> AuthorizationAnswer:
+    """How ``resp``, an answer that may redirect to the client, answered."""
+    location = resp.headers.get("location", "")
+    target, query = _split_redirect(location)
+    issuers = tuple(parse_qs(urlsplit(location).query).get("iss", []))
+    return AuthorizationAnswer(
+        status=HTTPStatus(resp.status_code), target=target, params=query, issuers=issuers
+    )
+
+
+def authorize_with(
+    identity_base: str,
+    *,
+    challenge_method: str | None,
+    response_type: str = "code",
+    redirect_uri: str = CLIENT_REDIRECT,
+) -> AuthorizationAnswer:
     """Send an authorization request whose PKCE challenge uses ``challenge_method``.
 
     ``None`` sends no challenge at all. ``"plain"`` sends the verifier itself as the
     challenge, which is what the plain method means (RFC 7636 §4.2). The client is
-    registered first, so the server trusts its redirect and answers through it.
+    registered first, for ``redirect_uri``.
     """
     with _identity_client(identity_base) as idc:
-        client_id = _register_client(idc)
-        verifier, _ = _pkce()
-        params = {
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": CLIENT_REDIRECT,
-            "state": "e2e-state",
-            "scope": "openid",
-        }
-        if challenge_method is not None:
-            params["code_challenge"] = verifier
-            params["code_challenge_method"] = challenge_method
+        start = _start(idc, redirect_uri)
+        params = _authorize_params(
+            start, response_type=response_type, challenge=start.verifier, method=challenge_method
+        )
         resp = idc.get("/authorize", params=params)
-    target, query = _split_redirect(resp.headers.get("location", ""))
-    return AuthorizationAnswer(status=HTTPStatus(resp.status_code), target=target, params=query)
+    return _authorization_answer(resp)
 
 
 @dataclass(frozen=True)
@@ -231,6 +342,11 @@ def token_grant(identity_base: str, *, grant_type: str) -> TokenAnswer:
     with _identity_client(identity_base) as idc:
         client_id = _register_client(idc)
         resp = idc.post("/token", data={"grant_type": grant_type, "client_id": client_id})
+    return _token_answer(resp)
+
+
+def _token_answer(resp: httpx.Response) -> TokenAnswer:
+    """How the token endpoint answered ``resp``'s request."""
     is_json = resp.headers.get("content-type", "").startswith("application/json")
     body = resp.json() if is_json else {}
     return TokenAnswer(
@@ -258,8 +374,7 @@ def provider_login_page(identity_base: str, browser: Browser) -> httpx.Response:
 def _upstream_authorize_url(idc: httpx.Client) -> str:
     """Register the harness at identity and start its authorize flow; return
     the provider's authorize address identity sends the browser to."""
-    _, challenge = _pkce()
-    return _authorize(idc, _register_client(idc), challenge)
+    return _authorize(idc, _start(idc))
 
 
 def mint_bearer(
@@ -298,26 +413,33 @@ def _split_redirect(location: str) -> tuple[str, dict[str, str]]:
     return f"{parts.scheme}://{parts.netloc}{parts.path}", dict(parse_qsl(parts.query))
 
 
-def _through_callback(
+def _callback_answer(
     idc: httpx.Client,
     identity_base: str,
-    client_id: str,
-    challenge: str,
+    start: _Start,
     login: Login,
+    *,
     browser: Browser | None = None,
-) -> None:
-    """Authorize, get past the provider as ``login`` says (in ``browser`` when
-    given), and deliver its code to identity's /callback."""
-    upstream_url = _authorize(idc, client_id, challenge)
+    before_callback: Callable[[], None] | None = None,
+) -> httpx.Response:
+    """Authorize ``start``'s client, get past the provider as ``login`` says (in
+    ``browser`` when given), and return how identity's /callback answered the
+    code it handed back.
+
+    ``before_callback`` runs between the provider's answer and the call to /callback.
+    """
+    upstream_url = _authorize(idc, start)
     code, state = _zitadel_login(upstream_url, identity_base, login, browser)
-    _callback(idc, code, state)
+    if before_callback is not None:
+        before_callback()
+    return idc.get("/callback", params={"code": code, "state": state})
 
 
-def _register_client(idc: httpx.Client) -> str:
+def _register_client(idc: httpx.Client, redirect_uri: str = CLIENT_REDIRECT) -> str:
     """Dynamically register the harness as an OAuth client; return its client_id."""
     resp = idc.post(
         "/register",
-        json={"redirect_uris": [CLIENT_REDIRECT], "client_name": "fora-e2e"},
+        json={"redirect_uris": [redirect_uri], "client_name": "fora-e2e"},
         headers={"Content-Type": "application/json"},
     )
     if resp.status_code != httpx.codes.CREATED:
@@ -328,26 +450,50 @@ def _register_client(idc: httpx.Client) -> str:
     return client_id
 
 
-def _pkce() -> tuple[str, str]:
-    """Return an (verifier, S256 challenge) PKCE pair, base64url-no-pad."""
+@dataclass(frozen=True)
+class _Start:
+    """How every sign-in starts: a client registered for ``redirect_uri``, and its PKCE pair."""
+
+    client_id: str
+    redirect_uri: str
+    verifier: str
+    #: The S256 challenge of ``verifier``, base64url with no padding.
+    challenge: str
+
+
+def _start(idc: httpx.Client, redirect_uri: str = CLIENT_REDIRECT) -> _Start:
+    """Register the harness as a client for ``redirect_uri`` and make its PKCE pair."""
+    client_id = _register_client(idc, redirect_uri)
     verifier = b64url_nopad(secrets.token_bytes(32))
     challenge = b64url_nopad(hashlib.sha256(verifier.encode()).digest())
-    return verifier, challenge
+    return _Start(client_id, redirect_uri, verifier, challenge)
 
 
-def _authorize(idc: httpx.Client, client_id: str, challenge: str) -> str:
-    """GET /authorize; return the upstream (Zitadel) authorize URL it redirects to."""
+def _authorize_params(
+    start: _Start, *, response_type: str = "code", challenge: str, method: str | None
+) -> dict[str, str]:
+    """The query of an authorization request for ``start``'s client.
+
+    ``method`` is the PKCE challenge method sent with ``challenge``; ``None``
+    sends no challenge at all.
+    """
+    params = {
+        "response_type": response_type,
+        "client_id": start.client_id,
+        "redirect_uri": start.redirect_uri,
+        "state": "e2e-state",
+        "scope": "openid",
+    }
+    if method is not None:
+        params["code_challenge"] = challenge
+        params["code_challenge_method"] = method
+    return params
+
+
+def _authorize(idc: httpx.Client, start: _Start) -> str:
+    """GET /authorize for ``start``'s client; return the upstream (Zitadel) URL it redirects to."""
     resp = idc.get(
-        "/authorize",
-        params={
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": CLIENT_REDIRECT,
-            "state": "e2e-state",
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "scope": "openid",
-        },
+        "/authorize", params=_authorize_params(start, challenge=start.challenge, method="S256")
     )
     if resp.status_code != httpx.codes.FOUND:
         raise SignupError(f"authorize: {resp.status_code} {resp.text[:256]}")
@@ -355,13 +501,6 @@ def _authorize(idc: httpx.Client, client_id: str, challenge: str) -> str:
     if not loc:
         raise SignupError("authorize returned no upstream redirect")
     return loc
-
-
-def _callback(idc: httpx.Client, code: str, state: str) -> None:
-    """GET /callback with the upstream code+state; expect a 302 onward."""
-    resp = idc.get("/callback", params={"code": code, "state": state})
-    if resp.status_code != httpx.codes.FOUND:
-        raise SignupError(f"callback: {resp.status_code} {resp.text[:256]}")
 
 
 def _consent(idc: httpx.Client) -> tuple[str, str]:

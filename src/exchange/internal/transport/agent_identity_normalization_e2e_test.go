@@ -44,7 +44,12 @@ func TestAgentIdentity_OneHostIsOneAccount(t *testing.T) {
 	const host = "collapse-agent.example"
 	a := h.newAgent(t, host)
 
-	reg, err := a.client.Register(h.ctx, connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Collapse AI Ltd"}))))
+	reg, err := a.client.Register(
+		h.ctx,
+		connect.NewRequest(
+			newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Collapse AI Ltd"})),
+		),
+	)
 	if err != nil {
 		t.Fatalf("Register as %q: %v", host, err)
 	}
@@ -180,7 +185,12 @@ func TestAgentIdentity_UnusableDirectoryIsRejected(t *testing.T) {
 	a := h.newAgent(t, host)
 
 	client := h.memberRewritingClient(host, `agent2="https://`+host+`"`, a.priv)
-	_, err := client.Register(h.ctx, connect.NewRequest(newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Dict Form AI Ltd"}))))
+	_, err := client.Register(
+		h.ctx,
+		connect.NewRequest(
+			newRegisterRequest(testutil.RegistrationStruct(t, map[string]any{"legal_entity": "Dict Form AI Ltd"})),
+		),
+	)
 	if err == nil {
 		t.Fatal("Register succeeded with a Signature-Agent that names no host; want rejection")
 	}

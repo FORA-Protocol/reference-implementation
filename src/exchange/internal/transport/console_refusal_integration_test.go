@@ -88,11 +88,11 @@ func TestConsoleRegistration_CheckRefusesAnotherPublishersDomain(t *testing.T) {
 	assertSiteUntouched(t, f, owner, "stoa.example", before)
 }
 
-// TestConsoleRegistration_RefusesEveryCallWithoutASeat covers a deployment
-// whose operator has not provisioned the seat for the Exchange's own domain.
-// No registration can succeed there, and none may write anything. The answer
-// is a server-side outage whose kind says so, and the operator's instruction
-// stays in the Exchange's log instead of travelling to the console.
+// TestConsoleRegistration_RefusesEveryCallWithoutASeat covers a console call
+// to a hostname no seat answers on, such as a seat the operator has not
+// provisioned yet. No registration can succeed there, and none may write
+// anything. The answer is a server-side outage whose kind says so, and it names
+// no seat.
 //
 // Legs: the refused calls go signed HTTP -> service -> the seat read. The
 // absence of a grant is read back through the signed resume route once the
@@ -128,9 +128,10 @@ func assertMissingSeat(t *testing.T, call string, status int, body map[string]an
 }
 
 // TestConsoleRegistration_RefusesASitemapItCannotFetch keeps the sitemap to an
-// address on the registered site that carries no credentials. Automatic import
-// fetches it under the publisher's authorization; credentials in it would be
-// sent to the site and kept in a row every operator reads.
+// https address on the registered site that carries no credentials. Automatic
+// import fetches it under the publisher's authorization; credentials in it would
+// be sent to the site and kept in a row every operator reads, and an http
+// address is one the import's guarded client refuses to read.
 func TestConsoleRegistration_RefusesASitemapItCannotFetch(t *testing.T) {
 	f := startConsoleFixture(t)
 	actor := newActor("editor@publisher.example")
@@ -141,6 +142,7 @@ func TestConsoleRegistration_RefusesASitemapItCannotFetch(t *testing.T) {
 		"https://user:secret@stoa.example/sitemap.xml",
 		"https://user@stoa.example/sitemap.xml",
 		"ftp://stoa.example/sitemap.xml",
+		"http://stoa.example/sitemap.xml",
 		"https://elsewhere.example/sitemap.xml",
 	} {
 		status, body := f.post(t, consolePath(transport.ConsoleRegisterDomainPath), map[string]any{

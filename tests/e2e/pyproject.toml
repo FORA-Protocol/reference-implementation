@@ -50,12 +50,12 @@ dependencies = [
     # signs the requests the Go services verify and the delivery proof the
     # TypeScript edge worker verifies, so a version split here surfaces as a
     # signature that does not check out.
-    "fora-protocol-sdk==1.2.0",
+    "fora-protocol-sdk==1.2.1",
     # Generated wire types (the `wire` package). fora_sdk.acceptance imports
     # `wire.models`, so the SDK is unusable without it. The harness used to get
     # this transitively through the in-tree Python shim; the shim is gone (the MCP
     # surface is the Go adapter), so it is named directly here.
-    "fora-protocol==1.2.0",
+    "fora-protocol==1.2.1",
     # Web Bot Auth conformance oracle (harness/wba_oracle.py). A third-party RFC
     # 9421 implementation, so the WBA conformance tests check FORA against code
     # FORA did not write. Pinned exactly: the oracle extends its component
@@ -102,47 +102,16 @@ dev = [
     "ruff>=0.9.0",
     "mypy>=1.13",
     "vulture>=2.16",
+    # Python cognitive complexity, which ruff does not measure. The root
+    # Makefile runs it over the Python files in ruff's file list.
+    "complexipy==9.0.0",
+    # The root Makefile runs pylint with the root pylintrc, which enables the
+    # only checks it runs.
+    "pylint==4.1.4",
 ]
 
 [tool.uv]
 default-groups = ["dev"]
-
-[tool.ruff]
-line-length = 100
-target-version = "py312"
-
-# This is a TEST harness — every file is test infrastructure. The selection
-# below pins ruff's default rule set (E4/E7/E9 + F) explicitly so the host-side
-# `make lint` and a bare `ruff check .` run from this directory stay
-# aligned — the two must not disagree about which rules apply. Heavier
-# rule families (PL/SIM/PERF/TCH/I/etc.) are intentionally OFF because this
-# tree is harness code, not production logic.
-[tool.ruff.lint]
-select = [
-    "E4", "E7", "E9",  # pycodestyle errors (ruff default subset)
-    "F",               # pyflakes (includes F401 unused-import, F841 unused-local)
-    "TID251",          # banned-api: the bans below, and nothing else from TID
-]
-
-# ADR-028 D3 and D8 H1/H2: every SDK client the harness builds is strict, so every
-# answer passes the published strict JSON Schema before a test reads it, and sets
-# strict_requests, so a verb sends only its own generated request model. That
-# holds only while one function builds the SDK's ClientConfig, so importing it
-# anywhere else is refused. The SDK re-exports the class from three modules.
-#
-# The other harness bans of ADR-028 D8 live in ruff-harness.toml, which reaches
-# only the test modules. This one stays here because it has to reach every
-# harness module: a second ClientConfig builder is as likely in a helper as in a
-# test.
-[tool.ruff.lint.flake8-tidy-imports.banned-api]
-"fora_sdk.ClientConfig".msg = "build SDK clients through harness/sdk_client.py, which sets strict and strict_requests"
-"fora_sdk.client.ClientConfig".msg = "build SDK clients through harness/sdk_client.py, which sets strict and strict_requests"
-"fora_sdk.sync.ClientConfig".msg = "build SDK clients through harness/sdk_client.py, which sets strict and strict_requests"
-
-# The one module the ban above exempts: it is the single place a ClientConfig is
-# built, which is the property the ban protects.
-[tool.ruff.lint.per-file-ignores]
-"harness/sdk_client.py" = ["TID251"]
 
 # ADR-028 D8 H8: no dead harness code. `make deadcode` runs vulture with this table.
 #
@@ -187,6 +156,11 @@ plugins = ["pydantic.mypy"]
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
+# scripts/lib is not a package: harness/script_lib.py puts it on sys.path and
+# imports ed25519_keys as one module. mypy reads it from here, anchored at this
+# file, so the types the harness takes from it (KeptKey, KeyKind) are checked
+# wherever mypy runs instead of turning into Any.
+mypy_path = "$MYPY_CONFIG_FILE_DIR/../../scripts/lib"
 
 # The harness's own modules are never "missing". Without this, the global
 # ignore_missing_imports above reads an import of a harness module that no

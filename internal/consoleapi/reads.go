@@ -311,7 +311,6 @@ type PublisherTerms struct {
 // ReportingPolicy is the effective policy, with the deployment's defaults
 // filled in: it is what an agent is held to, not what an operator configured.
 type ReportingPolicy struct {
-	RequiredFields    []string `json:"required_fields"`
-	QuantityTolerance float64  `json:"quantity_tolerance"`
-	WindowSeconds     int32    `json:"window_seconds"`
+	RequiredFields []string `json:"required_fields"`
+	WindowSeconds  int32    `json:"window_seconds"`
 }

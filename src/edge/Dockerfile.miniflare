@@ -1,6 +1,7 @@
 # Miniflare-hosted Cloudflare Workers runtime for local E2E / demo deployments.
 # Builds the runtime-agnostic Hono app via the Cloudflare entry, then serves
-# it with Miniflare on 0.0.0.0:8787.
+# it with Miniflare on 127.0.0.1:8788, behind the scheme front on 0.0.0.0:8787
+# (scripts/serve-miniflare.mjs).
 #
 # Build (from src/edge/):
 #   docker build -f Dockerfile.miniflare -t fora/edge-miniflare:dev .

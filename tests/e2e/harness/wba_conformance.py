@@ -23,9 +23,9 @@ test modules read typed answers and never a raw response:
 
 The signing agent is the test's own (``fresh_agent``), whose private key the
 harness holds. It signs with the https origin of its own host in the agent zone:
-the stack's wildcard DNS sends every name in that zone to the capture proxy,
-which answers https for it under the local CA and routes it to the
-agent-directory service that serves the agent's directory. So the origin names a
+the stack's wildcard DNS sends every name in that zone to the stack's TLS front,
+which answers https for it under the stack's CA and forwards it, through the
+capture proxy, to the agent-directory service that serves the agent's directory. So the origin names a
 directory a WBA verifier can actually fetch. The SDK stamps that origin's host as
 ``Requester.domain`` on every request built here, because a verifier refuses a
 request whose requester is not the directory its signature resolved from.

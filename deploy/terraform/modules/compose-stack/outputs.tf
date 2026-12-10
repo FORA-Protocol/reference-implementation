@@ -1,11 +1,11 @@
 output "user_data" {
-  description = "Rendered cloud-init user data for the VM module. Contains key material — sensitive."
+  description = "Rendered cloud-init user data with every comment kept: the annotated copy the module's tests read. Contains key material — sensitive."
   value       = local.user_data
   sensitive   = true
 }
 
 output "user_data_without_comments" {
-  description = "user_data with every full-line comment removed, for a stack whose user data would otherwise exceed EC2's 16 KB limit. Contains key material — sensitive."
+  description = "user_data with every full-line comment removed. Contains key material — sensitive."
   value       = local.user_data_without_comments
   sensitive   = true
 }
@@ -84,6 +84,12 @@ output "importer_units" {
 output "static_wba_files" {
   description = "The body of every static_wba_directories entry, path under /opt/fora => content (wba/<hostname>.json), for a stack that delivers the bundle some other way than this module's cloud-init. The Caddyfile serves each file with the response signatures made over exactly these bytes, so a stack writes this content, never the pre-signed envelope it came in. Empty when static_wba_directories is. No secrets: public keys only."
   value       = local.static_wba_files
+}
+
+output "internal_tls_files" {
+  description = "The internal TLS files (internal_tls.tf), path under /opt/fora => { content, mode }, for a stack that delivers the bundle some other way than this module's cloud-init: the private CA's certificate and each internal listener's certificate and key. Contains private keys - sensitive."
+  value       = local.internal_tls_files
+  sensitive   = true
 }
 
 output "mcp_url" {

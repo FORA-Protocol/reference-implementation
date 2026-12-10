@@ -114,8 +114,8 @@ func (s *ExchangeService) resolveAgent(
 	// single registration.
 	return resolvedAgent{
 		id:         callerHost,
-		billingRef: agent.BillingRef,
-		key:        snapshotKey(agent),
+		billingRef: agent.BillingRef(),
+		key:        snapshotKey(agent.Agent),
 		relay:      relay,
 	}, nil
 }
@@ -196,8 +196,8 @@ func (s *ExchangeService) resolveRelayedAgent(
 	}
 	return resolvedAgent{
 		id:         agentHost,
-		billingRef: agent.BillingRef,
-		key:        snapshotKey(agent),
+		billingRef: agent.BillingRef(),
+		key:        snapshotKey(agent.Agent),
 		relay:      relay,
 	}, nil
 }

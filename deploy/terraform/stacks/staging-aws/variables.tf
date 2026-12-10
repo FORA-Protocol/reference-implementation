@@ -169,6 +169,13 @@ variable "default_agent_credit" {
   nullable    = false
 }
 
+variable "seat_key_folders" {
+  description = "Turn the seat key folders on: the Exchange then signs every seat with the keys in its folder under the seat directory and no longer reads the single key. Off by default; turn it on only together with copying the current seat's key file into its folder, or that seat becomes unavailable. Format and full semantics: compose-stack's variable of the same name."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "acme_email" {
   description = "Email for Let's Encrypt registration."
   type        = string

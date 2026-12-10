@@ -68,9 +68,15 @@ func TestCatalogMetadataPersists(t *testing.T) {
 
 // assertMetadataRoundTrip reads the row back through the repo and asserts the
 // stored metadata decodes to the same metadata-only projection.
-func assertMetadataRoundTrip(t *testing.T, ctx context.Context, r repo.CatalogRepo, id string, src *forav1.ResourceEntry) {
+func assertMetadataRoundTrip(
+	t *testing.T,
+	ctx context.Context,
+	r repo.CatalogRepo,
+	id string,
+	src *forav1.ResourceEntry,
+) {
 	t.Helper()
-	got, err := r.ByID(ctx, id)
+	got, err := r.ByID(ctx, "t1", id)
 	if err != nil {
 		t.Fatalf("ByID: %v", err)
 	}
@@ -97,7 +103,7 @@ func assertMetadataRoundTrip(t *testing.T, ctx context.Context, r repo.CatalogRe
 // assertNoMetadata asserts a legacy row persisted a NULL metadata column.
 func assertNoMetadata(t *testing.T, ctx context.Context, r repo.CatalogRepo, id string) {
 	t.Helper()
-	got, err := r.ByID(ctx, id)
+	got, err := r.ByID(ctx, "t1", id)
 	if err != nil {
 		t.Fatalf("ByID: %v", err)
 	}

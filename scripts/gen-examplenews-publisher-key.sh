@@ -35,7 +35,7 @@ import json
 import sys
 
 sys.path.insert(0, sys.argv[1])
-from ed25519_keys import generate_seed_pub_b64, write_text_atomic
+from ed25519_keys import KeyKind, generate_seed_pub_b64, write_kept_key
 
 kid, issuer, key_path = sys.argv[2:5]
 
@@ -45,7 +45,7 @@ priv_seed_b64, _pub_b64 = generate_seed_pub_b64()
 # "private". The entrypoint derives the pubkey and renders the verify-side JWK.
 # Atomic: another stack of this checkout may be starting its key-directories,
 # which reads this file, while this run replaces it.
-write_text_atomic(key_path, json.dumps({
+write_kept_key(key_path, json.dumps({
     "kid": kid,
     # The key-directories entrypoint requires `issuer` for the manifest domain
     # (it refuses to guess from the kid), and refuses a key whose issuer is not
@@ -55,7 +55,7 @@ write_text_atomic(key_path, json.dumps({
     "alg": "EdDSA",
     "use": "verify",
     "private": priv_seed_b64,
-}, indent=2, sort_keys=True) + "\n", 0o600)
+}, indent=2, sort_keys=True) + "\n", KeyKind.PRIVATE)
 
 print(f"wrote {key_path} (kid={kid})")
 PY

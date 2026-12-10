@@ -138,7 +138,8 @@ func TestConsole_LookupOfADomainAlreadyYoursAsksNothing(t *testing.T) {
 	if out["yours"] != true || out["verified"] != false || out["link"] != "/domains/stoa.example/setup" {
 		t.Fatalf("looking up a domain already saved answered %v; want it named as yours, with its setup page", out)
 	}
-	if provider, _ := out["provider"].(string); provider != "" || !strings.EqualFold(out["domain"].(string), "stoa.example") {
+	if provider, _ := out["provider"].(string); provider != "" ||
+		!strings.EqualFold(out["domain"].(string), "stoa.example") {
 		t.Fatalf("the lookup worked out a network for a domain already saved: %v", out)
 	}
 	if n := f.exchange.Manifests.Calls() - fetched; n != 0 {

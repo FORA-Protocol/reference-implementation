@@ -278,7 +278,11 @@ func TestResolve_ElasticsearchFailureIsTemporarilyUnavailable(t *testing.T) {
 
 func TestResolve_ElasticsearchConnectionFailureIsTemporarilyUnavailable(t *testing.T) {
 	es := essearchtest.NewServer(t)
-	fx := newSinkFixture(t, context.Background(), fixtureOpts{providerDomain: "acme.example", query: esSearcher(t, es, nil)})
+	fx := newSinkFixture(
+		t,
+		context.Background(),
+		fixtureOpts{providerDomain: "acme.example", query: esSearcher(t, es, nil)},
+	)
 	es.Close()
 
 	_, out := resolveOverConnect(t, fx, reqOpts{query: "central bank", budgetMinor: 10000})
@@ -306,7 +310,11 @@ func TestResolve_ElasticsearchTimeoutIsTemporarilyUnavailable(t *testing.T) {
 
 func TestResolve_ElasticsearchWithoutHitsIsNotInCatalog(t *testing.T) {
 	es := essearchtest.NewServer(t)
-	fx := newSinkFixture(t, context.Background(), fixtureOpts{providerDomain: "acme.example", query: esSearcher(t, es, nil)})
+	fx := newSinkFixture(
+		t,
+		context.Background(),
+		fixtureOpts{providerDomain: "acme.example", query: esSearcher(t, es, nil)},
+	)
 
 	_, out := resolveOverConnect(t, fx, reqOpts{query: "quantum chromodynamics", budgetMinor: 10000})
 

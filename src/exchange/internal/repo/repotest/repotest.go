@@ -83,7 +83,8 @@ func SeatEd25519KeyRef(seatID string) string { return "secret://ed25519/" + seat
 // tenant id. Nothing that serves a request creates a seat, so that port is the
 // production surface to arrange one through. The seat must not exist yet.
 //
-// The seat gets the schema's default fee rate and reporting policy. The operator
+// The seat is active, so it does business from the start. It gets the
+// schema's default fee rate and reporting policy. The operator
 // changes them through the admin plane's setters, and a suite that needs other
 // values calls those setters once the seat exists: the admin RPCs, or
 // AdminService from inside the service package. Both of its policies are the
@@ -100,11 +101,12 @@ func SeedSeat(tb testing.TB, ctx context.Context, pool *pgxpool.Pool, in Seat) s
 		RSAKeyRef:                  in.RSAKeyRef,
 		AllowBrokerRelay:           false,
 		ActivateNewAgentsByDefault: true,
+		Status:                     repo.TenantStatusActive,
 	}
 	var created bool
 	err := sharedb.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		var terr error
-		_, created, terr = repo.NewSeatProvisionRepo(sqlc.New(pool)).CreateSeatIfAbsent(ctx, tx, seat)
+		_, created, terr = repo.NewSeatProvisionRepo().CreateSeatIfAbsent(ctx, tx, seat)
 		return terr
 	})
 	if err != nil {
@@ -184,7 +186,7 @@ func SeedSite(tb testing.TB, ctx context.Context, pool *pgxpool.Pool, in Site) r
 	}
 	site := seedDomain(tb, ctx, pool, in)
 	if !in.Unlisted {
-		seedListing(tb, ctx, pool, in)
+		SeedListing(tb, ctx, pool, in)
 	}
 	return site
 }
@@ -246,7 +248,12 @@ func seedDomain(tb testing.TB, ctx context.Context, pool *pgxpool.Pool, in Site)
 	return site
 }
 
-func seedListing(tb testing.TB, ctx context.Context, pool *pgxpool.Pool, in Site) {
+// SeedListing lists an already registered site on the seat in.SeatTenantID,
+// active unless in.Pending, through repo.PublisherListingWriteRepo. SeedSite
+// calls it for the site it registers; a suite calls it directly to list the
+// same site on a second seat, because a site is registered once and listed
+// once per seat that sells it. Only the listing fields of in are read.
+func SeedListing(tb testing.TB, ctx context.Context, pool *pgxpool.Pool, in Site) {
 	tb.Helper()
 	listings := repo.NewPublisherListingWriteRepo(sqlc.New(pool))
 	err := sharedb.WithTx(ctx, pool, func(tx pgx.Tx) error {

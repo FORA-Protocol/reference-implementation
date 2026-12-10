@@ -43,10 +43,17 @@ ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     GOARCH=${TARGETARCH:-amd64} \
     go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
-      -o /out/broker ./src/broker/cmd/server
+      -o /out/broker ./src/broker/cmd/server && \
+    go build -p ${GO_BUILD_P} -trimpath -ldflags="-s -w" \
+      -o /out/fora-ledger ./src/broker/cmd/fora-ledger
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /out/broker /broker
+# The evidence chain tool, for the deployments that serve the public evidence
+# page from this image with entrypoint /fora-ledger. It links no AWS code: its
+# delivery leg runs the aws CLI, which this image does not have, and the page
+# does not read that leg.
+COPY --from=builder /out/fora-ledger /fora-ledger
 
 # image.source is what links the published package to its repository on GitHub,
 # which is in turn what allows the package to be made public. Version and

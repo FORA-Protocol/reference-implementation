@@ -18,9 +18,10 @@ import (
 // the payee guard firing ahead of the balance check, not an insufficient balance.
 func TestTigerBeetleAuthorize_EmptyPayeeRefused(t *testing.T) {
 	adapter, ns := newTBAdapter("emptypayee", time.Minute)
-	confLedger().MustFundAgent(t, ns, "ag", "10.00")
+	confLedger().MustFundAgent(t, ns, confSeat.LedgerNamespace, "ag", "10.00")
 
 	_, err := adapter.Authorize(context.Background(), billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, "1.00", "USD"), Quantity: 1,
 		IdempotencyKey: "empty-payee", ResourceOwnerID: "",
 	})

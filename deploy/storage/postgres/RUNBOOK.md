@@ -171,10 +171,10 @@ database metric, so each has to be wired into the monitoring you already run.
 | The Exchange exits at once: `sor: invalid EXCHANGE_SOR_CACHE_TTL: ...` | `EXCHANGE_SOR_CACHE_TTL` is not a valid duration. It needs a unit: `30s`, `2m`. A bare `30` is rejected. | Fix the value, or unset it — the default is 30 seconds. |
 | The Exchange exits at once: `sor: setup database: ...` | The SoR DSN is set but the database is unreachable, the role does not own it, or the database does not exist. Nothing creates it for you. | Read the rest of the message. Then [`DEPLOYMENT.md`](DEPLOYMENT.md) §2 and §3. |
 | A tracking table sits in the `fora`, `broker` or `sor` schema, not `public` | The DSN carries its own `search_path`, overriding the pin FORA applies. | Remove it — [`CONFIGURATION.md`](CONFIGURATION.md) §2.4. |
-| An agent is refused with `agent is not registered for paid content: call Register first` | Its `fora.agents` row has no `billing_ref`, so it has no account to charge. Usually the row was inserted by SQL (§4.1). | The agent must call the `Register` RPC. You cannot fix this by SQL — see §4.1. |
-| An agent is refused with `no billing account found for this agent: contact the operator` | The agent's row carries a `billing_ref`, but the SoR has no account under it. The SoR database was restored from an older backup, or points somewhere new. | Check `$EXCHANGE_SOR_DSN` first. If the row is genuinely gone, escalate — see §5.2. |
+| An agent is refused with `agent is not registered for paid content: call Register first` | The agent has no row in `fora.agent_registrations` for the seat it bought from, so it has no account to charge there. An agent registers with each seat separately: a registration on another seat does not count. Usually the agent never called `Register` on this seat's hostname, or its `fora.agents` row was inserted by SQL (§4.1). | The agent must call the `Register` RPC on this seat's hostname. You cannot fix this by SQL — see §4.1. |
+| An agent is refused with `no billing account found for this agent: contact the operator` | The agent's registration on this seat carries a `billing_ref`, but the SoR has no account under it. The SoR database was restored from an older backup, or points somewhere new. | Check `$EXCHANGE_SOR_DSN` first. If the row is genuinely gone, escalate — see §5.2. |
 | An agent is refused with `account is switched off: contact the operator to turn it back on` | Its SoR account has `active = false`. | Expected if someone switched it off. Change it in `sor.agent_accounts`; the Exchange picks the change up within 30 seconds. |
-| `duplicate key value violates unique constraint "catalog_uri_key"` | A catalog URL is unique **globally**, not per tenant; another row already claims it. | Expected, not a fault — [`CONFIGURATION.md`](CONFIGURATION.md) §4.1. |
+| `duplicate key value violates unique constraint "catalog_tenant_uri_key"` | A catalog URL is unique per tenant; another row of the same tenant already claims it. | Expected, not a fault — [`CONFIGURATION.md`](CONFIGURATION.md) §4.1. |
 | `fora.transaction_evidence is append-once: UPDATE is prohibited` (or `DELETE`, `TRUNCATE`; or the same message naming `fora.transaction_events`) | The append-once triggers, which fire for every role. | Expected. If it happened during a restore, read §5.1. |
 | A table dropped by hand did not come back after a restart | Migrations only run forward from the recorded version, so the migration that created it is never re-applied. | Escalate. Restore instead (§5). |
 
@@ -303,9 +303,9 @@ themselves — on an agent's first call the Exchange fetches its published key d
 and writes the row. You can write that row yourself to let an agent in before it ever
 calls, or to correct a key.
 
-**What the SQL below gives you is authentication, not the ability to buy.** It leaves
-`fora.agents.billing_ref` NULL, and an agent with no `billing_ref` has no account to
-charge. It can discover content and fetch free content. Every paid transaction is
+**What the SQL below gives you is authentication, not the ability to buy.** It writes
+no row in `fora.agent_registrations`, and an agent with no registration on a seat has
+no account to charge there. It can discover content and fetch free content. Every paid transaction is
 refused:
 
 ```
@@ -314,8 +314,12 @@ agent is not registered for paid content: call Register first
 
 **Only the `Register` RPC finishes the job.** The agent calls it; the Exchange
 creates the `billing_ref`, writes the SoR account, opens the ledger account, and saves
-the reference on the agent's row. Those three writes go to three different systems,
-so there is no SQL equivalent — do not try to insert a `billing_ref` by hand.
+the reference as the agent's registration on the seat whose hostname it called. Each
+seat it registers with gets its own `billing_ref` and account. Those three writes go to
+three different systems, so there is no SQL equivalent — do not try to insert a
+registration by hand. (`fora.agents` still has `billing_ref` and
+`accepted_terms_digest` columns. They are copies from before registrations were per
+seat; nothing reads or writes them.)
 
 `public_key` is the raw 32-byte Ed25519 key as 64 hex characters. Agents publish it
 as a JWK (`kty: OKP`, `crv: Ed25519`), where `x` carries those same 32 bytes in
@@ -339,13 +343,16 @@ ON CONFLICT (agent_id) DO UPDATE SET public_key = EXCLUDED.public_key"
 # Expect: INSERT 0 1
 ```
 
-Check whether an agent has finished registering:
+Check which seats an agent has registered with:
 
 ```bash
 psql "$EXCHANGE_DSN" -c "
-SELECT agent_id, billing_ref IS NOT NULL AS registered FROM fora.agents ORDER BY agent_id"
-# Expect: registered = t for every agent that can buy. f means it has only
-# authenticated, never called Register.
+SELECT a.agent_id, r.tenant_id, r.billing_ref
+  FROM fora.agents a
+  LEFT JOIN fora.agent_registrations r ON r.agent_id = a.agent_id
+ ORDER BY a.agent_id, r.tenant_id"
+# Expect: one row per seat an agent can buy from. A row with an empty tenant_id
+# means the agent has only authenticated and never called Register.
 ```
 
 **Switching an account off.** The on/off flag is SoR-side, in the other database:
@@ -357,7 +364,9 @@ UPDATE sor.agent_accounts SET active = false WHERE billing_ref = '<billing-ref>'
 ```
 
 The Exchange caches the flag for 30 seconds, so the change takes effect within that.
-Read the `billing_ref` from `fora.agents` in the other database.
+Read the `billing_ref` from `fora.agent_registrations` in the other database. Each
+seat's account has its own `billing_ref`, so this switches off the agent's account on
+one seat only.
 
 **The tracking tables** belong to the migration runner. Read them (§3.2); never
 write them. Their names differ on purpose, so the migration sequences neither
@@ -489,8 +498,8 @@ FORA adds no backup tooling and needs none. Back these databases up the way you 
 up any database holding financial records.
 
 **Back up both Exchange databases, and back them up at the same point in time.** The
-catalog database and the SoR database reference each other: `fora.agents.billing_ref`
-names a row in `sor.agent_accounts`. PostgreSQL cannot enforce that across two
+catalog database and the SoR database reference each other:
+`fora.agent_registrations.billing_ref` names a row in `sor.agent_accounts`. PostgreSQL cannot enforce that across two
 databases, so nothing stops them drifting apart. Restore one from Monday and the
 other from Tuesday and some agents will be refused with `no billing account found for
 this agent` (§3.1) until you match them up again by hand.
@@ -564,6 +573,7 @@ survive; escalate.
 |---|---|
 | `fora.catalog` | **Reconstructible** — re-ingest the publisher's feed through the Exchange. |
 | `fora.agents` | **Reconstructible** — agents re-register on their next call, or re-insert by SQL (§4.1). |
+| `fora.agent_registrations` | **Mostly reconstructible, while the SoR database survives.** An agent that calls `Register` on a seat again gets its stored `billing_ref` back from `sor.agent_accounts` and its registration is written again. The terms digest it accepted and the time it first registered are lost; the new row records the terms it accepts now. |
 | `broker.exchanges` | **Reconstructible** — re-created from the Broker's registry file at its next start. |
 | `fora.tenants`, `fora.publishers`, `fora.publisher_domains`, `fora.publisher_domain_listings`, `fora.publisher_grants`, `fora.tenant_resource_owner_fee` | Reconstructible **only from your own records** — no API creates these rows (§4.2). A boot fixture is such a record: the seats, publishers, sites and listings it declares are created again at the next start. Grants and fee overrides are not in it. |
 | `fora.transaction_log` | **Not reconstructible.** One row per delivered resource; the billing record. Loss is unbillable revenue. |
@@ -581,13 +591,13 @@ agent's balance can be reached: the money is still there, and nothing can get to
 It gets worse than an unreachable balance. Once the table is gone, every paid
 transaction from every registered agent is refused with `no billing account found
 for this agent`, and **the agents cannot fix it by registering again** — the
-Exchange sees a `billing_ref` already on their `fora.agents` row and returns an
-error instead of creating a new account.
+Exchange sees a registration already in `fora.agent_registrations` for that seat and
+returns an error instead of creating a new account.
 
 | What you lose with it | Recoverable? |
 |---|---|
-| The `billing_ref` values | Only from `fora.agents.billing_ref` in the **other** database — so only if that database survived. This is why §5 says to back up both together. |
-| Which agent owns which `billing_ref` | Same — from `fora.agents`, or not at all. |
+| The `billing_ref` values | Only from `fora.agent_registrations` in the **other** database — so only if that database survived. This is why §5 says to back up both together. |
+| Which agent and seat own which `billing_ref` | Same — from `fora.agent_registrations`, or not at all. |
 | `active`, the on/off flag | No. You decide each one again. |
 | Registration details: email, legal entity, jurisdiction, address | **No. Gone.** Only the agent has them. |
 
@@ -632,7 +642,7 @@ from that. Alert on free disk space, not on row count.
 | **The append-once triggers limit every restore.** `fora.transaction_evidence` and `fora.transaction_events` cannot be cleared by any statement but `DROP TABLE`, so a data-only restore into a populated database is impossible. | §5.1 |
 | **Nothing in the platform tunes the connection pool.** No FORA variable sets pool size; the library defaults apply unless you override them through the DSN. | [`CONFIGURATION.md`](CONFIGURATION.md) §5 |
 | **No service produces a database metric**, and a full connection pool is invisible in the logs. | §2.2, §2.3 |
-| **Nothing keeps the two Exchange databases in step.** `fora.agents.billing_ref` names a row in another database, and PostgreSQL cannot enforce that across databases. Back them up together; restore them together. | §5, §5.2 |
+| **Nothing keeps the two Exchange databases in step.** `fora.agent_registrations.billing_ref` names a row in another database, and PostgreSQL cannot enforce that across databases. Back them up together; restore them together. | §5, §5.2 |
 | **The Exchange's health check covers one of its two databases.** A `200` says nothing about the SoR database. | §2.1 |
 | **There is no schema rollback.** Down migrations ship inside every image; nothing runs them, and one of them does nothing at all. | §4.4 |
 | **Tenant creation has no API** — it is a SQL insert, as is every change to `allow_broker_relay` and to per-owner fee overrides. | §4.1, §4.2 |

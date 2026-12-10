@@ -19,16 +19,15 @@ import (
 // metadata must not start riding along when the envelope build is consolidated
 // onto the shared SDK builder.
 //
-// WHY THIS SEAM AND NOT THE PUBLIC RPC: the branch has NO reachable surface.
-// batchDenialResult and txDenialReason both ask the same
-// service.DenialReasonForKind, so every error whose kind maps to a denial is
-// folded into an in-body per-item TransactionResultItem and never returned;
-// service.ExecuteTransaction cannot hand executeTxError a denial-kind error at
-// all. This test is therefore a wire-shape pin on code no client reaches today,
-// kept in-package (like the broker_error_detail_guard) against the protocol
-// change that would make the branch live — a per-item exchange field on
-// TransactionResultItem. When that lands, this contract transfers to the RPC
-// surface unchanged.
+// WHY THIS SEAM AND NOT THE PUBLIC RPC: batchDenialResult and txDenialReason
+// both ask the same service.DenialReasonForKind, so every per-item denial is
+// folded into an in-body TransactionResultItem and never returned. A denial
+// reaches executeTxError only when admission refuses a whole request before any
+// item is decided, for example an agent_request_acceptance that does not verify
+// (SIGNATURE_INVALID), and the SIGNATURE_INVALID refusals admission raises carry
+// no field metadata. No RPC can therefore drive the case this test pins, a
+// denial whose error also carries metadata, so it is pinned in-package, like the
+// broker_error_detail_guard.
 func TestExecuteTxError_DenialDetailCarriesNoMetadata(t *testing.T) {
 	t.Parallel() // pure error-mapping check — no shared DB.
 

@@ -38,7 +38,7 @@ from .sdk_client import RequestID
 
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
-_PAPER_SATELLITES = f"http://{DEMO_MUSIC_DOMAIN}/lyrics/paper-satellites.txt"
+_PAPER_SATELLITES = f"https://{DEMO_MUSIC_DOMAIN}/lyrics/paper-satellites.txt"
 
 
 def _bought_transaction(agent: FreshAgent, request_id: RequestID | None) -> str:

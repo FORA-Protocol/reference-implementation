@@ -177,18 +177,21 @@ def _flag_put_status(
 
 
 @contextmanager
-def _seat_flag_held(flag: _Flag, exchange_domain: str, value: bool) -> Iterator[bool]:
+def _seat_flag_held(
+    flag: _Flag, exchange_domain: str, value: bool, tenant: str | None = None
+) -> Iterator[bool]:
     """Set the seat's ``flag`` to ``value`` for the block; yield the value stored.
 
-    The value the seat held before is read first and written back on the way out,
-    however the block ends.
+    ``tenant`` names another seat ``exchange_domain`` holds instead of the one it
+    sells as. The value the seat held before is read first and written back on the
+    way out, however the block ends.
     """
-    before = _read_flag(flag, exchange_domain)
-    stored = _set_flag(flag, exchange_domain, value)
+    before = _read_flag(flag, exchange_domain, tenant)
+    stored = _set_flag(flag, exchange_domain, value, tenant)
     try:
         yield stored
     finally:
-        _set_flag(flag, exchange_domain, before)
+        _set_flag(flag, exchange_domain, before, tenant)
 
 
 def read_relay_policy(exchange_domain: str) -> bool:
@@ -229,13 +232,16 @@ def agent_activation_put_status(
     return _flag_put_status(_AGENT_ACTIVATION, exchange_domain, body, tenant)
 
 
-def agent_activation(exchange_domain: str, activate: bool) -> AbstractContextManager[bool]:
+def agent_activation(
+    exchange_domain: str, activate: bool, *, tenant: str | None = None
+) -> AbstractContextManager[bool]:
     """Set whether ``exchange_domain``'s seat activates new agents, for the block; yield it.
 
     Register reads the policy when an agent's account opens, so only the accounts
-    opened inside the block start the way it says.
+    opened inside the block start the way it says. ``tenant`` names another seat
+    the Exchange holds, such as exchange-a's second seat.
     """
-    return _seat_flag_held(_AGENT_ACTIVATION, exchange_domain, activate)
+    return _seat_flag_held(_AGENT_ACTIVATION, exchange_domain, activate, tenant)
 
 
 def set_agent_activation(exchange_domain: str, activate: bool) -> bool:

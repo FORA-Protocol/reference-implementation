@@ -54,7 +54,13 @@ func mcAdapter(t *testing.T, eurSeed, usdSeed string) (billing.Adapter, string) 
 			continue
 		}
 		led := tbtest.Ledger{Client: tbClient, ID: seed.ledger}
-		if err := led.FundAgent(ctx, ns, "ag", mustAmount(t, seed.amount, seed.currency).Value); err != nil {
+		if err := led.FundAgent(
+			ctx,
+			ns,
+			confSeat.LedgerNamespace,
+			"ag",
+			mustAmount(t, seed.amount, seed.currency).Value,
+		); err != nil {
 			t.Fatalf("fund agent in %s: %v", seed.currency, err)
 		}
 	}
@@ -68,7 +74,7 @@ const mcEURLedger uint32 = 978
 // mcBalance reads the agent's settled balance in one currency, in minor units.
 func mcBalance(t *testing.T, a billing.Adapter, currency string) int64 {
 	t.Helper()
-	bal, err := a.GetBalance(context.Background(), "ag", currency)
+	bal, err := a.GetBalance(context.Background(), confSeat, "ag", currency)
 	if err != nil {
 		t.Fatalf("GetBalance(ag, %s): %v", currency, err)
 	}
@@ -88,6 +94,7 @@ func mcAuthorize(
 ) billing.AuthorizeResult {
 	t.Helper()
 	res, err := a.Authorize(context.Background(), billing.AuthorizeRequest{
+		Seat:       confSeat,
 		BillingRef: "ag", UnitCost: mustAmount(t, cost, currency), Quantity: 1,
 		IdempotencyKey: key, ResourceOwnerID: mcOwner, FeeRateBps: mcFeeBps,
 	})
@@ -109,7 +116,7 @@ func TestMultiCurrency_ChargeTouchesOnlyItsOwnCurrency(t *testing.T) {
 	if !eur.Approved {
 		t.Fatalf("EUR authorize denied: %q", eur.Reason)
 	}
-	if err := a.Record(ctx, eur.BillingID, 1, "mc-eur-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, eur.BillingID, 1, "mc-eur-rec"); err != nil {
 		t.Fatalf("Record(EUR): %v", err)
 	}
 	// The USD balance must be untouched by the EUR settlement.
@@ -122,7 +129,7 @@ func TestMultiCurrency_ChargeTouchesOnlyItsOwnCurrency(t *testing.T) {
 	if !usd.Approved {
 		t.Fatalf("USD authorize denied: %q", usd.Reason)
 	}
-	if err := a.Record(ctx, usd.BillingID, 1, "mc-usd-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, usd.BillingID, 1, "mc-usd-rec"); err != nil {
 		t.Fatalf("Record(USD): %v", err)
 	}
 
@@ -135,8 +142,15 @@ func TestMultiCurrency_ChargeTouchesOnlyItsOwnCurrency(t *testing.T) {
 	// Each settlement's commission lands on its own currency's platform account,
 	// so the two fee accounts hold 0.10 EUR and 0.25 USD and neither holds both.
 	eurLedger := tbtest.Ledger{Client: tbClient, ID: mcEURLedger}
-	eurLedger.AssertOwnerPlatformSplit(t, ns, mcOwner, mustMinor(t, "0.90"), mustMinor(t, "0.10"))
-	confLedger().AssertOwnerPlatformSplit(t, ns, mcOwner, mustMinor(t, "2.25"), mustMinor(t, "0.25"))
+	eurLedger.AssertOwnerPlatformSplit(
+		t,
+		ns,
+		confSeat.LedgerNamespace,
+		mcOwner,
+		mustMinor(t, "0.90"),
+		mustMinor(t, "0.10"),
+	)
+	confLedger().AssertOwnerPlatformSplit(t, ns, confSeat.LedgerNamespace, mcOwner, mustMinor(t, "2.25"), mustMinor(t, "0.25"))
 }
 
 // TestMultiCurrency_InsufficientInOneCurrencyIsDenied is the negative path that
@@ -179,7 +193,7 @@ func TestMultiCurrency_UnconfiguredCurrencyIsDenied(t *testing.T) {
 	}
 	// The read side refuses the same currency, rather than answering 0 for a
 	// ledger this deployment has no accounts on.
-	if _, err := a.GetBalance(context.Background(), "ag", "GBP"); err == nil {
+	if _, err := a.GetBalance(context.Background(), confSeat, "ag", "GBP"); err == nil {
 		t.Error("GetBalance(ag, GBP) succeeded on a EUR/USD deployment")
 	}
 }
@@ -196,18 +210,18 @@ func TestMultiCurrency_RefundReversesInTheChargeCurrency(t *testing.T) {
 	if !res.Approved {
 		t.Fatalf("EUR authorize denied: %q", res.Reason)
 	}
-	if err := a.Record(ctx, res.BillingID, 1, "mc-ref-rec"); err != nil {
+	if err := a.Record(ctx, confSeat, res.BillingID, 1, "mc-ref-rec"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
 	// A refund amount labelled USD reverses a EUR charge: refused.
-	err := a.Refund(ctx, res.BillingID, mustAmount(t, "2.00", mcUSD), "wrong currency", "mc-ref-bad")
+	err := a.Refund(ctx, confSeat, res.BillingID, mustAmount(t, "2.00", mcUSD), "wrong currency", "mc-ref-bad")
 	if !errors.Is(err, billing.ErrInvalidAmount) {
 		t.Fatalf("Refund with a USD amount against a EUR charge = %v, want ErrInvalidAmount", err)
 	}
 
 	if err := a.Refund(
-		ctx, res.BillingID, mustAmount(t, "2.00", mcEUR), "duplicate charge", "mc-ref-ok",
+		ctx, confSeat, res.BillingID, mustAmount(t, "2.00", mcEUR), "duplicate charge", "mc-ref-ok",
 	); err != nil {
 		t.Fatalf("Refund(EUR): %v", err)
 	}
@@ -228,15 +242,15 @@ func TestMultiCurrency_RefundReversesInTheChargeCurrency(t *testing.T) {
 func TestMultiCurrency_CreditNeedsACurrencyBearingKey(t *testing.T) {
 	a, _ := mcAdapter(t, "", "")
 	ctx := context.Background()
-	if err := a.EnsureAgentAccount(ctx, "ag"); err != nil {
+	if err := a.EnsureAgentAccount(ctx, seatAcct("ag")); err != nil {
 		t.Fatalf("EnsureAgentAccount: %v", err)
 	}
 
 	// One shared key: the EUR credit lands, the USD credit finds the slot taken.
-	if err := a.Credit(ctx, "ag", mustAmount(t, "5.00", mcEUR), "shared-slot"); err != nil {
+	if err := a.Credit(ctx, seatAcct("ag"), mustAmount(t, "5.00", mcEUR), "shared-slot"); err != nil {
 		t.Fatalf("Credit(EUR): %v", err)
 	}
-	if err := a.Credit(ctx, "ag", mustAmount(t, "5.00", mcUSD), "shared-slot"); err != nil {
+	if err := a.Credit(ctx, seatAcct("ag"), mustAmount(t, "5.00", mcUSD), "shared-slot"); err != nil {
 		t.Fatalf("Credit(USD) under a taken slot must be a no-op success, got %v", err)
 	}
 	if got, want := mcBalance(t, a, mcEUR), mustMinor(t, "5.00"); got != want {
@@ -250,7 +264,7 @@ func TestMultiCurrency_CreditNeedsACurrencyBearingKey(t *testing.T) {
 	for _, c := range []struct{ currency, amount string }{
 		{mcEUR, "1.00"}, {mcUSD, "2.00"},
 	} {
-		if err := a.Credit(ctx, "ag", mustAmount(t, c.amount, c.currency), "per-currency:"+c.currency); err != nil {
+		if err := a.Credit(ctx, seatAcct("ag"), mustAmount(t, c.amount, c.currency), "per-currency:"+c.currency); err != nil {
 			t.Fatalf("Credit(%s): %v", c.currency, err)
 		}
 	}
@@ -268,14 +282,14 @@ func TestMultiCurrency_CreditNeedsACurrencyBearingKey(t *testing.T) {
 func TestMultiCurrency_EnsureAgentAccountCoversEveryCurrency(t *testing.T) {
 	a, _ := newTBAdapterFor("mc-ensure", time.Minute, mcEUR, mcUSD)
 	ctx := context.Background()
-	if err := a.EnsureAgentAccount(ctx, "ag"); err != nil {
+	if err := a.EnsureAgentAccount(ctx, seatAcct("ag")); err != nil {
 		t.Fatalf("EnsureAgentAccount: %v", err)
 	}
-	if err := a.EnsureAgentAccount(ctx, "ag"); err != nil {
+	if err := a.EnsureAgentAccount(ctx, seatAcct("ag")); err != nil {
 		t.Fatalf("repeat EnsureAgentAccount must be a no-op success, got %v", err)
 	}
 	for _, currency := range []string{mcEUR, mcUSD} {
-		bal, err := a.GetBalance(ctx, "ag", currency)
+		bal, err := a.GetBalance(ctx, confSeat, "ag", currency)
 		if err != nil {
 			t.Fatalf("GetBalance(ag, %s): %v", currency, err)
 		}
@@ -312,7 +326,7 @@ func TestMultiCurrency_ConstructorRejectsBadCurrencySets(t *testing.T) {
 func TestMultiCurrency_AvailableBalance_CurrencyAddedAfterRegistration(t *testing.T) {
 	ctx := context.Background()
 	before, ns := newTBAdapterFor("mc-added", time.Minute, mcUSD)
-	if err := before.EnsureAgentAccount(ctx, "ag"); err != nil {
+	if err := before.EnsureAgentAccount(ctx, seatAcct("ag")); err != nil {
 		t.Fatalf("EnsureAgentAccount: %v", err)
 	}
 	after, err := billing.NewTigerBeetleAdapter(billing.TigerBeetleOptions{
@@ -321,10 +335,10 @@ func TestMultiCurrency_AvailableBalance_CurrencyAddedAfterRegistration(t *testin
 	if err != nil {
 		t.Fatalf("NewTigerBeetleAdapter: %v", err)
 	}
-	if _, err := after.AvailableBalance(ctx, "ag", mcEUR); !errors.Is(err, billing.ErrNoLedgerAccount) {
+	if _, err := after.AvailableBalance(ctx, confSeat, "ag", mcEUR); !errors.Is(err, billing.ErrNoLedgerAccount) {
 		t.Fatalf("AvailableBalance(EUR) err = %v, want ErrNoLedgerAccount", err)
 	}
-	usd, err := after.AvailableBalance(ctx, "ag", mcUSD)
+	usd, err := after.AvailableBalance(ctx, confSeat, "ag", mcUSD)
 	if err != nil {
 		t.Fatalf("AvailableBalance(USD): %v", err)
 	}

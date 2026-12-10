@@ -60,11 +60,12 @@ cmd_generate() {
     local rsa_priv="${STAGING}/rsa-private.pem"
     local rsa_pub="${STAGING}/rsa-public.pem"
 
-    openssl genpkey -algorithm ed25519 -out "${ed_priv}"
-    chmod 600 "${ed_priv}"
+    # Each private key is written owner-only by write_private_key, which replaces
+    # whatever an earlier run left at its name, so no earlier file's mode survives.
+    . "${REPO_ROOT}/scripts/lib/private-key.sh"
+    write_private_key "${ed_priv}" openssl genpkey -algorithm ed25519
 
-    openssl genrsa -out "${rsa_priv}" 2048
-    chmod 600 "${rsa_priv}"
+    write_private_key "${rsa_priv}" openssl genrsa 2048
     openssl rsa -in "${rsa_priv}" -pubout -out "${rsa_pub}"
 
     # Write the public RSA key into the terraform repo for aws_cloudfront_public_key.

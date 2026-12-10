@@ -138,7 +138,9 @@ done < "${list_file}"
 # Three distinct meanings, and collapsing them is how a scanner gate fails open:
 # 0 = clean, 1 = findings, anything else = the scan itself did not run.
 set +e
-( cd "${staged}" && gitleaks detect --no-git --source . --redact --no-banner )
+# --ignore-gitleaks-allow: an inline `gitleaks:allow` comment does not hide a
+# finding; an exemption goes in .gitleaks.toml, with its reason.
+( cd "${staged}" && gitleaks detect --no-git --source . --redact --no-banner --ignore-gitleaks-allow )
 scan_status=$?
 set -e
 

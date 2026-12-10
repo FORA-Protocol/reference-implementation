@@ -120,7 +120,10 @@ func TestPushResources_MetadataRoundTrip(t *testing.T) {
 	}
 
 	client := h.signedCat(callerID, priv)
-	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{metaEntry, baseEntry})))
+	resp, err := client.PushResources(
+		h.ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, callerID, []*forav1.ResourceEntry{metaEntry, baseEntry})),
+	)
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}
@@ -154,7 +157,10 @@ func assertOfferMetadata(t *testing.T, o *forav1.Offer) {
 		t.Errorf("identity hashes = %q / %q", o.GetIdentity().GetContentHash(), o.GetIdentity().GetHashMethod())
 	}
 	if o.GetIdentity().GetResourceMutability() != forav1.ResourceMutability_RESOURCE_MUTABILITY_DYNAMIC {
-		t.Errorf("resource_mutability = %v, want DYNAMIC (explicit typed value honored)", o.GetIdentity().GetResourceMutability())
+		t.Errorf(
+			"resource_mutability = %v, want DYNAMIC (explicit typed value honored)",
+			o.GetIdentity().GetResourceMutability(),
+		)
 	}
 	if !previewsEqual(o.GetPreviews(), wantPreviews()) {
 		t.Errorf("previews mismatch:\n got=%v\nwant=%v", o.GetPreviews(), wantPreviews())
@@ -190,7 +196,10 @@ func assertOfferNoMetadata(t *testing.T, o *forav1.Offer) {
 	// STATIC default to remain transactable, not UNSPECIFIED. (The earlier
 	// UNSPECIFIED expectation predated that proto rule.)
 	if o.GetIdentity().GetResourceMutability() != forav1.ResourceMutability_RESOURCE_MUTABILITY_STATIC {
-		t.Errorf("legacy offer resource_mutability = %v, want STATIC (buildOffer default)", o.GetIdentity().GetResourceMutability())
+		t.Errorf(
+			"legacy offer resource_mutability = %v, want STATIC (buildOffer default)",
+			o.GetIdentity().GetResourceMutability(),
+		)
 	}
 	if len(o.GetPreviews()) != 0 || len(o.GetAttestations()) != 0 {
 		t.Errorf("legacy offer carries previews/attestations: %d / %d", len(o.GetPreviews()), len(o.GetAttestations()))
@@ -200,9 +209,13 @@ func assertOfferNoMetadata(t *testing.T, o *forav1.Offer) {
 	}
 }
 
-// assertSelectionUnchanged proves metadata is pure pass-through: the metadata
-// offer's projected terms and derived price are identical to the metadata-free
-// sibling built from the same term (the entanglement invariant).
+// assertSelectionUnchanged proves the metadata this test pushes is pass-through:
+// the metadata offer's projected terms and derived price are identical to the
+// metadata-free sibling built from the same term (the entanglement invariant).
+// One resource field is not pass-through by protocol: ResourceEntry.
+// estimated_quantity is carried onto a metered offer whose term states no
+// estimate of its own. The entry here states none; the resource-estimate tests
+// cover that field.
 func assertSelectionUnchanged(t *testing.T, meta, base *forav1.Offer) {
 	t.Helper()
 	if !proto.Equal(meta.GetPricing(), base.GetPricing()) {
@@ -483,7 +496,13 @@ func assertTitleIsSigned(t *testing.T, h *pushHarness) {
 
 // pushEntries pushes entries through the public PushResources RPC and asserts
 // every one was accepted.
-func pushEntries(t *testing.T, h *pushHarness, client foraconnect.CatalogServiceClient, callerID string, entries ...*forav1.ResourceEntry) {
+func pushEntries(
+	t *testing.T,
+	h *pushHarness,
+	client foraconnect.CatalogServiceClient,
+	callerID string,
+	entries ...*forav1.ResourceEntry,
+) {
 	t.Helper()
 	resp, err := client.PushResources(h.ctx, connect.NewRequest(newPushRequest(h.tenantID, callerID, entries)))
 	if err != nil {

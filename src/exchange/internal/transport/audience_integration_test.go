@@ -25,17 +25,28 @@ func TestAudienceRPCRejectsOtherExchange(t *testing.T) {
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
 	assertRejectionFieldInDomain(t, err, exchangeServiceDomainLiteral, "exchange")
 	assertRejectionMeta(t, err, "verdict", "mismatch")
-	_, err = h.exchangeClient.Register(h.ctx, connect.NewRequest(&forav1.RegisterRequest{Ver: helpers.ProtocolVersion, Exchange: other}))
+	_, err = h.exchangeClient.Register(
+		h.ctx,
+		connect.NewRequest(&forav1.RegisterRequest{Ver: helpers.ProtocolVersion, Exchange: other}),
+	)
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
 	assertRejectionFieldInDomain(t, err, exchangeServiceDomainLiteral, "exchange")
 	assertRejectionMeta(t, err, "verdict", "mismatch")
-	_, err = h.exchangeClient.GetAccountStatus(h.ctx, connect.NewRequest(&forav1.GetAccountStatusRequest{Ver: helpers.ProtocolVersion, Exchange: other}))
+	_, err = h.exchangeClient.GetAccountStatus(
+		h.ctx,
+		connect.NewRequest(&forav1.GetAccountStatusRequest{Ver: helpers.ProtocolVersion, Exchange: other}),
+	)
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
 	assertRejectionFieldInDomain(t, err, exchangeServiceDomainLiteral, "exchange")
 	assertRejectionMeta(t, err, "verdict", "mismatch")
 	_, err = h.catalogClient.PushResources(h.ctx, connect.NewRequest(&forav1.PushResourcesRequest{
-		Ver: helpers.ProtocolVersion, Exchange: other, TenantId: h.tenantID, CallerId: "agent-test",
-		Entries: []*forav1.ResourceEntry{{Domain: h.siteDomain, Path: "/wrong-recipient", Terms: []*forav1.LicenseTerm{seedPricedTermEst(100)}}},
+		Ver:      helpers.ProtocolVersion,
+		Exchange: other,
+		TenantId: h.tenantID,
+		CallerId: "agent-test",
+		Entries: []*forav1.ResourceEntry{
+			{Domain: h.siteDomain, Path: "/wrong-recipient", Terms: []*forav1.LicenseTerm{seedPricedTermEst(100)}},
+		},
 	}))
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
 	assertRejectionFieldInDomain(t, err, "fora.v1.CatalogService", "exchange")

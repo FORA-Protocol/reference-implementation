@@ -91,10 +91,14 @@ README.
 ## Zone protections — important for production zones
 
 WAF rules, Bot Fight Mode, and similar features run BEFORE the worker.
-AI agents fetching signed URLs look like bots to those features, so they must
-not act on the worker's hostnames. Options and limits are described in the
-module README (`modules/cloudflare-edge/README.md`) — coordinate with
-whoever manages the zone's security settings before go-live.
+AI agents fetching signed URLs look like bots to those features, so those
+features must let signed requests and the two discovery documents through. The
+recommended setup also lets AI agents without a licence reach the worker, so it
+can tell them where to buy access. The setups and their exact rules are in
+section 7 of [`src/edge/DEPLOYMENT.md`](../../../src/edge/DEPLOYMENT.md). The
+module's own skip rule and its limits are described in the module README
+(`modules/cloudflare-edge/README.md`) — coordinate with whoever manages the
+zone's security settings before go-live.
 
 ## Updating
 

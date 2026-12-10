@@ -49,7 +49,6 @@ from fora_sdk.sync import Client
 from wire.models import BrokerTransactionResponse, TransactionResponse, TransactionResultItem
 
 from .after_signing import edit_body
-from .defects import RELAY_OPT_OUT_REFUSES_WHOLE_SUBREQUEST
 from .exchanges import (
     EXCHANGE_A_DOMAIN,
     EXCHANGE_B_DOMAIN,
@@ -193,7 +192,6 @@ def test_a_batch_across_exchanges_charges_each_ledger_its_own_items(
 
 
 @obligation(Obligation.RELAY_021, negative=True)
-@RELAY_OPT_OUT_REFUSES_WHOLE_SUBREQUEST.mark
 def test_a_provider_that_refuses_relays_has_only_its_items_denied(
     fresh_agent: FreshAgent,
 ) -> None:
@@ -235,10 +233,6 @@ def test_a_provider_that_refuses_relays_has_only_its_items_denied(
 
     denied, other = response.items or []
     assert_bought(other, "exchange-c's item beside the relay-refusing provider's")
-    RELAY_OPT_OUT_REFUSES_WHOLE_SUBREQUEST.check(
-        denied.refusal is None,
-        f"exchange-d answered the sub-request with refusal {denied.refusal}",
-    )
     assert_denied(denied, _RELAY_NOT_ACCEPTED, "exchange-d's item through the Broker")
     _assert_combined_answer(response, uris, offers)
     assert_moved(before, after, spent_per_exchange(uris, response.items or []))

@@ -13,9 +13,10 @@ import (
 )
 
 // TestCatalogOwnersOf_ReadsOnlyTheRowsAPushTouches pins the read the
-// URI-ownership gate makes per push: the rows that hold one of the pushed URIs
-// or one of the pushed resource ids, from every tenant, and no other row of the
-// catalog.
+// URI-ownership gate makes per push: the rows of the pushing tenant that hold
+// one of the pushed URIs or one of the pushed resource ids, and no other row of
+// the catalog. A second tenant stores one of the named URIs in one row, and a
+// second row under one of the named resource ids. The read returns neither.
 func TestCatalogOwnersOf_ReadsOnlyTheRowsAPushTouches(t *testing.T) {
 	ctx := context.Background()
 	pool := newTestPool(t, ctx)
@@ -29,12 +30,13 @@ func TestCatalogOwnersOf_ReadsOnlyTheRowsAPushTouches(t *testing.T) {
 	}
 	store("t-own-a", "a:by-uri", "https://own-a.example/by-uri", "own-a.example")
 	store("t-own-a", "a:by-id", "https://own-a.example/by-id", "own-a.example")
-	store("t-own-b", "b:other-tenant", "https://own-b.example/x", "own-b.example")
+	store("t-own-b", "b:same-uri", "https://own-a.example/by-uri", "own-a.example")
+	store("t-own-b", "b:by-id", "https://own-b.example/x", "own-b.example")
 	store("t-own-a", "a:untouched", "https://own-a.example/untouched", "own-a.example")
 
-	got, err := repo.NewCatalogRepo(sqlc.New(pool)).OwnersOf(ctx,
+	got, err := repo.NewCatalogRepo(sqlc.New(pool)).OwnersOf(ctx, "t-own-a",
 		[]string{"https://own-a.example/by-uri", "https://own-b.example/x", "https://own-a.example/not-stored"},
-		[]string{"a:by-id", "a:not-stored"},
+		[]string{"a:by-id", "b:by-id", "a:not-stored"},
 	)
 	if err != nil {
 		t.Fatalf("OwnersOf: %v", err)
@@ -51,13 +53,12 @@ func TestCatalogOwnersOf_ReadsOnlyTheRowsAPushTouches(t *testing.T) {
 	want := []repo.CatalogURIOwner{
 		{ResourceID: "a:by-id", URI: "https://own-a.example/by-id"},
 		{ResourceID: "a:by-uri", URI: "https://own-a.example/by-uri"},
-		{ResourceID: "b:other-tenant", URI: "https://own-b.example/x"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("OwnersOf = %+v, want %+v", got, want)
 	}
 
-	none, err := repo.NewCatalogRepo(sqlc.New(pool)).OwnersOf(ctx, nil, nil)
+	none, err := repo.NewCatalogRepo(sqlc.New(pool)).OwnersOf(ctx, "t-own-a", nil, nil)
 	if err != nil || len(none) != 0 {
 		t.Fatalf("OwnersOf(nothing) = %+v, %v; want no rows", none, err)
 	}

@@ -21,7 +21,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Iterable
 
-from .conftest import REPO_ROOT
+from ._compose import REPO_ROOT
 
 PATHS_FILE = REPO_ROOT / "scripts" / "published-paths.sh"
 
@@ -42,8 +42,9 @@ def shared_array(name: str) -> list[str]:
     if not PATHS_FILE.is_file():
         raise FileNotFoundError(
             f"{PATHS_FILE} does not exist, so the published-path arrays cannot be read. "
-            "The expected cause is the e2e runner container, where scripts/ is neither "
-            "copied into the image nor mounted. Every suite that reads these arrays "
+            "The expected cause is the e2e runner container, where this file is neither "
+            "copied into the image nor mounted (of scripts/ it carries only the key "
+            "library). Every suite that reads these arrays "
             "carries a skip mark for that case, and the mark works only if the read "
             "happens inside a test body — never at module scope."
         )

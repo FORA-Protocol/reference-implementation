@@ -4,7 +4,7 @@
 // request Host selects the agent, and the publisher service builds and caches the
 // documents. One server fronts the whole wildcard zone (*.<base>), so a new agent
 // needs no route, handler, or restart. An unknown host returns 404 and never
-// another agent's bytes.
+// another agent's bytes. The certificate ask is a second server, NewAskServer.
 package transport
 
 import (
@@ -49,10 +49,16 @@ type Handler struct {
 // than the service itself would.
 func NewHandler(base string, svc DocumentService, maxAge time.Duration) *Handler {
 	return &Handler{
-		base:         strings.ToLower(strings.TrimPrefix(base, ".")),
+		base:         normalizeZone(base),
 		svc:          svc,
 		cacheControl: fmt.Sprintf("public, max-age=%d", int(maxAge.Seconds())),
 	}
+}
+
+// normalizeZone returns the zone base as the handlers compare hosts against it:
+// lower case, without a leading dot.
+func normalizeZone(base string) string {
+	return strings.ToLower(strings.TrimPrefix(base, "."))
 }
 
 // RegisterRoutes mounts the well-known routes on mux at their fixed paths. The
@@ -165,8 +171,8 @@ func (h *Handler) serveManifest(w http.ResponseWriter, r *http.Request) {
 }
 
 // serve resolves the subdomain from the Host, fetches the selected document, and
-// writes it — mapping an absent document to 404, a backend outage to 503, and any
-// other fault to 500. The fault detail is logged, never written to the caller.
+// writes it, mapping an absent document to 404 and any other error through
+// writeFault.
 // decorate, when set, adds the document's own headers after a successful fetch.
 func (h *Handler) serve(
 	w http.ResponseWriter, r *http.Request, mediaType string,
@@ -189,15 +195,23 @@ func (h *Handler) serve(
 		_, _ = w.Write(body)
 	case errors.Is(err, publisher.ErrAbsent):
 		http.NotFound(w, r)
-	case errors.Is(err, publisher.ErrUnavailable):
-		reqctx.FromContext(r.Context()).WarnContext(r.Context(),
-			"identity.directory.unavailable", "subdomain", subdomain, "err", err.Error())
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 	default:
-		reqctx.FromContext(r.Context()).ErrorContext(r.Context(),
-			"identity.directory.error", "subdomain", subdomain, "err", err.Error())
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		writeFault(w, r, "identity.directory", subdomain, err)
 	}
+}
+
+// writeFault answers a publisher fault for subdomain: 503 for
+// publisher.ErrUnavailable, 500 for anything else. It logs the detail as
+// <event>.unavailable or <event>.error and never writes it to the caller.
+func writeFault(w http.ResponseWriter, r *http.Request, event, subdomain string, err error) {
+	log := reqctx.FromContext(r.Context())
+	if errors.Is(err, publisher.ErrUnavailable) {
+		log.WarnContext(r.Context(), event+".unavailable", "subdomain", subdomain, "err", err.Error())
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	log.ErrorContext(r.Context(), event+".error", "subdomain", subdomain, "err", err.Error())
+	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
 // parseHost validates that host is a single-label child of the zone and returns

@@ -152,7 +152,7 @@ the ledger-related ones are listed here.
 | `EXCHANGE_BILLING_TB_CLUSTER_ID` | Optional | The cluster id. Must match the `--cluster` the data file was formatted with. | `0` |
 | `EXCHANGE_BILLING_HOLD_GRACE` | Optional | How much longer a reservation stays alive than the signed download URL, so a settlement can still land right at the end of the URL's validity. | `1m` |
 | `EXCHANGE_BILLING_TB_OP_TIMEOUT` | Optional | How long a single call to the ledger may take before it fails with an error the Exchange can retry. Without it a call to an unreachable cluster would wait forever. | `5s` |
-| `EXCHANGE_BILLING_TB_ID_NAMESPACE` | **Never set it** | Read only by the Exchange's e2e build, where it salts every ledger id so several Exchanges can share one test cluster. A production Exchange **refuses to start** when it is set: production ids are unsalted, and the operator scripts compute exactly those ids. | *(unset)* |
+| `EXCHANGE_BILLING_TB_ID_NAMESPACE` | **Never set it** | Read only by the Exchange's e2e build. There it is a process prefix, put in front of each seat's ledger namespace, so several Exchanges can share one test cluster. A production Exchange **refuses to start** when it is set: production ids carry only the seat's ledger namespace (§5), and the operator scripts compute exactly those ids. | *(unset)* |
 
 ### If you choose the ledger and it cannot connect, the Exchange will not start
 
@@ -370,7 +370,7 @@ then remove it from the currency list.
 |---|---|
 | **The reservation timeout is derived, not set** | A reservation lives for the signed-URL lifetime (5 minutes) **plus** `EXCHANGE_BILLING_HOLD_GRACE` — 6 minutes by default. There is no separate setting for it. If a settlement never arrives, the reservation expires by itself at that point and the money returns to the agent. |
 | **The amount scale is fixed at 8 decimal places** | The ledger stores integers only, at 10⁻⁸ of the currency unit. `€1.00` is stored as `100000000`. **Divide by 100,000,000 when reading balances** — not by 100. A price with more than 8 decimal places is rejected as an invalid request. The scale cannot be changed once the ledger is formatted. |
-| **Account ids are unsalted in production** | An account id is `sha256(prefix + currency + ":" + business id)`, truncated to its low 16 bytes and read little-endian. In production nothing extra is added to that input (that is what "unsalted" means), so the id can be calculated from the business id alone. For an **owner** or the **platform fee** that means anyone holding the public id can calculate the account id and look the account up. An **agent** is different: its business id is the agent's `billing_ref`, not the agent's name, so the id cannot be calculated from anything public — you must read the `billing_ref` out of PostgreSQL first ([`RUNBOOK.md`](RUNBOOK.md) §4.1). The calculator is in [`RUNBOOK.md`](RUNBOOK.md) §3.2. |
+| **Account ids carry the seat's ledger namespace** | An account id is `sha256(prefix + currency + ":" + scope + business id)`, truncated to its low 16 bytes and read little-endian. Transfer ids start with the same scope. `scope` is empty for the empty namespace, and a NUL byte followed by the namespace for any other; the NUL byte keeps a namespaced seat's ids apart from every id of the empty namespace. The namespace is the seat's `fora.tenants.ledger_namespace`: read it with `SELECT tenant_id, ledger_namespace FROM fora.tenants`. The current seat of a deployment upgraded to seat namespaces has `''` (the empty namespace), which derives the ids its ledger already held. Every seat created after the column existed, including the current seat of a fresh deployment, has `<tenant_id>:`; the database fills that value on any insert that gives none. NULL can exist only on a seat row that predates the column, and means the seat has no namespace yet: the Exchange refuses to move money for it and the operator scripts skip it. In production nothing else is added to the input, so the id can be calculated from the namespace and the business id alone. For an **owner** or the **platform fee** that means anyone holding the public id and the namespace can calculate the account id and look the account up. An **agent** is different: its business id is the agent's `billing_ref`, not the agent's name, so the id cannot be calculated from anything public — you must read the `billing_ref` out of PostgreSQL first ([`RUNBOOK.md`](RUNBOOK.md) §4.1). The calculator is in [`RUNBOOK.md`](RUNBOOK.md) §3.2. |
 | **Account ids are unique per cluster, not per ledger** | Two ledgers in one cluster share the id space. That is why the currency is part of every account id: without it, one agent's EUR and USD accounts would calculate to the same id and the second ledger could never create its account. The same applies to transfer ids, which is why the welcome-credit slot carries the currency too. |
 | **A single replica has no spare copy** | `--replica-count=1` means the ledger is one process and one file. There is nothing to fail over to. TigerBeetle supports clusters with several replicas; this deployment does not use one. |
 
@@ -380,12 +380,17 @@ Every account the Exchange touches is one of three kinds. There are no others.
 
 | Class | Business id hashed into the account id | Holds |
 |---|---|---|
-| Agent | `agent:{billing_ref}` | The agent's prepaid balance. Limited: an agent can never spend more than it has been given. |
-| Resource-owner revenue | `owner:revenue:{resource_owner_id}` | What the publisher has earned. |
-| Platform fee | `platform:fee` | The platform's commission. One account for the whole deployment. |
+| Agent | `agent:{scope}{billing_ref}` | The agent's prepaid balance. Limited: an agent can never spend more than it has been given. |
+| Resource-owner revenue | `owner:{scope}revenue:{resource_owner_id}` | What the publisher has earned on that seat. |
+| Platform fee | `platform:{scope}fee` | The platform's commission. One account per seat. |
+
+The currency goes between the prefix and the scope, as in the formula above.
+`{scope}` comes from the seat's ledger namespace, so each seat has its own accounts
+of every class.
 
 `billing_ref` is the agent's account number: a random UUID the Exchange creates
-when the agent registers and stores on the agent's row in PostgreSQL (ADR-021).
+when the agent registers with a seat and stores as its registration on that seat
+in PostgreSQL (`fora.agent_registrations`, ADR-021 and ADR-026 S2).
 It is **not** the agent's name, so the agent's account id cannot be calculated
 without reading it from the database first ([`RUNBOOK.md`](RUNBOOK.md) §4.1). The
 agent account is created at registration; the other two are created on first use.

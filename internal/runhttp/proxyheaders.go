@@ -35,12 +35,12 @@ const TrustProxyHeadersEnv = "FORA_TRUST_PROXY_HEADERS"
 // signature is verified against.
 //
 // Operator contract: the trusted proxy MUST replace (not append to) any
-// inbound X-Forwarded-Proto. forwardedProto reads the first comma-separated
+// inbound X-Forwarded-Proto. ForwardedProto reads the first comma-separated
 // token, so a proxy that appended to a client-supplied value would let the
 // client control that first token. Caddy and ALB replace it by default.
 func TrustProxyHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		proto := forwardedProto(r.Header.Get("X-Forwarded-Proto"))
+		proto := ForwardedProto(r.Header.Get("X-Forwarded-Proto"))
 		if proto == "" {
 			next.ServeHTTP(w, r)
 			return
@@ -110,12 +110,15 @@ func NormalizeAndTrustProxy(next http.Handler, trustProxyHeaders bool) http.Hand
 	return NormalizeToOriginForm(inner)
 }
 
-// forwardedProto normalizes an X-Forwarded-Proto value to a URL scheme: first
+// ForwardedProto normalizes an X-Forwarded-Proto value to a URL scheme: first
 // comma-separated token (a multi-hop proxy chain appends one entry per hop),
 // trimmed and lowercased, accepted only as http or https. Anything else
 // returns "" and the request keeps its socket-derived scheme — a malformed
-// value can only make verification fail closed, never steer it.
-func forwardedProto(v string) string {
+// value can only make verification fail closed, never steer it. The e2e stack's
+// capture proxy reads the header through it too; the rule and its cases are
+// testdata/forwarded-proto-vectors.json, which the stack's other readers are
+// tested against.
+func ForwardedProto(v string) string {
 	if i := strings.IndexByte(v, ','); i >= 0 {
 		v = v[:i]
 	}

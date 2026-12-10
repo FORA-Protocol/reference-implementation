@@ -52,7 +52,7 @@ from ..obligation_registry import Obligation, obligation
 pytestmark = pytest.mark.stack_isolation("shared-clean-fixtures")
 
 
-_RESOURCE_URI = f"http://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
+_RESOURCE_URI = f"https://{DEMO_PHILOSOPHY_DOMAIN}/articles/philosophers/epicurus.txt"
 
 # The billing-family per-item denial reason the items[] batch path emits for a
 # credit-less buyer.

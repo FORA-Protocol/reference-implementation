@@ -32,8 +32,9 @@ type Config struct {
 	Mount string
 	// Prefix namespaces agent keys within the mount; empty means DefaultPrefix.
 	Prefix string
-	// Clk stamps CreatedAt. Validity windows are supplied by the caller, so this is
-	// the only wall-clock reading the store does.
+	// Clk stamps CreatedAt and is the instant Active selects against. Validity
+	// windows are supplied by the caller, so those are the only two readings of the
+	// clock the store does.
 	Clk clock.Clock
 }
 

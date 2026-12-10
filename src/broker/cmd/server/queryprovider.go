@@ -17,8 +17,8 @@ const (
 	// providerNone is the default: no catalog search, so a free-text query goes
 	// to the search provider, as it always has.
 	providerNone = "none"
-	// providerLLM resolves a query through the model and the in-memory tag index.
-	providerLLM = "llm"
+	// providerInMemory resolves a query through the model and the in-memory tag index.
+	providerInMemory = "in_memory"
 	// providerElasticsearch resolves a query through an index someone else owns.
 	providerElasticsearch = "elasticsearch"
 )
@@ -31,12 +31,12 @@ func buildQuerySearcher(ctx context.Context, logger *slog.Logger) (catalogsearch
 	case "", providerNone:
 		logger.Info("broker.query_discovery.disabled")
 		return nil, nil
-	case providerLLM:
-		return buildLLMSearcher(ctx, logger)
+	case providerInMemory:
+		return buildInMemorySearcher(ctx, logger)
 	case providerElasticsearch:
 		return buildElasticsearchSearcher(ctx, logger)
 	default:
 		return nil, fmt.Errorf("%s=%q: want %s, %s or %s",
-			envQueryProvider, v, providerNone, providerLLM, providerElasticsearch)
+			envQueryProvider, v, providerNone, providerInMemory, providerElasticsearch)
 	}
 }

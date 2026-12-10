@@ -13,7 +13,7 @@ import (
 
 // obligationPlan is what one executed item's reporting obligation will be:
 // whether it is minted at all, the window the agent is asked to report within,
-// and the required fields and tolerance the validator holds a report to.
+// and the required fields the validator holds a report to.
 //
 // The window is advisory at report time: a report filed after it is still
 // accepted, because rejecting a late report is what deadlocked an agent that
@@ -30,10 +30,9 @@ import (
 type obligationPlan struct {
 	// Required is false only for a price whose metering is NONE. No obligation
 	// row is written, and the agent is told none is owed.
-	Required          bool
-	WindowSeconds     int32
-	RequiredFields    []string
-	QuantityTolerance float64
+	Required       bool
+	WindowSeconds  int32
+	RequiredFields []string
 }
 
 // planObligation derives the obligation shape for one item from the tenant's
@@ -44,10 +43,9 @@ type obligationPlan struct {
 func (s *ExchangeService) planObligation(tenant repo.Tenant, pricing PricingDoc) obligationPlan {
 	policy := effectiveReportingPolicy(tenant.ReportingPolicy, s.cfg.ReportWindow)
 	return obligationPlan{
-		Required:          pricing.MetersUsage(),
-		WindowSeconds:     policy.WindowSeconds,
-		RequiredFields:    requiredFieldsFor(policy.RequiredFields, pricing),
-		QuantityTolerance: policy.QuantityTolerance,
+		Required:       pricing.MetersUsage(),
+		WindowSeconds:  policy.WindowSeconds,
+		RequiredFields: requiredFieldsFor(policy.RequiredFields, pricing),
 	}
 }
 

@@ -1,8 +1,9 @@
 // Package sitemaptest holds the sitemap fixtures more than one suite
-// arranges: the two document builders and an origin that serves documents by
-// path and counts what was fetched. The walker's own tests, the importer's
-// end-to-end scenarios and the import job's run tests all read sitemaps from
-// it, so a change to what a sitemap looks like reaches every suite at once.
+// arranges: the two document builders, an origin that serves documents by
+// path and counts what was fetched, and the client that reads it. The
+// walker's own tests, the importer's end-to-end scenarios and the import job's
+// run tests all read sitemaps from it, so a change to what a sitemap looks
+// like reaches every suite at once.
 package sitemaptest
 
 import (
@@ -12,7 +13,21 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sitemapwalk"
 )
+
+// LoopbackClient is the production sitemap client under timeout with only its
+// transport swapped, so it reaches an Origin on loopback over plain http or
+// https. The guarded transport it replaces refuses both. The client keeps its
+// timeout and its refusal to follow a redirect, so a suite reading through it
+// drives the production client's own policy.
+func LoopbackClient(tb testing.TB, timeout time.Duration) *http.Client {
+	tb.Helper()
+	return testutil.LoopbackClient(tb, sitemapwalk.NewClient(timeout))
+}
 
 // Urlset renders a sitemap URL set listing the pages.
 func Urlset(locs ...string) string {
@@ -46,11 +61,25 @@ type Origin struct {
 	hits map[string]int
 }
 
-// NewOrigin starts an origin, closed when the test ends.
+// NewOrigin starts an origin over plain http, closed when the test ends.
 func NewOrigin(tb testing.TB) *Origin {
 	tb.Helper()
+	return startOrigin(tb, httptest.NewServer)
+}
+
+// NewTLSOrigin starts an origin over https, closed when the test ends. A test of
+// the address guard reads from one: the scheme guard lets https through, so the
+// address guard is the only thing left that can refuse the loopback dial.
+func NewTLSOrigin(tb testing.TB) *Origin {
+	tb.Helper()
+	return startOrigin(tb, httptest.NewTLSServer)
+}
+
+// startOrigin serves the origin's paths through the server start builds.
+func startOrigin(tb testing.TB, start func(http.Handler) *httptest.Server) *Origin {
+	tb.Helper()
 	o := &Origin{docs: map[string]http.HandlerFunc{}, hits: map[string]int{}}
-	o.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	o.Server = start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		o.mu.Lock()
 		o.hits[r.URL.Path]++
 		h, ok := o.docs[r.URL.Path]

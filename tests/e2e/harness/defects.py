@@ -71,13 +71,6 @@ RELAYED_ACCEPTANCE_REFUSES_WHOLE_SUBREQUEST = Defect(
     "DENIAL_REASON_SIGNATURE_INVALID and deciding the others",
 )
 
-RELAY_OPT_OUT_REFUSES_WHOLE_SUBREQUEST = Defect(
-    "RelayOptOutRefusesWholeSubRequest",
-    "the Exchange refuses the whole relayed sub-request with transaction_denial "
-    "RELAY_NOT_ACCEPTED, instead of denying each item of a provider that does not accept "
-    "relayed purchases in the body",
-)
-
 RESOLVE_BUDGET_REPORTED_AS_NOT_AUTHORIZED = Defect(
     "ResolveBudgetReportedAsNotAuthorized",
     "the Broker reports an offer the budget filtered out as OFFER_ABSENCE_REASON_NOT_AUTHORIZED, "
@@ -116,20 +109,6 @@ METERED_COST_FROM_UNIT_COST = Defect(
     "MeteredCostFromUnitCost",
     "the Exchange charges a metered item unit_cost times the estimate, not the estimate "
     "times the offer's rate",
-)
-
-REPORT_REFUSED_FOR_QUANTITY = Defect(
-    "ReportRefusedForQuantity",
-    "the Exchange refuses a usage report whose consumed quantity differs from the estimate by "
-    "more than its tolerance, and any non-zero quantity when the offer states no estimate, "
-    "though a report is never refused for its quantity",
-)
-
-RECORD_ESTIMATE_DROPPED = Defect(
-    "RecordEstimateDropped",
-    "the Exchange drops the estimate the publisher stated for the resource on "
-    "ResourceEntry.estimated_quantity: its offer for a metered term that states no estimate "
-    "of its own carries none, instead of carrying the resource's",
 )
 
 REUSED_REPORT_KEY_ANSWERED = Defect(

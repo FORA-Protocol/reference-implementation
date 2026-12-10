@@ -36,19 +36,21 @@ type refundLegs struct {
 	reason    string
 }
 
+// settledHold is the live hold Record settles: its id, the post id derived from
+// it, and the hold as Record read it from the ledger.
+type settledHold struct {
+	pendingID tigerbeetle.ID
+	postID    tigerbeetle.ID
+	info      tigerbeetle.TransferInfo
+}
+
 // settleSplit posts the two-posting settlement split at Record. It recovers the gross
 // and frozen rate from the hold, computes the floor fee, and — when the fee is non-zero
-// — posts the net to the owner and moves the fee to the platform account in one atomic
-// linked batch. A zero fee (the default rate) collapses to a single full post, leaving
-// the whole gross on the owner account.
-func (a *TigerBeetleAdapter) settleSplit(ctx context.Context, pendingID, postID tigerbeetle.ID) error {
-	info, ok, err := a.tb.LookupTransfer(ctx, pendingID)
-	if err != nil {
-		return fmt.Errorf("billing: settle lookup: %w", err)
-	}
-	if !ok {
-		return ErrUnknownBillingID
-	}
+// — posts the net to the owner and moves the fee to the seat's platform account in one
+// atomic linked batch. A zero fee (the default rate) collapses to a single full post,
+// leaving the whole gross on the owner account.
+func (a *TigerBeetleAdapter) settleSplit(ctx context.Context, seat Seat, h settledHold) error {
+	pendingID, postID, info := h.pendingID, h.postID, h.info
 	gross := info.Amount
 	fee := feeMinor(gross, rateBps(info.UserData128))
 	if fee.Sign() == 0 {
@@ -67,7 +69,7 @@ func (a *TigerBeetleAdapter) settleSplit(ctx context.Context, pendingID, postID 
 	if !ok {
 		return fmt.Errorf("billing: settle: hold is on ledger %d, which is not configured", info.Ledger)
 	}
-	platformID, err := a.platformFeeAccount(currency)
+	platformID, err := a.platformFeeAccount(seat, currency)
 	if err != nil {
 		return err
 	}
@@ -76,7 +78,7 @@ func (a *TigerBeetleAdapter) settleSplit(ctx context.Context, pendingID, postID 
 	); eErr != nil {
 		return eErr
 	}
-	feeID, err := a.feeLegID(pendingID)
+	feeID, err := a.feeLegID(seat, pendingID)
 	if err != nil {
 		return err
 	}
@@ -93,8 +95,8 @@ func (a *TigerBeetleAdapter) settleSplit(ctx context.Context, pendingID, postID 
 
 // classifyForRefund enforces that the hold was recorded (not held, released, or
 // unknown) before a reversal is allowed.
-func (a *TigerBeetleAdapter) classifyForRefund(ctx context.Context, pendingID tigerbeetle.ID) error {
-	state, postID, err := a.classifyHold(ctx, pendingID, "refund")
+func (a *TigerBeetleAdapter) classifyForRefund(ctx context.Context, seat Seat, pendingID tigerbeetle.ID) error {
+	state, postID, err := a.classifyHold(ctx, seat, pendingID, "refund")
 	if err != nil {
 		return err
 	}
@@ -117,7 +119,7 @@ func (a *TigerBeetleAdapter) classifyForRefund(ctx context.Context, pendingID ti
 
 // reverseRefund resolves the reversal split — recover the posted fee, enforce the
 // cumulative cap against the original gross, then apply the proportional reversal.
-func (a *TigerBeetleAdapter) reverseRefund(ctx context.Context, r refundReq) error {
+func (a *TigerBeetleAdapter) reverseRefund(ctx context.Context, seat Seat, r refundReq) error {
 	info := r.info
 	currency, ok := a.currencyFor(info.Ledger)
 	if !ok {
@@ -134,7 +136,7 @@ func (a *TigerBeetleAdapter) reverseRefund(ctx context.Context, r refundReq) err
 	feePosted := feeMinor(gross, rateBps(info.UserData128))
 	feeRev := new(big.Int).Div(new(big.Int).Mul(feePosted, r.rMinor), gross)
 	netRev := new(big.Int).Sub(r.rMinor, feeRev)
-	return a.refundReverse(ctx, refundLegs{
+	return a.refundReverse(ctx, seat, refundLegs{
 		pendingID: r.pendingID, netID: r.netID, feeID: r.feeID,
 		agent: info.Debit, owner: info.Credit, ledger: info.Ledger, currency: currency,
 		netRev: netRev, feeRev: feeRev, reason: r.reason,
@@ -144,14 +146,14 @@ func (a *TigerBeetleAdapter) reverseRefund(ctx context.Context, r refundReq) err
 // refundReverse credits the agent back from the owner (net) and, when the reversed fee
 // is non-zero, the platform (fee), in one atomic linked batch. Both legs carry the
 // billing id in user_data so SumAccountRefunds can total them.
-func (a *TigerBeetleAdapter) refundReverse(ctx context.Context, r refundLegs) error {
+func (a *TigerBeetleAdapter) refundReverse(ctx context.Context, seat Seat, r refundLegs) error {
 	legs := []tigerbeetle.Leg{{
 		ID: r.netID, Debit: r.owner, Credit: r.agent, Amount: r.netRev,
 		Ledger: r.ledger, Code: tigerbeetle.CodeRefund, UserData128: r.pendingID,
 		UserData64: tigerbeetle.ReasonToken(r.reason),
 	}}
 	if r.feeRev.Sign() > 0 {
-		platformID, err := a.platformFeeAccount(r.currency)
+		platformID, err := a.platformFeeAccount(seat, r.currency)
 		if err != nil {
 			return err
 		}
@@ -184,8 +186,8 @@ func (a *TigerBeetleAdapter) refundMinor(amount Amount, chargeLedger uint32) (*b
 // feeLegID derives the settlement fee leg's transfer id from the pending. The net leg
 // reuses the pending's post id (so ClassifyHold still detects a settled hold); the fee
 // leg needs its own id.
-func (a *TigerBeetleAdapter) feeLegID(pendingID tigerbeetle.ID) (tigerbeetle.ID, error) {
-	id, err := tigerbeetle.TransferID(a.idNS + tigerbeetle.TransferFeePrefix + tigerbeetle.EncodeID(pendingID))
+func (a *TigerBeetleAdapter) feeLegID(seat Seat, pendingID tigerbeetle.ID) (tigerbeetle.ID, error) {
+	id, err := a.transferID(seat, tigerbeetle.TransferFeePrefix+tigerbeetle.EncodeID(pendingID))
 	if err != nil {
 		return id, fmt.Errorf("billing: derive fee leg id: %w", err)
 	}
@@ -195,13 +197,13 @@ func (a *TigerBeetleAdapter) feeLegID(pendingID tigerbeetle.ID) (tigerbeetle.ID,
 // refundLegIDs derives the deterministic net/fee reversal ids for a (billing, key)
 // pair, so a replay re-derives the same ids (check-then-act idempotency).
 func (a *TigerBeetleAdapter) refundLegIDs(
-	pendingID tigerbeetle.ID, key string,
+	seat Seat, pendingID tigerbeetle.ID, key string,
 ) (netID, feeID tigerbeetle.ID, err error) {
-	base := a.idNS + tigerbeetle.TransferRefundPrefix + tigerbeetle.EncodeID(pendingID) + ":" + key
-	if netID, err = tigerbeetle.TransferID(base + ":net"); err != nil {
+	base := tigerbeetle.TransferRefundPrefix + tigerbeetle.EncodeID(pendingID) + ":" + key
+	if netID, err = a.transferID(seat, base+":net"); err != nil {
 		return netID, feeID, fmt.Errorf("billing: derive refund net id: %w", err)
 	}
-	if feeID, err = tigerbeetle.TransferID(base + ":fee"); err != nil {
+	if feeID, err = a.transferID(seat, base+":fee"); err != nil {
 		return netID, feeID, fmt.Errorf("billing: derive refund fee id: %w", err)
 	}
 	return netID, feeID, nil

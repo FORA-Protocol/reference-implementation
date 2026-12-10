@@ -1,4 +1,4 @@
-"""Obligations DELIVERY-003, -005 to -007, -010, -014 and PAID-008: how the edge judges a URL.
+"""Obligations DELIVERY-003, -005 to -007, -010, -014, -015 and PAID-008: how the edge judges a URL.
 
 The contract is the edge function's signed-URL verification in the documentation
 of the pinned module ``github.com/FORA-Protocol/protocol``:
@@ -9,6 +9,8 @@ of the pinned module ``github.com/FORA-Protocol/protocol``:
 * steps 3 and 4: the proof must present the buyer's public key and be signed by
   its private key, so a proof that presents the buyer's key but is signed by
   another is refused ``pop_sig_invalid``;
+* a ``kid`` that resolves to no key the edge trusts is refused
+  ``signature_mismatch``, like a signature that does not verify;
 * a signature that is not 64 bytes, in the URL's ``sig`` or in the proof, is a
   signature that does not verify like any other: refused ``signature_mismatch``
   or ``pop_sig_invalid``, never answered with an error from the edge's Ed25519
@@ -47,6 +49,7 @@ from urllib.parse import parse_qs
 
 import pytest
 from fora_sdk.b64 import b64url_nopad
+from fora_sdk.identity import generate_key
 
 from ..constants import BROWSER_UA
 from ..edge_fetch import replace_query_param
@@ -75,6 +78,7 @@ from ..lambda_edge import (
     ExchangeDeliveryKey,
     invoke,
     load_exchange_delivery_key,
+    mint_delivery_url,
     viewer_request_event,
 )
 from ..obligation_registry import Obligation, obligation
@@ -220,6 +224,32 @@ def test_a_url_whose_signature_is_not_64_bytes_is_refused(
 
     short = replace_query_param(url, "sig", b64url_nopad(bytes(_SHORT_SIGNATURE_BYTES)))
     reply = read(compose_stack, runtime, short, headers=proof(short, fresh_agent))
+    assert_refused(runtime, reply, HTTPStatus.FORBIDDEN, _SIGNATURE_MISMATCH)
+
+
+@obligation(Obligation.DELIVERY_015, negative=True)
+@_EACH_RUNTIME
+def test_a_url_signed_with_a_key_no_directory_publishes_is_refused(
+    compose_stack: StackURLs,
+    exchange_key: ExchangeDeliveryKey,
+    fresh_agent: FreshAgent,
+    runtime: EdgeRuntime,
+) -> None:
+    """A URL whose kid names a key the edge does not trust is refused ``signature_mismatch``.
+
+    The control is the issuer's URL served to its buyer. The harness then signs
+    a URL for the same page with a key it generates, which no directory and no
+    pin holds, and binds it to the same buyer. Only the key differs, and the URL
+    is minted just before it is presented, so it cannot be refused as expired:
+    403 ``signature_mismatch``, and no content.
+    """
+    url = bound_urls(runtime, fresh_agent, exchange_key)[0]
+    _served_to_buyer(compose_stack, runtime, url, fresh_agent)
+
+    private, kid = generate_key()  # a key no directory and no pin holds
+    stranger = ExchangeDeliveryKey(seed=private.private_bytes_raw(), kid=kid)
+    signed = mint_delivery_url(stranger, runtime.article, agent_id=fresh_agent.thumbprint)
+    reply = read(compose_stack, runtime, signed, headers=proof(signed, fresh_agent))
     assert_refused(runtime, reply, HTTPStatus.FORBIDDEN, _SIGNATURE_MISMATCH)
 
 

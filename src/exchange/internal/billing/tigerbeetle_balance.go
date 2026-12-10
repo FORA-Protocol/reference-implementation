@@ -21,10 +21,10 @@ import (
 // does not bill in, and an account that does not exist on that currency's
 // ledger, are both errors.
 func (a *TigerBeetleAdapter) GetBalance(
-	ctx context.Context, billingRef, currency string,
+	ctx context.Context, seat Seat, billingRef, currency string,
 ) (amt Amount, err error) {
 	defer func() { err = classifyUnavailable(err) }()
-	acc, err := a.lookupAgentAccount(ctx, billingRef, currency)
+	acc, err := a.lookupAgentAccount(ctx, AgentAccount{Seat: seat, BillingRef: billingRef}, currency)
 	if err != nil {
 		return Amount{}, err
 	}
@@ -37,10 +37,10 @@ func (a *TigerBeetleAdapter) GetBalance(
 // checks a charge against. A hold that is neither recorded nor released counts
 // until TigerBeetle expires it (see timeoutSeconds).
 func (a *TigerBeetleAdapter) AvailableBalance(
-	ctx context.Context, billingRef, currency string,
+	ctx context.Context, seat Seat, billingRef, currency string,
 ) (amt Amount, err error) {
 	defer func() { err = classifyUnavailable(err) }()
-	acc, err := a.lookupAgentAccount(ctx, billingRef, currency)
+	acc, err := a.lookupAgentAccount(ctx, AgentAccount{Seat: seat, BillingRef: billingRef}, currency)
 	if err != nil {
 		return Amount{}, err
 	}
@@ -69,17 +69,26 @@ func (a *TigerBeetleAdapter) checkBalance(
 	return AuthorizeResult{}, true, nil
 }
 
-// lookupAgentAccount reads the agent's account in one currency. A currency the
-// deployment does not bill in is a plain configuration error; a billed currency
-// in which this billing_ref has no account is ErrNoLedgerAccount.
+// lookupAgentAccount reads the agent's account on its seat in one currency. A
+// zero seat is refused before the ledger is read. A currency the deployment
+// does not bill in is a plain configuration error; a billed currency in which
+// this billing_ref has no account on the seat is ErrNoLedgerAccount. An empty
+// billing_ref is not refused here. When the process prefix and the seat
+// namespace are both empty, the id derivation fails and the caller gets a plain
+// "derive account id" error; otherwise it reads as an account that does not
+// exist, ErrNoLedgerAccount.
 func (a *TigerBeetleAdapter) lookupAgentAccount(
-	ctx context.Context, billingRef, currency string,
+	ctx context.Context, acct AgentAccount, currency string,
 ) (tb.Account, error) {
+	if err := acct.Seat.validate(); err != nil {
+		return tb.Account{}, err
+	}
+	billingRef := acct.BillingRef
 	if _, ok := a.ledgerFor(currency); !ok {
 		return tb.Account{}, fmt.Errorf("billing: currency %q is not configured (configured: %s)",
 			currency, strings.Join(a.currencies, ", "))
 	}
-	id, err := a.accountID(tigerbeetle.PrefixAgent, currency, billingRef)
+	id, err := a.accountID(acct.Seat, tigerbeetle.PrefixAgent, currency, billingRef)
 	if err != nil {
 		return tb.Account{}, err
 	}

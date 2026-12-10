@@ -30,8 +30,11 @@ esac
 EOF
 chmod +x "${work}/bin/terraform"
 
+# The ids are read through the key library's keep check, which keeps a private
+# key only as a non-empty 0600 file, as gen-keys.sh writes it.
 printf '{"kid": "smoke-agent.zone.example"}\n' > "${work}/stack/keys/agent-key.json"
 printf '{"kid": "catalog-contributor.zone.example"}\n' > "${work}/stack/keys/contributor-key.json"
+chmod 0600 "${work}/stack/keys/agent-key.json" "${work}/stack/keys/contributor-key.json"
 
 # run_guard <agent-host> <contrib-host> → the guard's exit status, in a
 # subshell wired the way the consumer scripts are (stub terraform first on
@@ -70,4 +73,13 @@ if run_guard "" "" 2>/dev/null; then
     fail "guard passed with no stack outputs"
 fi
 
-echo "staging-env guard test passed (match accepted; mismatch and missing outputs rejected)"
+# A key file the keep check refuses lends no id: sourcing stops with what to do.
+chmod 0644 "${work}/stack/keys/agent-key.json"
+if out="$(run_guard "smoke-agent.zone.example" "catalog-contributor.zone.example" 2>&1)"; then
+    fail "an agent key at 0644 lent its kid"
+fi
+[[ "${out}" == *"is mode 0644; this key is kept only at 0600"* ]] \
+    || fail "the refused key's message does not say what to do: ${out}"
+chmod 0600 "${work}/stack/keys/agent-key.json"
+
+echo "staging-env guard test passed (match accepted; mismatch and missing outputs rejected; a key the keep check refuses lends no id)"

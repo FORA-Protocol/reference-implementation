@@ -66,16 +66,25 @@ type readmeInput struct {
 type readmeItem struct{ Key, Text string }
 
 // readmeCommand is one command as the README draws it. Every command carries
-// its number in its section, deploy steps and checks alike: a publisher works
-// through both in order, and the README refers to the checks by number.
+// its number in its section, deploy steps, checks and zone-security commands
+// alike: a publisher works through each section in order, and the README
+// refers to the checks by number.
 //
 // Answer marks a check. A check's Expect is the answer a working package
-// gives, so the README labels it as the one to expect; a deploy step's Expect
-// is a note or an instruction, and is drawn as it is.
+// gives, so the README labels it as the one to expect; the Expect of a deploy
+// step or of a zone-security command is a note or an instruction, and is drawn
+// as it is.
 type readmeCommand struct {
 	Number             int
 	Label, Run, Expect string
 	Answer             bool
+}
+
+// readmePart is the zone-security part as the README draws it: a section of
+// its own, its commands numbered in it like those of every other section.
+type readmePart struct {
+	Title, Summary string
+	Commands       []readmeCommand
 }
 
 // readmeData is what the template reads.
@@ -84,6 +93,9 @@ type readmeData struct {
 	SupportEmail, BeforeDeploy, BotVerification string
 	Files, Values, Links                        []readmeItem
 	Deploy, Checks                              []readmeCommand
+	// ZoneSecurity is drawn after the section on verification, because the
+	// rule it holds is added once the domain is verified. Nil leaves it out.
+	ZoneSecurity *readmePart
 }
 
 // renderReadme writes a package's README from the network's edge step, which
@@ -116,10 +128,21 @@ func renderReadme(in readmeInput) ([]byte, error) {
 		SupportEmail: in.supportEmail, BeforeDeploy: in.beforeDeploy, BotVerification: in.botVerification,
 		Files: files, Values: values, Links: in.links,
 		Deploy: readmeCommands(step.ByHand()), Checks: readmeCommands(step.Checks()),
+		ZoneSecurity: readmeZoneSecurity(step.ZoneSecurity),
 	}); err != nil {
 		return nil, fmt.Errorf("setup: write the README: %w", err)
 	}
 	return out.Bytes(), nil
+}
+
+// readmeZoneSecurity draws the step's zone-security part, or nothing when the
+// step has none. Its commands are numbered in its own section, and none is
+// marked as an answer: none of them is a check.
+func readmeZoneSecurity(part *setupsteps.ZoneSecurity) *readmePart {
+	if part == nil {
+		return nil
+	}
+	return &readmePart{Title: part.Title, Summary: part.Summary, Commands: readmeCommands(part.Commands)}
 }
 
 // readmeCommands draws commands the way the README shows them: numbered from 1

@@ -229,7 +229,12 @@ func TestRecordListingImportOutcome_WritesOnlyTheNamedRow(t *testing.T) {
 		t.Errorf("the other seat's listing of the same site was written: %+v", untouched)
 	}
 	imports := repo.NewListingImportRepo(sqlc.New(pool))
-	if _, err := imports.RecordOutcome(ctx, outcomeSeatA, outcomeSite, repo.ImportOutcome{Outcome: "skipped"}); err == nil {
+	if _, err := imports.RecordOutcome(
+		ctx,
+		outcomeSeatA,
+		outcomeSite,
+		repo.ImportOutcome{Outcome: "skipped"},
+	); err == nil {
 		t.Error("an outcome outside the enum was accepted")
 	}
 	n, err := imports.RecordOutcome(ctx, outcomeSeatA, "nobody.example",

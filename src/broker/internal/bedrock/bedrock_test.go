@@ -64,6 +64,19 @@ func TestExtractSendsQueryAndParsesOutput(t *testing.T) {
 	}
 }
 
+// The prompt asks for a named artist and title, and the answer carries them.
+func TestExtractReadsArtistAndTitle(t *testing.T) {
+	fake := &fakeConverser{out: textOutput(`{"include":[],"exclude":[],"artist":"Example Ensemble","title":null}`)}
+	e, err := bedrock.New(fake, "m").Extract(context.Background(), "music by Example Ensemble", nil)
+	if err != nil || e.Artist == nil || *e.Artist != "Example Ensemble" || e.Title != nil {
+		t.Fatalf("extraction = %+v, err = %v; want the artist and no title", e, err)
+	}
+	sys := fake.in.System[0].(*types.SystemContentBlockMemberText).Value
+	if !strings.Contains(sys, `"artist": null, "title": null`) {
+		t.Errorf("system prompt does not ask for an artist and a title: %s", sys)
+	}
+}
+
 func TestExtractKeepsShorterCallerDeadline(t *testing.T) {
 	fake := &fakeConverser{out: textOutput(`{"include":[],"exclude":[]}`)}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -79,17 +92,23 @@ func TestExtractKeepsShorterCallerDeadline(t *testing.T) {
 
 func TestExtractFailuresAreUnavailable(t *testing.T) {
 	cases := map[string]*fakeConverser{
-		"bedrock error":     {err: errors.New("ThrottlingException")},
-		"timeout":           {err: context.DeadlineExceeded},
-		"no message":        {out: &bedrockruntime.ConverseOutput{}},
-		"no text":           {out: textOutput("")},
-		"not json":          {out: textOutput("calm music")},
-		"schema violation":  {out: textOutput(`{"include":"mood:calm","exclude":[]}`)},
-		"inverted duration": {out: textOutput(`{"include":[],"exclude":[],"min_duration_seconds":9,"max_duration_seconds":1}`)},
+		"bedrock error":    {err: errors.New("ThrottlingException")},
+		"timeout":          {err: context.DeadlineExceeded},
+		"no message":       {out: &bedrockruntime.ConverseOutput{}},
+		"no text":          {out: textOutput("")},
+		"not json":         {out: textOutput("calm music")},
+		"schema violation": {out: textOutput(`{"include":"mood:calm","exclude":[]}`)},
+		"inverted duration": {
+			out: textOutput(`{"include":[],"exclude":[],"min_duration_seconds":9,"max_duration_seconds":1}`),
+		},
 	}
 	for name, fake := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := bedrock.New(fake, "m").Extract(context.Background(), "q", nil); !errors.Is(err, bedrock.ErrUnavailable) {
+			if _, err := bedrock.New(fake, "m").
+				Extract(context.Background(), "q", nil); !errors.Is(
+				err,
+				bedrock.ErrUnavailable,
+			) {
 				t.Fatalf("err = %v, want ErrUnavailable", err)
 			}
 		})

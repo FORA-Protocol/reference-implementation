@@ -62,13 +62,14 @@ func (h *AdminHandler) SetReportingPolicy(
 	req *connect.Request[foraadminv1.SetReportingPolicyRequest],
 ) (*connect.Response[foraadminv1.SetReportingPolicyResponse], error) {
 	policy := req.Msg.GetPolicy()
+	// The deprecated quantity_tolerance is accepted and ignored, as the pinned
+	// admin proto says: a usage report's quantity is unrestricted and an Exchange
+	// must not refuse a report on it. Its bound is still checked by the validating
+	// interceptor; past that, it is neither stored nor echoed.
 	res, err := h.svc.SetReportingPolicy(ctx, adminCaller(ctx, req.Peer().Addr), service.ReportingPolicyValues{
 		TenantID:       policy.GetTenantId(),
 		RequiredFields: policy.GetRequiredFields(),
-		// The deprecated quantity_tolerance is not read: the protocol leaves a usage
-		// report's quantity unrestricted and says an Exchange must not refuse on it.
-		QuantityTolerance: nil,
-		WindowSeconds:     policy.WindowSeconds,
+		WindowSeconds:  policy.WindowSeconds,
 	})
 	if err != nil {
 		return nil, exchange.ToConnect(err)
@@ -76,10 +77,9 @@ func (h *AdminHandler) SetReportingPolicy(
 	return connect.NewResponse(&foraadminv1.SetReportingPolicyResponse{
 		Ver: helpers.ProtocolVersion,
 		Policy: &foraadminv1.ReportingPolicy{
-			TenantId:          res.TenantID,
-			RequiredFields:    res.RequiredFields,
-			QuantityTolerance: res.QuantityTolerance,
-			WindowSeconds:     res.WindowSeconds,
+			TenantId:       res.TenantID,
+			RequiredFields: res.RequiredFields,
+			WindowSeconds:  res.WindowSeconds,
 		},
 	}), nil
 }

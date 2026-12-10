@@ -28,6 +28,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/consoleapi"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/forahttpsig"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/reqctx"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/tenant"
 )
 
 // maxResponseBytes bounds what one Exchange answer can make the console read.
@@ -66,7 +67,9 @@ type (
 	DomainTerms = consoleapi.DomainTerms
 )
 
-// Client is the console's handle on one Exchange.
+// Client is the console's handle on the Exchange. A call made for a request
+// goes to the Exchange address of the request's tenant; any other call goes to
+// the configured base URL.
 type Client struct {
 	base string
 	http *http.Client
@@ -98,11 +101,11 @@ type Config struct {
 // New builds the client. It refuses a configuration that could not produce a
 // verifiable call rather than failing on the first request a publisher makes.
 func New(cfg Config) (*Client, error) {
-	base := strings.TrimSuffix(strings.TrimSpace(cfg.BaseURL), "/")
-	if base == "" {
+	baseURL := strings.TrimSuffix(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
 		return nil, errors.New("exchangeclient: the Exchange base URL is required")
 	}
-	if _, err := url.Parse(base); err != nil {
+	if _, err := url.Parse(baseURL); err != nil {
 		return nil, fmt.Errorf("exchangeclient: the Exchange base URL is not a URL: %w", err)
 	}
 	if strings.TrimSpace(cfg.Directory) == "" {
@@ -134,7 +137,7 @@ func New(cfg Config) (*Client, error) {
 		timeout = 15 * time.Second
 	}
 	return &Client{
-		base: base,
+		base: baseURL,
 		clk:  clk,
 		http: &http.Client{
 			Transport: rt,
@@ -207,13 +210,23 @@ func (c *Client) ListRegistrations(ctx context.Context, actor Actor) (Registrati
 	return out, err
 }
 
-// call performs one signed request and decodes the answer.
+// call performs one signed request at the Exchange address of the tenant in
+// ctx, or at the configured base URL when ctx carries no tenant.
 func (c *Client) call(ctx context.Context, path string, in, out any) error {
+	base := c.base
+	if t, ok := tenant.FromContext(ctx); ok {
+		base = t.ExchangeURL
+	}
+	return c.post(ctx, base+path, in, out)
+}
+
+// post performs one signed request at target and decodes the answer.
+func (c *Client) post(ctx context.Context, target string, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return fmt.Errorf("exchangeclient: encode request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("exchangeclient: build request: %w", err)
 	}

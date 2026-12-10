@@ -9,3 +9,4 @@ terraform.tfvars
 crash.log
 keys/
 lambda-edge-config.json
+lambda-edge-music-config.json

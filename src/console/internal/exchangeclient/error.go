@@ -55,6 +55,14 @@ func (e *Error) CallerFault() bool {
 	return slices.Contains(consoleapi.CallerFaultKinds(), e.Kind)
 }
 
+// TenantClosed reports whether the Exchange refused the call because its
+// tenant takes no new business: it is pending or suspended. The refusal comes
+// before anything is changed, and its message is a caller-fault sentence the
+// page shows as it is.
+func (e *Error) TenantClosed() bool {
+	return e.Kind == consoleapi.ErrorKindTenantNotActive || e.Kind == consoleapi.ErrorKindTenantSuspended
+}
+
 // errorFrom builds the error for a non-200 answer.
 //
 // A body that does not decode is not itself reported to the caller: it means

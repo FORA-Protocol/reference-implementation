@@ -25,18 +25,30 @@
 # transfer id from the billing ref alone, with no amount in it, and shares one
 # ledger slot with the Register grant (see fund-staging-agent.sh). The sweep
 # can never claim that slot first — it finds agents by reading billing_ref
-# from fora.agents, and a billing ref only exists after Register, which is
+# from fora.agent_registrations, and a billing ref only exists after Register, which is
 # exactly when the grant takes the slot. Every sweep transfer would be
 # rejected as a duplicate id while the script still reported success, because
 # its verification only requires credits_posted > 0 and the grant already
 # satisfies that. The label stays reachable for its one real use: prefunding a
 # named agent through fund-staging-agent.sh before a manual activation.
 #
-# How it works: reads every non-null billing_ref from the Exchange's
-# fora.agents table over SSH (the same documented operator-SQL path the seed
-# step uses, read-only here), then runs fund-staging-agent.sh once per agent
-# with BILLING_REF set — all ledger mechanics, validation, and the balance
-# check live there, in one place.
+# How it works: reads every billing_ref from the Exchange's
+# fora.agent_registrations table over SSH (the same documented operator-SQL path
+# the seed step uses, read-only here), together with its seat and the seat's
+# ledger namespace (fora.tenants.ledger_namespace), then runs
+# fund-staging-agent.sh once per reference with BILLING_REF set. All ledger
+# mechanics, validation, the namespace lookup and derivation, and the balance
+# check are in that script, in one place. An agent registers with each seat
+# separately and holds one billing_ref per seat, so an agent registered on two
+# seats is funded once on each, each time under that seat's namespace. The sweep
+# covers every seat of the deployment.
+#
+# A registration whose seat has no ledger namespace (NULL, unassigned) is
+# reported as "seat <tenant_id> has no ledger namespace; skipped" and is not
+# funded: there is no namespace the Exchange would derive its account under,
+# and funding it under another namespace would strand the money. A skipped
+# registration makes the sweep exit non-zero at the end, after the other
+# registrations are funded.
 #
 # Env (all optional):
 #   STACK_DIR    default deploy/terraform/stacks/staging-aws
@@ -55,6 +67,7 @@
 set -euo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/staging-env.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib/agent-registrations.sh"
 FUND_LABEL="${FUND_LABEL:-initial}"
 CURRENCY="${CURRENCY:-EUR}"
 
@@ -62,7 +75,9 @@ command -v terraform >/dev/null 2>&1 || { echo "missing: terraform" >&2; exit 2;
 
 load_ssh_cmd
 
-LIST_SQL="SELECT DISTINCT billing_ref FROM fora.agents WHERE billing_ref IS NOT NULL ORDER BY billing_ref;"
+# One line per registration, in the format lib/agent-registrations.sh defines.
+# A failed read stops the script (set -e).
+LIST_SQL="$(registration_sql)"
 echo "== list registered agents (read-only, via ${SSH_CMD[*]}) =="
 echo "${LIST_SQL}"
 REFS="$(remote_psql fora -tA -v ON_ERROR_STOP=1 -c "${LIST_SQL}")"
@@ -79,14 +94,22 @@ fi
 # read-loop is safe because it runs no child; it only fills the array.
 # (Built without mapfile on purpose — macOS ships bash 3.2.)
 AGENT_REFS=()
-while IFS= read -r ref; do
+SKIPPED=0
+while read -r ref ns seat; do
+    if ! registration_namespace "${ref}" "${ns}" "${seat}"; then
+        echo "seat ${seat} has no ledger namespace; skipped (billing_ref ${ref})" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
     AGENT_REFS+=("${ref}")
 done <<< "${REFS}"
 COUNT="${#AGENT_REFS[@]}"
-echo "found ${COUNT} agent account(s); funding each in ${CURRENCY} with label '${FUND_LABEL}'"
+echo "found ${COUNT} agent account(s) to fund, ${SKIPPED} skipped; funding each in ${CURRENCY} with label '${FUND_LABEL}'"
 
 FAILED=0
-for ref in "${AGENT_REFS[@]}"; do
+# The ${a[@]+...} form keeps an empty array (every seat skipped) from tripping
+# set -u on bash 3.2.
+for ref in ${AGENT_REFS[@]+"${AGENT_REFS[@]}"}; do
     echo
     echo "──── agent ${ref} ────"
     # fund-staging-agent.sh validates the ref shape, prints the ledger
@@ -103,6 +126,10 @@ done
 echo
 if [ "${FAILED}" -gt 0 ]; then
     echo "sweep finished: ${FAILED} of ${COUNT} account(s) FAILED — see above" >&2
+    exit 1
+fi
+if [ "${SKIPPED}" -gt 0 ]; then
+    echo "sweep finished: ${COUNT} account(s) funded, ${SKIPPED} skipped because their seat has no ledger namespace" >&2
     exit 1
 fi
 echo "sweep finished: all ${COUNT} account(s) funded in ${CURRENCY} (label '${FUND_LABEL}')"

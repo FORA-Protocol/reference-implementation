@@ -18,6 +18,8 @@ trap 'rm -rf "${work}"' EXIT
 
 mkdir -p "${work}/bin"
 ln -s "${REPO_ROOT}/deploy/terraform/scripts/tests/lib/zitadel-curl-stub.sh" "${work}/bin/curl"
+. "$(dirname "${BASH_SOURCE[0]}")/lib/guard.sh"
+link_owner_stub "${work}/bin"
 # Every call answers 200 with the ids the script reads.
 cat > "${work}/routes.sh" <<'EOF'
 route() { answer 200 '{"id":"p1","clientId":"c1","clientSecret":"s1"}'; }

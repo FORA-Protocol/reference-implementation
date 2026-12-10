@@ -31,7 +31,12 @@ func TestBillingErrorKind(t *testing.T) {
 		{"not_representable", billing.ErrAmountNotRepresentable, exchange.KindInvalidRequest, connect.CodeInvalidArgument},
 		{"insufficient", billing.ErrInsufficientBalance, exchange.KindBillingDenied, connect.CodePermissionDenied},
 		{"backend_unavailable", billing.ErrBackendUnavailable, exchange.KindUnavailable, connect.CodeUnavailable},
-		{"wrapped_sentinel", fmt.Errorf("refund: %w", billing.ErrRefundUnsupported), exchange.KindUnimplemented, connect.CodeUnimplemented},
+		{
+			"wrapped_sentinel",
+			fmt.Errorf("refund: %w", billing.ErrRefundUnsupported),
+			exchange.KindUnimplemented,
+			connect.CodeUnimplemented,
+		},
 		{"non_sentinel", errors.New("boom"), exchange.KindInternal, connect.CodeInternal},
 	}
 	for _, tc := range cases {

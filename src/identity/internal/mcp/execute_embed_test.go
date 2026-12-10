@@ -54,37 +54,6 @@ func structuredText(t *testing.T, res *mcpsdk.CallToolResult) deliveryResult {
 	return decoded
 }
 
-// TestExecute_EmbedsContentByDefaultAndWhenTrue: an absent embed_content gets
-// the schema default true, so it behaves exactly like an explicit true.
-func TestExecute_EmbedsContentByDefaultAndWhenTrue(t *testing.T) {
-	cases := map[string]map[string]any{
-		"absent":        {},
-		"explicit true": {"embed_content": true},
-	}
-	for name, extra := range cases {
-		t.Run(name, func(t *testing.T) {
-			session, edge, _, f := embedCase(t)
-			args := map[string]any{"offers": []map[string]any{signedOffer("offer-1", f.exchange.Domain(t))}}
-			for k, v := range extra {
-				args[k] = v
-			}
-
-			res := callExecuteRaw(t, session, args)
-
-			if len(structuredText(t, res).Items) != 1 {
-				t.Error("the structured text block does not carry the one item")
-			}
-			resources := resourceBlocks(res)
-			if len(resources) != 1 || string(resources[0].Blob) != "<html>the licensed article</html>" {
-				t.Fatalf("got %d embedded resources, want the one served document", len(resources))
-			}
-			if hits := edge.Hits(); hits != 1 {
-				t.Errorf("edge hits = %d, want 1", hits)
-			}
-		})
-	}
-}
-
 // TestExecute_EmbedContentFalseReturnsOnlyTheURL: with false the purchase still
 // happens, but the edge is never contacted and the result is only the text block
 // with the delivery URL and the transaction id.

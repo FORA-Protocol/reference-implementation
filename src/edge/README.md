@@ -225,7 +225,10 @@ runtime:
   `Dockerfile.miniflare`.
 - `serve-miniflare.mjs` — serves that pre-built bundle with Miniflare (the
   local Workers runtime) as a plain HTTP server, turning the container's
-  environment variables into the Worker settings `parseEnv` expects. The
+  environment variables into the Worker settings `parseEnv` expects. It
+  listens behind `scheme-front.mjs`, which hands the worker the https URL a
+  client used when the TLS-terminating proxy named in
+  `SCHEME_FRONT_TRUSTED_PEER` reports it. The
   port is 8787 by default; the E2E stack sets `PORT=80`, so the Python test
   harness and the demo reach the service at `edge:80`. (The name `edge:8787`
   still appears inside signed URLs as the public hostname the Exchange signs
@@ -259,6 +262,6 @@ The third script **is** part of a deployment path:
 npm test                  # every project in vitest.config.ts (workers, article-path, wellknown-keyless, node — the node project includes the AWS Lambda and Fastly harnesses)
 npm run test:e2e:cf       # Cloudflare-runtime E2E
 npm run test:e2e:article  # shared-URL four-outcome E2E (origin pass-through)
-npm run lint              # biome (warnings are errors) + type-aware floating-promise check
+npm run lint              # type-aware floating-promise check (biome runs from the repository root)
 npm run typecheck         # tsc --strict
 ```

@@ -2,58 +2,45 @@
 
 The logo, icon and font of the two Zitadel instances' sign-in pages and emails.
 The developer instance serves MCP developers; the publisher instance serves the
-publisher console. The setup uploads these files; nothing is set by hand.
+publisher console. The setup (`branding.sh`) uploads these files; nothing is set by hand.
 
-| File | Used for | Source | Licence |
-|---|---|---|---|
-| `fora-mark-black.png` | developer instance: icon in light mode | the FORA mark, see below | Apache-2.0 |
-| `fora-mark-white.png` | developer instance: icon in dark mode; publisher instance: icon in both modes | the FORA mark, see below | Apache-2.0 |
-| `fora-wordmark.svg`, `fora-wordmark.png` | publisher instance: logo in both modes, including emails; developer dark-mode fallback; SVG is the outlined source, PNG is uploaded | website wordmark rendered from Instrument Sans, see below | SIL Open Font License 1.1 (`OFL.txt`) |
-| `fora-wordmark-dark.png` | developer instance: light-mode logo, including emails | same outlined SVG, recolored `#12121a` | SIL Open Font License 1.1 (`OFL.txt`) |
-| `instrument-sans.ttf` | both instances: font of the sign-in pages and emails | Instrument Sans, see below | SIL Open Font License 1.1 (`OFL.txt`) |
-| `OFL.txt` | the font's licence, shipped with it | same commit as the font | |
+| File | Used for | Source | Git blob | Licence |
+|---|---|---|---|---|
+| `fora-lockup-small-on-dark.svg` | both instances: the dark-mode logo, which the always-dark publisher pages show at the top left | the FORA brand kit, see below | `e63bbac6ad79e2dcbd6d70161b0718152f8097db` | the FORA name and logo, see below |
+| `fora-lockup-small-on-dark.png` | publisher instance: the logo of its emails, whose background is dark | the FORA brand kit | `2ace207504f2972406ea31514bebe2b90e2edbbd` | the FORA name and logo |
+| `fora-lockup-small-on-light.png` | developer instance: the logo of its always-light pages and of its emails | the FORA brand kit | `7ac7d6c9e6e4ef04db825dcca5c8bca4c233b3c2` | the FORA name and logo |
+| `fora-mark-small-512.png` | both instances: the browser icon, in light and dark mode | the FORA brand kit | `1e6edbac2823969ae97341d12232376a27981c53` | the FORA name and logo |
+| `instrument-sans.ttf` | both instances: font of the sign-in pages and emails | Instrument Sans, see below | `3589b81b22d3defc725dfdcdf16b5da7c9adc691` | SIL Open Font License 1.1 (`OFL.txt`) |
+| `OFL.txt` | the font's licence, shipped with it | same commit as the font | `26bd2f954bfa282d235370728095db97d8a36f6f` | |
 
-Zitadel accepts each file up to 512 KB.
+Zitadel accepts each file up to 512 KB. The git blob is what `git hash-object`
+prints for the file, so a copy can be checked against its source.
+`internal/guards/brand_assets_guard_test.go` checks each blob against its file, that
+no file here goes unlisted, and that the files the publisher console also serves
+(`instrument-sans.ttf`, `OFL.txt` and `fora-lockup-small-on-dark.svg`) stay
+identical to its copies.
 
-## The FORA mark
+## The FORA brand files
 
-The mark is `website/public/favicon.svg` of
+The four brand files are `website/public/brand/<file>` of
 [FORA-Protocol/protocol](https://github.com/FORA-Protocol/protocol) at commit
-`f04f5f660b2488f8b36791a7ed86100428701c20`. That SVG colours itself with a
-`prefers-color-scheme` media query. Here each colour is fixed instead, because the
-sign-in page chooses between a light and a dark logo itself.
+`0f13983ea1bcf44b4496f5400b8307e97e350553`, copied unmodified. They are the brand
+kit published at <https://fora-protocol.org/brand/>.
 
-The files are PNG rather than SVG because they also appear in emails, and mail
-clients such as Gmail do not display SVG images.
+The FORA name and logo are not covered by this repository's Apache-2.0 licence. How
+they may be used is set out at <https://fora-protocol.org/brand/#using-the-name-and-logo>.
 
-To regenerate them, run from this directory with the SVG saved as `favicon.svg`.
-The commands below reproduce both files byte for byte:
+Every email takes its instance's light logo, and mail clients such as Gmail do not
+display SVG images, so each light logo is a PNG. The email template shows it 180
+pixels wide with its height following the image, so the lockup keeps its proportions.
+Only the dark logo is the SVG, which the always-dark publisher pages show. The
+developer instance gets the same dark logo, though its pages are always light and
+never show it.
 
-```sh
-for c in black:000 white:fff; do
-    n=${c%%:*}; f=${c#*:}
-    sed -e 's|<style>[^<]*</style>||' -e "s|<path |<path fill=\"#$f\" |g" favicon.svg > "mark-$n.svg"
-done
-docker run --rm -v "$PWD":/w -w /w alpine:3.20 sh -c \
-    'apk add --no-cache rsvg-convert >/dev/null &&
-     for n in black white; do rsvg-convert -w 512 -h 512 -f png -o fora-mark-$n.png mark-$n.svg; done'
-rm mark-black.svg mark-white.svg
-```
-
-## The wordmark
-
-The [FORA website](https://fora-protocol.org/) header reads `fora protocol` in
-Instrument Sans 600, with `-0.03em` letter spacing and `#e8e8f0` text. The outlined
-SVG uses the bundled font at those settings, centered on a 720 × 160 transparent
-canvas. The email template displays it at 180 × 40, so the wordmark stays sharp
-on high-density screens without the old square logo's height. The browser icon
-keeps the symbol.
-
-Regenerate the email PNG from the SVG with librsvg:
+To refresh a file, from a checkout of the protocol repository:
 
 ```sh
-rsvg-convert -w 720 -h 160 -f png -o fora-wordmark.png fora-wordmark.svg
-sed 's/#e8e8f0/#12121a/g' fora-wordmark.svg | rsvg-convert -w 720 -h 160 -f png -o fora-wordmark-dark.png
+git -C <protocol checkout> show <commit>:website/public/brand/<file> > <file>
 ```
 
 ## The font

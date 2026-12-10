@@ -10,6 +10,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/exchange"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/tenantmap"
 )
 
 // NewSite is what RegisterDomain takes: the site, the integration in front of
@@ -71,6 +72,10 @@ type NewSite struct {
 func (s *RegistrationService) RegisterDomain(
 	ctx context.Context, caller ConsoleCaller, in NewSite,
 ) (Registration, error) {
+	// A console write is new business.
+	if err := tenantmap.AdmitNewBusiness(ctx); err != nil {
+		return Registration{}, err
+	}
 	seat, err := s.gate.RequireGrant(ctx, caller.Actor, in.PublisherID)
 	if err != nil {
 		return Registration{}, err

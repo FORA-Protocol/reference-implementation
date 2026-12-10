@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"context"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -21,8 +20,6 @@ type ExchangeTerms struct {
 	FeeSource string
 	// ReportWithin is how long a buyer has to file its usage report.
 	ReportWithin string
-	// Tolerance is how far a reported quantity may stray from the estimate.
-	Tolerance string
 	// RequiredFields are the fields a usage report must carry; empty for
 	// none.
 	RequiredFields string
@@ -41,7 +38,6 @@ func (s *Service) ExchangeTerms(ctx context.Context, actor exchangeclient.Actor,
 		Fee:            bpsText(got.FeeRateBps),
 		FeeSource:      feeSourceText(got.FeeRateSource),
 		ReportWithin:   durationText(time.Duration(got.ReportingPolicy.WindowSeconds) * time.Second),
-		Tolerance:      percentText(got.ReportingPolicy.QuantityTolerance),
 		RequiredFields: strings.Join(got.ReportingPolicy.RequiredFields, ", "),
 	}, nil
 }
@@ -54,12 +50,6 @@ func bpsText(bps int) string {
 	}
 	frac := strings.TrimRight(strconv.Itoa(100 + rest)[1:], "0")
 	return strconv.Itoa(whole) + "." + frac + "%"
-}
-
-// percentText writes a fraction as a percentage to two decimals at most, so a
-// tolerance of 0.07 reads "7%" and not the float's own 7.000000000000001.
-func percentText(fraction float64) string {
-	return strconv.FormatFloat(math.Round(fraction*10000)/100, 'f', -1, 64) + "%"
 }
 
 func feeSourceText(source string) string {

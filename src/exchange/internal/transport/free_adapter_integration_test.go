@@ -19,7 +19,6 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
 )
 
 // TestFreeAdapter_DropInForExchangeService wires billing.FreeAdapter into
@@ -32,17 +31,28 @@ func TestFreeAdapter_DropInForExchangeService(t *testing.T) {
 	ctx := h.ctx
 
 	// Seed catalog via CatalogService.
-	if _, err := h.catalogClient.PushResources(ctx, connect.NewRequest(newPushRequest(h.tenantID, "agent-free", []*forav1.ResourceEntry{{
-		Domain: h.siteDomain, Path: "/articles/free",
-		// A priced term is required for an offer; the FreeAdapter
-		// ignores the amount but the entry still needs a real term to price.
-		Terms: []*forav1.LicenseTerm{seedPricedTerm()},
-	}}))); err != nil {
+	if _, err := h.catalogClient.PushResources(
+		ctx,
+		connect.NewRequest(newPushRequest(h.tenantID, "agent-free", []*forav1.ResourceEntry{{
+			Domain: h.siteDomain, Path: "/articles/free",
+			// A priced term is required for an offer; the FreeAdapter
+			// ignores the amount but the entry still needs a real term to price.
+			Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+		}})),
+	); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 
 	// Discover to get the signed offer.
-	discovered, err := h.exchangeClient.DiscoverResources(ctx, connect.NewRequest(newResourceQuery(newRequester("agent-free", "agent.example"), []string{"https://" + h.siteDomain + "/articles/free"})))
+	discovered, err := h.exchangeClient.DiscoverResources(
+		ctx,
+		connect.NewRequest(
+			newResourceQuery(
+				newRequester("agent-free", "agent.example"),
+				[]string{"https://" + h.siteDomain + "/articles/free"},
+			),
+		),
+	)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -79,9 +89,9 @@ func TestFreeAdapter_DropInForExchangeService(t *testing.T) {
 	// DERIVED per-item key (items-only path).
 	// Production repository surface, not the raw sqlc Querier (Testing Doctrine pt9).
 	derivedKey := "tx-free" + ":" + offer.GetOfferId()
-	rec, err := repo.NewTransactionRepo(h.queries).ByIdempotencyKey(ctx, derivedKey)
+	rec, err := repo.NewTransactionRepo(h.queries).ByTenantAndIdempotencyKey(ctx, h.tenantID, derivedKey)
 	if err != nil {
-		t.Fatalf("TransactionRepo.ByIdempotencyKey: %v", err)
+		t.Fatalf("TransactionRepo.ByTenantAndIdempotencyKey: %v", err)
 	}
 	if rec.IdempotencyKey != derivedKey {
 		t.Fatalf("idempotency_key = %q", rec.IdempotencyKey)
@@ -115,11 +125,6 @@ func newFreeAdapterHarness(t *testing.T) *freeAdapterHarness {
 	ctx, logger, pool, queries, keystore := fx.ctx, fx.logger, fx.pool, fx.queries, fx.keystore
 	tenantID, siteDomain := fx.tenantID, fx.siteDomain
 
-	offerSigner, err := signing.GenerateEd25519Signer()
-	if err != nil {
-		t.Fatalf("offer signer: %v", err)
-	}
-
 	callerID := "agent-free"
 	// Sign with the seeded agent's key so the verified key matches the pinned
 	// agents-row key for callerID (identity↔key binding).
@@ -130,13 +135,12 @@ func newFreeAdapterHarness(t *testing.T) *freeAdapterHarness {
 
 	srv := startExchangeServer(t, exchangeServerDeps{
 		pool: pool, queries: queries, registry: registry, manifests: manifests,
-		bill: billing.FreeAdapter{}, signer: offerSigner, keystore: keystore, logger: logger,
+		bill: billing.FreeAdapter{}, offerKey: fx.seatPriv, keystore: keystore, logger: logger,
 		httpsigKeys: map[string]ed25519.PublicKey{rwtestutil.MustThumbprintPriv(callerPriv): callerPub},
 		// The seeded tenant doubles as the default tenant Register reads its
 		// activation policy from, so agent-free can billing-register
 		// before its paid transaction. billingRefGen stays nil → uuid (the
 		// FreeAdapter keeps no ledger, so the ref value is never asserted).
-		defaultTenantDomain: harnessExchangeDomain,
 	})
 	if err := srv.catalogSvc.Bootstrap(ctx); err != nil {
 		t.Fatalf("catalog bootstrap: %v", err)
@@ -144,7 +148,7 @@ func newFreeAdapterHarness(t *testing.T) *freeAdapterHarness {
 
 	signingClient := &http.Client{Transport: newSigningTransport(srv.baseTransport, callerID, callerPriv)}
 	exchangeClient := foraconnect.NewExchangeServiceClient(signingClient, srv.server.URL, connect.WithGRPC())
-	// agent-free is seeded with an agents row but no billing_ref; the paid
+	// agent-free is seeded with an agents row but no registration; the paid
 	// transaction the test drives needs one, so register it for billing
 	// through the public Register RPC.
 	registerCaller(t, ctx, exchangeClient)

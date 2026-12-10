@@ -99,7 +99,7 @@ func TestAdmin_SetTenantFeeRate_AppliedAtRecord(t *testing.T) {
 	salt := sharedTB.Salt(t)
 	h, _ := newTBHarness(t, salt, 0, harnessOptions{}) // start at 0; set via the admin RPC below
 	admin, _ := startAdminServer(t, h, "127.0.0.0/8")
-	fundTBAgent(t, salt, h.billingRef, "10.00")
+	fundTBAgent(t, salt, h.ledgerSeat().LedgerNamespace, h.billingRef, "10.00")
 
 	mustSetFee(t, h, admin, 1000, nil) // 10% via the admin plane
 
@@ -111,9 +111,7 @@ func TestAdmin_SetTenantFeeRate_AppliedAtRecord(t *testing.T) {
 // TestAdmin_SetReportingPolicy_DeprecatedToleranceIsIgnored sets the deprecated
 // quantity_tolerance to 0 through the admin RPC and shows it has no effect. The
 // pinned protocol deprecates the field and says an Exchange must not refuse a
-// usage report on it, so a report one unit above the estimate is accepted. The
-// validator's own default still applies; that refusal for quantity is a known
-// defect, the one behind the e2e obligation for an unrestricted quantity.
+// usage report on it, so a report one unit above the estimate is accepted.
 func TestAdmin_SetReportingPolicy_DeprecatedToleranceIsIgnored(t *testing.T) {
 	h := newTestHarness(t)
 	admin, _ := startAdminServer(t, h, "127.0.0.0/8")
@@ -122,7 +120,10 @@ func TestAdmin_SetReportingPolicy_DeprecatedToleranceIsIgnored(t *testing.T) {
 	mustSetPolicy(t, h, admin, &foraadminv1.ReportingPolicy{QuantityTolerance: &tol})
 
 	txID, billingID := executeTransactionFor(t, h, 100)
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-tol0", txID, billingID, &forav1.Usage{ConsumedQuantity: 101})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-tol0", txID, billingID, &forav1.Usage{ConsumedQuantity: 101})),
+	)
 	if err != nil {
 		t.Fatalf("a report one unit above the estimate was refused under the ignored tolerance: %v", err)
 	}
@@ -139,7 +140,10 @@ func TestAdmin_SetReportingPolicy_RequiredFields_Enforced(t *testing.T) {
 	mustSetPolicy(t, h, admin, &foraadminv1.ReportingPolicy{RequiredFields: []string{"billing_id"}})
 
 	txID, _ := executeTransactionFor(t, h, 100)
-	_, err := h.exchangeClient.ReportUsage(h.ctx, connect.NewRequest(newUsageReport("r-req", txID, "", &forav1.Usage{ConsumedQuantity: 100})))
+	_, err := h.exchangeClient.ReportUsage(
+		h.ctx,
+		connect.NewRequest(newUsageReport("r-req", txID, "", &forav1.Usage{ConsumedQuantity: 100})),
+	)
 	assertConnectError(t, err, connect.CodeInvalidArgument, "billing_id")
 	assertReportRejectionField(t, err, "billing_id")
 	assertObligationState(t, h, txID, "PENDING", "REJECTED_FIELDS")
@@ -178,10 +182,17 @@ func TestAdmin_SetReportingPolicy_PersistsAndAudits(t *testing.T) {
 	if got := resp.Msg.GetPolicy().GetWindowSeconds(); got != win {
 		t.Errorf("echoed window_seconds = %d, want %d", got, win)
 	}
+	// The deprecated quantity_tolerance is accepted and ignored, so the echo
+	// leaves it unset. Read by field name rather than through the deprecated
+	// accessor.
+	echoed := resp.Msg.GetPolicy().ProtoReflect()
+	if fd := echoed.Descriptor().Fields().ByName("quantity_tolerance"); fd == nil || echoed.Has(fd) {
+		t.Errorf("the echo carries quantity_tolerance (descriptor field %v)", fd)
+	}
 
 	// Persisted reporting_policy JSONB (tier-2 repo fallback — no public read RPC).
-	// The deprecated quantity_tolerance is not read, so it is neither persisted
-	// nor audited.
+	// The deprecated quantity_tolerance is accepted and ignored, so it is neither
+	// persisted nor audited.
 	tenant := readTenant(t, h)
 	var policy reportingPolicyJSON
 	if err := json.Unmarshal(tenant.ReportingPolicy, &policy); err != nil {

@@ -30,7 +30,7 @@ func createSeat(
 	var created bool
 	err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		stored, created, err = repo.NewSeatProvisionRepo(sqlc.New(pool)).CreateSeatIfAbsent(ctx, tx, seat)
+		stored, created, err = repo.NewSeatProvisionRepo().CreateSeatIfAbsent(ctx, tx, seat)
 		return err
 	})
 	return stored, created, err
@@ -42,6 +42,7 @@ func TestCreateSeatIfAbsentCreatesASeatOnceAndKeepsItAfter(t *testing.T) {
 	declared := repo.NewSeat{
 		TenantID: "seat-a", Domain: "exchange.example:8081", Ed25519KeyRef: "exchange-primary",
 		RSAKeyRef: "cf-rsa-primary", AllowBrokerRelay: true, ActivateNewAgentsByDefault: false,
+		Status: repo.TenantStatusActive,
 	}
 
 	first, created, err := createSeat(t, ctx, pool, declared)
@@ -67,12 +68,22 @@ func TestCreateSeatIfAbsentCreatesASeatOnceAndKeepsItAfter(t *testing.T) {
 func TestCreateSeatIfAbsentRefusesADomainAnotherSeatHolds(t *testing.T) {
 	ctx := context.Background()
 	pool := newTestPool(t, ctx)
-	holder := repo.NewSeat{TenantID: "seat-a", Domain: "exchange.example", Ed25519KeyRef: "k"}
+	holder := repo.NewSeat{
+		TenantID:      "seat-a",
+		Domain:        "exchange.example",
+		Ed25519KeyRef: "k",
+		Status:        repo.TenantStatusActive,
+	}
 	if _, _, err := createSeat(t, ctx, pool, holder); err != nil {
 		t.Fatalf("seed the holder: %v", err)
 	}
 
-	_, _, err := createSeat(t, ctx, pool, repo.NewSeat{TenantID: "seat-b", Domain: "exchange.example", Ed25519KeyRef: "k"})
+	_, _, err := createSeat(
+		t,
+		ctx,
+		pool,
+		repo.NewSeat{TenantID: "seat-b", Domain: "exchange.example", Ed25519KeyRef: "k", Status: repo.TenantStatusActive},
+	)
 	if !errors.Is(err, repo.ErrSeatDomainTaken) {
 		t.Fatalf("a second seat on a held domain: err = %v, want ErrSeatDomainTaken", err)
 	}
@@ -81,11 +92,21 @@ func TestCreateSeatIfAbsentRefusesADomainAnotherSeatHolds(t *testing.T) {
 func TestCreateSeatIfAbsentReturnsASeatStoredUnderTheIDWithAnotherDomain(t *testing.T) {
 	ctx := context.Background()
 	pool := newTestPool(t, ctx)
-	if _, _, err := createSeat(t, ctx, pool, repo.NewSeat{TenantID: "seat-a", Domain: "old.example", Ed25519KeyRef: "k"}); err != nil {
+	if _, _, err := createSeat(
+		t,
+		ctx,
+		pool,
+		repo.NewSeat{TenantID: "seat-a", Domain: "old.example", Ed25519KeyRef: "k", Status: repo.TenantStatusActive},
+	); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
-	stored, created, err := createSeat(t, ctx, pool, repo.NewSeat{TenantID: "seat-a", Domain: "new.example", Ed25519KeyRef: "k"})
+	stored, created, err := createSeat(
+		t,
+		ctx,
+		pool,
+		repo.NewSeat{TenantID: "seat-a", Domain: "new.example", Ed25519KeyRef: "k", Status: repo.TenantStatusActive},
+	)
 	if err != nil || created || stored.Domain != "old.example" {
 		t.Fatalf("redeclared under another domain = %+v, created %v, err %v; want the stored seat", stored, created, err)
 	}
@@ -201,7 +222,10 @@ func TestCreateActiveListingIfAbsentCreatesItActiveAndUnverified(t *testing.T) {
 		t.Fatalf("first = created %v, err %v", created, err)
 	}
 	if listing.State != repo.ListingStateActive || listing.VerifiedAt != nil ||
-		!reflect.DeepEqual(listing.ContentPathScope, []string{"/articles/"}) || !sameJSON(t, listing.Terms, []byte(termsFree)) {
+		!reflect.DeepEqual(
+			listing.ContentPathScope,
+			[]string{"/articles/"},
+		) || !sameJSON(t, listing.Terms, []byte(termsFree)) {
 		t.Fatalf("created listing = %+v, want it ACTIVE, unverified, with the declared scope and terms", listing)
 	}
 
@@ -252,5 +276,35 @@ func TestCreateActiveListingIfAbsentOnAnUnknownSeatIsNotFound(t *testing.T) {
 	})
 	if !errors.Is(err, repo.ErrTenantNotFound) {
 		t.Fatalf("a listing on an unknown seat: err = %v, want ErrTenantNotFound", err)
+	}
+}
+
+// A created seat stores its tenant id and a colon as its ledger namespace, and
+// reads back with it through the read port. A tenant id with a colon is refused,
+// because its namespace would hold two colons, and no seat is stored.
+func TestCreateSeatIfAbsentStoresTheLedgerNamespaceAndRefusesAColon(t *testing.T) {
+	ctx := context.Background()
+	pool := newTestPool(t, ctx)
+	created, _, err := createSeat(t, ctx, pool, repo.NewSeat{
+		TenantID: "seat-a", Domain: "exchange.example", Ed25519KeyRef: "k", Status: repo.TenantStatusActive,
+	})
+	if err != nil || created.LedgerNamespace == nil || *created.LedgerNamespace != "seat-a:" {
+		t.Fatalf("created seat namespace = %v (%v), want seat-a:", created.LedgerNamespace, err)
+	}
+	stored, err := repo.NewTenantReadRepo(sqlc.New(pool)).ByID(ctx, "seat-a")
+	if err != nil || stored.LedgerNamespace == nil || *stored.LedgerNamespace != "seat-a:" {
+		t.Fatalf("stored seat namespace = %v (%v), want seat-a:", stored.LedgerNamespace, err)
+	}
+
+	for _, id := range []string{"seat:b", "seat b"} {
+		_, _, err = createSeat(t, ctx, pool, repo.NewSeat{
+			TenantID: id, Domain: "other.example", Ed25519KeyRef: "k", Status: repo.TenantStatusActive,
+		})
+		if !errors.Is(err, repo.ErrTenantIDNotLedgerSafe) {
+			t.Fatalf("a seat with tenant id %q: err = %v, want ErrTenantIDNotLedgerSafe", id, err)
+		}
+		if _, err := repo.NewTenantReadRepo(sqlc.New(pool)).ByID(ctx, id); !errors.Is(err, repo.ErrTenantNotFound) {
+			t.Fatalf("the refused seat %q was stored: %v", id, err)
+		}
 	}
 }

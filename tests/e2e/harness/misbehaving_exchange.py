@@ -51,7 +51,7 @@ from wire.models import ErrorDetail
 
 from .broker_purchase import one_group_per_uri, resource_query
 from .fresh_agent import FreshAgent
-from .sdk_client import STACK_SCHEME, offer_verifier, sdk_exchange_client
+from .sdk_client import FORA_SCHEME, offer_verifier, sdk_exchange_client
 
 #: The compose service that answers for every impostor identity.
 SERVICE = "misbehaving-exchange"
@@ -67,7 +67,7 @@ IDENTITIES = (MISBEHAVING_DOMAIN, UNAPPROVED_DOMAIN, UNLISTED_DOMAIN)
 REGISTERED_TRUST = {MISBEHAVING_DOMAIN: "VERIFIED", UNAPPROVED_DOMAIN: "DISCOVERED"}
 
 #: Where a run inside the compose network reaches the impostor's control routes.
-CONTROL_URL = f"{STACK_SCHEME}://{MISBEHAVING_DOMAIN}"
+CONTROL_URL = f"{FORA_SCHEME}://{MISBEHAVING_DOMAIN}"
 
 #: Resources only the impostor sells. Under the reserved ``.example`` zone, so
 #: none can name a real site; the impostor offers whatever URI it is asked about.
@@ -97,6 +97,9 @@ class Mode(StrEnum):
     FEWER = "fewer"
     #: OK, with one result item more than the items sent.
     MORE = "more"
+    #: OK, with one result item per item sent, the first naming an offer_id
+    #: nobody sent: the right count and the wrong offer.
+    FOREIGN = "foreign"
 
 
 @dataclass(frozen=True)
@@ -127,7 +130,7 @@ class MisbehavingExchange:
             offer_verifier([identity]),
             agent_id=agent.host,
             key_path=agent.key_path,
-            base_url=f"{STACK_SCHEME}://{identity}",
+            base_url=f"{FORA_SCHEME}://{identity}",
         )
         with closing(client):
             found = client.discover(resource_query(identity, [uri]))

@@ -49,6 +49,7 @@ both processes look healthy.
 | The address of the Exchange you route to | `BROKER_REGISTRY_FILE` (§7) | `curl -s https://exchange.example.com/.well-known/fora.json` returns JSON |
 | A container runtime | — | `docker version` |
 | Python 3 (to generate keys in §5) | — | `python3 --version` |
+| `jq` (to read the address check D in §8 fetches) | — | `jq --version` |
 
 **Check your TLS arrangement now, before anything else.** Read
 [`CONFIGURATION.md`](CONFIGURATION.md) §4. Behind a proxy that accepts HTTPS and
@@ -65,7 +66,7 @@ this is the only place this document names one, and every command below reuses
 it:
 
 ```bash
-VERSION=1.1.0
+VERSION=1.2.0
 docker pull ghcr.io/fora-protocol/broker:$VERSION
 ```
 
@@ -210,7 +211,6 @@ services:
       BROKER_ED25519_SEED: "${BROKER_ED25519_SEED}"
       BROKER_RELAY_KEY_FILE: "/keys/broker-key.json"
       BROKER_REGISTRY_FILE: "/config/exchanges.yaml"
-      BROKER_REVOCATION_URL: "https://broker.example/.well-known/fora-key-revocations.json"
       BROKER_REVOCATION_FILE: "/revocations/revocations.json"
     volumes:
       - ./keys:/keys:ro                  # readable by uid 65532
@@ -245,8 +245,8 @@ a stored one, `file:` for a file), the hit path, the authentication mode and the
 filter keys, and it is followed by `broker.es.ready`. A template file and a filter
 schema file are mounted beside the API key, read-only, like it. See
 [`CONFIGURATION.md`](CONFIGURATION.md) §7, and if you see `broker.es.misconfigured`
-or `broker.es.unreachable` instead, what it means; `broker.es.plain_http` or
-`broker.es.no_auth` mean the connection to the cluster is unprotected.
+or `broker.es.unreachable` instead, what it means; `broker.es.no_auth` means the
+Broker sends the cluster no credentials.
 
 ---
 
@@ -297,7 +297,8 @@ Among the Exchanges allowed on an operation, the ones with an offer are ranked b
 lower price, and `priority` only breaks a remaining tie. Use `BLOCKED` to take an
 Exchange out of service without deleting it.
 
-Nothing else fills this list. With `BROKER_REGISTRY_FILE` unset the Broker starts
+Apart from hosted seats, which `BROKER_SEAT_REGISTRY_FILE` adds at run time (see
+[`CONFIGURATION.md`](CONFIGURATION.md) §3), nothing else fills this list. With `BROKER_REGISTRY_FILE` unset the Broker starts
 with no Exchanges at all — it logs `broker.registry.no_bootstrap` once and every
 discovery then returns nothing.
 
@@ -352,18 +353,28 @@ curl -s https://broker.example/.well-known/fora.json | head -20
 
 ```bash
 curl -s https://broker.example/.well-known/http-message-signatures-directory
-# Expect: JSON with a "keys" array, and a "revocation_url" field pointing at
-#         your BROKER_REVOCATION_URL
+# Expect: JSON with a "keys" array, and
+#         "revocation_url": "https://broker.example/.well-known/fora-key-revocations.json"
+#         (your BROKER_PUBLIC_ORIGIN followed by the Broker's revocation route)
 ```
 
 Restart the Broker and run this again. **The keys must be identical.** If they
-changed, the Broker is running with the ephemeral (throwaway) key setting turned on
-([`CONFIGURATION.md`](CONFIGURATION.md) §2) and must be given a real seed instead.
+changed, the seed or the key file the Broker reads changed between the two starts
+(something generates it at start-up instead of keeping it). Give the Broker one
+stored value ([`CONFIGURATION.md`](CONFIGURATION.md) §2).
 
 **Check D — the withdrawn-keys channel is live.**
 
+Fetch the list at the address the directory advertises, which is the address the
+Exchange polls, not at an address you type:
+
 ```bash
-curl -s https://broker.example/.well-known/fora-key-revocations.json
+url=$(curl -s https://broker.example/.well-known/http-message-signatures-directory | jq -r '.revocation_url')
+curl -sS -o /dev/null -w '%{http_code}\n' "$url"
+# Expect: 200. The Broker serves the list at that address itself and never
+# redirects it, so a 3xx means a proxy in front of the Broker rewrites the route:
+# fix the proxy so the address answers directly.
+curl -s "$url"
 # Expect: JSON with an "as_of" timestamp close to now.
 # If as_of is "1970-01-01T00:00:00Z", BROKER_REVOCATION_FILE is unset or the file
 # is missing — the Exchange will believe no key has ever been withdrawn.
