@@ -10,6 +10,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/foraaudience"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/runhttp"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/metrics"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/transport"
 )
@@ -57,4 +58,12 @@ func buildAdminHandler(
 	evidenceSvc := service.NewEvidenceReadService(queries)
 	return transport.WrapAdminSurface(
 		logger, adminSvc, evidenceSvc, runhttp.EnvOr("ADMIN_ALLOWED_CIDRS", ""), audience, controlRoutes...)
+}
+
+// metricsRoute mounts the Prometheus metrics on the admin listener, so they sit
+// behind the same ADMIN_ALLOWED_CIDRS allowlist as every admin call and nothing
+// new is exposed on the public listener. GET only: net/http answers 405 for any
+// other method.
+func metricsRoute(m *metrics.Exchange) transport.AdminRoute {
+	return transport.AdminRoute{Pattern: http.MethodGet + " " + metrics.Path, Handler: m.Handler()}
 }

@@ -34,8 +34,12 @@ they do not exist:
   variables, and there is no configuration file. The binary does accept one
   subcommand: `exchange healthcheck` probes its own `/healthz` and exits,
   so a container health check can run the service binary itself.
-- **There is no `/metrics` endpoint** and no Prometheus support. Alerting is done
-  on log events — see [`RUNBOOK.md`](RUNBOOK.md) §2.2.
+- **Prometheus metrics are served on the admin listener only**, at
+  `GET /metrics` on `ADMIN_ADDR`, behind the same `ADMIN_ALLOWED_CIDRS` allowlist
+  as the admin API. There is nothing to configure and nothing new on the public
+  listener: put your scraper's address in `ADMIN_ALLOWED_CIDRS`. The metrics cover
+  catalog pushes and the catalog snapshot, plus the Go runtime and process — see
+  [`RUNBOOK.md`](RUNBOOK.md) §2.4. Everything else is alerted on log events, §2.2.
 
 ### How values are read
 

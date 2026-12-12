@@ -92,6 +92,9 @@ func TestAdminRoutesReturn404(t *testing.T) {
 		// only by the internal listener's network allowlist. On the public mux it
 		// would serve one tenant's signatures and keys to anyone who asks.
 		{http.MethodGet, "/ops/transaction-evidence?tx=00000000-0000-4000-8000-000000000000", nil},
+		// Prometheus metrics are served on the internal listener only: they
+		// carry no tenant data, but catalog size and push rate are not public.
+		{http.MethodGet, "/metrics", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
