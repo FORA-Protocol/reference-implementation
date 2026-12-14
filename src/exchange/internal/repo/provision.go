@@ -150,6 +150,21 @@ func (seatProvisionRepo) CreateSeatIfAbsent(ctx context.Context, tx pgx.Tx, seat
 	return tenantFromRow(stored), false, nil
 }
 
+// SuspendSeatSQL is the statement an operator runs by hand to suspend the seat
+// tenantID with reason: the change SetTenantStatus makes to the suspended
+// status, for a deployment that does not run the seat setup command. It is
+// kept beside SetTenantStatus so the two change together. Each value is an SQL
+// string literal with its single quotes doubled, the quoting PostgreSQL reads
+// with standard_conforming_strings on, its default.
+func SuspendSeatSQL(tenantID, reason string) string {
+	return "UPDATE fora.tenants SET status = " + sqlLiteral(string(TenantStatusSuspended)) +
+		", status_reason = " + sqlLiteral(reason) + ", status_changed_at = now() WHERE tenant_id = " +
+		sqlLiteral(tenantID) + ";"
+}
+
+// sqlLiteral writes s as an SQL string literal.
+func sqlLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
 func (seatProvisionRepo) SetTenantStatus(
 	ctx context.Context, tx pgx.Tx, tenantID string, status TenantStatus, reason string,
 ) (int64, error) {

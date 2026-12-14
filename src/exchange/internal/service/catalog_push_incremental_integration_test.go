@@ -27,12 +27,11 @@ func (c *countingListAll) ListAll(ctx context.Context) ([]repo.CatalogEntry, err
 	return c.CatalogRepo.ListAll(ctx)
 }
 
-func bootstrapped(t *testing.T, ctx context.Context, svc *service.CatalogService) *service.CatalogService {
+func bootstrapped(t *testing.T, ctx context.Context, svc *service.CatalogService) {
 	t.Helper()
 	if err := svc.Bootstrap(ctx); err != nil {
 		t.Fatalf("Bootstrap: %v", err)
 	}
-	return svc
 }
 
 func push(ctx context.Context, svc *service.CatalogService, entries ...*forav1.ResourceEntry) error {

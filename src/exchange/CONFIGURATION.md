@@ -544,7 +544,10 @@ deployment upgraded to seat namespaces, a one-time step at startup sets `''` (th
 empty namespace) on the current seat, so the ids its ledger already holds stay the
 same. A NULL value can exist only on a seat row that predates the column, and means
 the seat has no namespace yet: the Exchange answers unavailable for a billing call on
-that seat, and the operator scripts skip it. Read it with `SELECT tenant_id, ledger_namespace FROM
+that seat, and the operator scripts skip it. At every start the Exchange logs a
+warning for each active seat in that state other than the current seat, with the
+command and the SQL statement that suspend it; [`RUNBOOK.md`](RUNBOOK.md) §2.2 says
+which to use. Read it with `SELECT tenant_id, ledger_namespace FROM
 fora.tenants`. The derivation and the ids are in
 [`deploy/storage/tigerbeetle/RUNBOOK.md`](../../deploy/storage/tigerbeetle/RUNBOOK.md) §3.2.
 
@@ -558,6 +561,26 @@ the current seat on every such claim. A fresh deployment has no such claims, and
 step records that it ran with nothing to do. Like the ledger-namespace step, it finds
 the current seat from `EXCHANGE_DOMAIN` and `EXCHANGE_DEFAULT_TENANT`, and it writes
 nothing when either setting names no seat or the two name different seats.
+
+#### An agent's registration on a seat (`fora.agent_registrations`)
+
+An agent's registration on a seat, its billing reference and its terms acceptance, is
+a row of `fora.agent_registrations`. An Exchange from before seats kept it on the
+agent's own row. A one-time step at startup, which runs right after the request-claims
+step, copies every such registration to the current seat, and gives the current seat
+every system-of-record account that has no seat. The current seat is the one seat
+whose ledger ids are the ones the older Exchange used, so each agent keeps its account
+and balance there. A `Register` row in `fora.audit_log` that names another seat, for
+example because another seat was the default when the agent registered, does not
+change that. The step places that registration on the current seat too, and logs one
+warning for each such agent and seat (§2.2 of [`RUNBOOK.md`](RUNBOOK.md)). A
+registration that is already stored when the step runs, for example one stored by
+hand, is kept where it is, on another seat too. When one stored on another seat
+carries the agent's own billing reference, which is unique across all seats, the step
+cannot also place the agent on the current seat, so that agent has no registration
+there. Like the other steps, it finds the current seat from `EXCHANGE_DOMAIN` and
+`EXCHANGE_DEFAULT_TENANT`, and it writes nothing when either setting names no seat or
+the two name different seats.
 
 ### The order of `EXCHANGE_BILLING_LEDGER` decides `base_currency`
 

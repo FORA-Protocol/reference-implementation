@@ -96,10 +96,11 @@ UPDATE fora.tenants
  WHERE tenant_id = $1;
 
 -- name: ListTenants :many
--- Every seat of the deployment, for the seat map the Exchange selects a seat
--- from by the request Host. Deliberately not filtered by tenant_id: the map is
--- the one place that knows every seat, and it is read before any seat is
--- selected.
+-- Every seat of the deployment: for the seat map the Exchange selects a seat
+-- from by the request Host, for the catalog import job, which serves every
+-- seat, and for the start-up warning about seats left over from before the
+-- upgrade. Deliberately not filtered by tenant_id: each of them needs every
+-- seat, and the map is read before any seat is selected.
 SELECT * FROM fora.tenants ORDER BY tenant_id;
 
 -- name: SetTenantConsoleHostname :execrows

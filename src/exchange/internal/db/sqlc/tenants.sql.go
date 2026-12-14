@@ -232,10 +232,11 @@ const listTenants = `-- name: ListTenants :many
 SELECT tenant_id, domain, ed25519_key_ref, reporting_policy, created_at, rsa_key_ref, allow_broker_relay, fee_rate_bps, fee_rate_notes, activate_new_agents_by_default, status, status_reason, status_changed_at, console_hostname, terms_uri, terms_digest, default_agent_credits, ledger_namespace FROM fora.tenants ORDER BY tenant_id
 `
 
-// Every seat of the deployment, for the seat map the Exchange selects a seat
-// from by the request Host. Deliberately not filtered by tenant_id: the map is
-// the one place that knows every seat, and it is read before any seat is
-// selected.
+// Every seat of the deployment: for the seat map the Exchange selects a seat
+// from by the request Host, for the catalog import job, which serves every
+// seat, and for the start-up warning about seats left over from before the
+// upgrade. Deliberately not filtered by tenant_id: each of them needs every
+// seat, and the map is read before any seat is selected.
 func (q *Queries) ListTenants(ctx context.Context) ([]ForaTenant, error) {
 	rows, err := q.db.Query(ctx, listTenants)
 	if err != nil {

@@ -21,13 +21,15 @@ type RegistrationOwner struct {
 // current seat. Both methods run in the step's transaction.
 type RegistrationMoveRepo interface {
 	// OwnersOnOtherTenants lists the agents a Register audit row records on a
-	// seat other than tenantID.
+	// seat other than tenantID, once per such seat. The step warns about each.
 	//
 	// admin:cross_tenant — it reads the audit rows of every other tenant on
 	// purpose; its only call site carries the same marker.
 	OwnersOnOtherTenants(ctx context.Context, tx pgx.Tx, tenantID string) ([]RegistrationOwner, error)
 	// CopyToTenant copies every registration stored on fora.agents to tenantID
-	// and returns how many it wrote.
+	// and returns how many it wrote. A registration that is stored already, on
+	// this seat or with the same billing_ref on another seat, is kept as it is
+	// and not counted.
 	CopyToTenant(ctx context.Context, tx pgx.Tx, tenantID string) (int64, error)
 }
 

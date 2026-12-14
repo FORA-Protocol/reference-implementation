@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // the database/sql driver the test container helper uses
 
 	sharedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/db"
+	sharedtestutil "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 )
@@ -108,12 +110,28 @@ func freeAddr(t *testing.T) string {
 // serves.
 func startExchange(t *testing.T, addr string) {
 	t.Helper()
+	startExchangeWith(t, addr, discardLogger())
+}
+
+// startExchangeLogged is startExchange, and returns what the Exchange logs.
+func startExchangeLogged(t *testing.T, addr string) *sharedtestutil.LogCapture {
+	t.Helper()
+	logs, logger := sharedtestutil.NewLogCapture()
+	startExchangeWith(t, addr, logger)
+	return logs
+}
+
+// startExchangeWith is startExchange with the logger run() writes to, so a test
+// can read what the start logged. run() takes its logger as an argument, as
+// main() passes it, so the test changes nothing else about the start.
+func startExchangeWith(t *testing.T, addr string, logger *slog.Logger) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	var runErr error
 	go func() {
 		defer close(done)
-		runErr = run(ctx, discardLogger())
+		runErr = run(ctx, logger)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -286,17 +304,24 @@ func TestCurrentTenantStep_ARefusedStartWritesNothing(t *testing.T) {
 	}
 }
 
-// seedOtherSeat stores a second seat, which EXCHANGE_DEFAULT_TENANT can name.
+// seedOtherTenant stores a second seat, which EXCHANGE_DEFAULT_TENANT can name.
 func seedOtherTenant(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedSeat(t, pool, "t_other", "other.example", repo.TenantStatusActive)
+}
+
+// seedSeat stores the seat id on domain with status, through the provisioning
+// port: no public surface creates a seat. A seat already stored is kept.
+func seedSeat(t *testing.T, pool *pgxpool.Pool, id, domain string, status repo.TenantStatus) {
 	t.Helper()
 	ctx := context.Background()
 	err := sharedb.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		_, _, err := repo.NewSeatProvisionRepo().CreateSeatIfAbsent(ctx, tx, repo.NewSeat{
-			TenantID: "t_other", Domain: "other.example", Ed25519KeyRef: stepKeyRef, Status: repo.TenantStatusActive,
+			TenantID: id, Domain: domain, Ed25519KeyRef: stepKeyRef, Status: status,
 		})
 		return err
 	})
 	if err != nil && !errors.Is(err, repo.ErrSeatDomainTaken) {
-		t.Fatalf("seed the other seat: %v", err)
+		t.Fatalf("seed the seat %s: %v", id, err)
 	}
 }

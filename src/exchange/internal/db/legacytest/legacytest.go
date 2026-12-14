@@ -2,8 +2,11 @@
 // before an agent registered with each seat separately: a registration on the
 // agent's own row, and a system-of-record account with no seat. No production
 // path writes these shapes any more, so a test that needs them gets them here,
-// by direct statements, beside the migrations that define them. It is test
-// support only; nothing in a production build imports it.
+// by direct statements, beside the migrations that define them. It also runs
+// the statements an operator ran by hand to complete the agent-registrations
+// step, so a test can show that a later start accepts what they wrote: they are
+// SQL text an operator runs, and no production path stands in for them. It is
+// test support only; nothing in a production build imports it.
 package legacytest
 
 import (

@@ -41,6 +41,16 @@ func legacyKey(agentID string) ed25519.PrivateKey {
 // and is otherwise the one production mounts.
 func statusReader(t *testing.T, pool *pgxpool.Pool) func(agentID string) (*forav1.GetAccountStatusResponse, error) {
 	t.Helper()
+	inMemory := billing.NewInMemoryAdapter(billing.InMemoryOptions{})
+	return statusReaderWith(t, pool, inMemory, []string{billing.DemoCurrency})
+}
+
+// statusReaderWith is statusReader with the billing adapter it reads balances
+// from, and the currencies that adapter keeps a ledger in.
+func statusReaderWith(
+	t *testing.T, pool *pgxpool.Pool, ledger billing.Adapter, currencies []string,
+) func(agentID string) (*forav1.GetAccountStatusResponse, error) {
+	t.Helper()
 	callers := map[string]ed25519.PublicKey{}
 	for _, a := range legacyAgents() {
 		priv := legacyKey(a.row.ID)
@@ -50,11 +60,11 @@ func statusReader(t *testing.T, pool *pgxpool.Pool) func(agentID string) (*forav
 	exchangetest.MountTrading(t, mux, exchangetest.TradingDeps{
 		Pool: pool, Queries: sqlc.New(pool), Registry: exchangetest.NewRegistry(),
 		Manifests: exchangetest.NewManifests(),
-		Billing:   billing.NewInMemoryAdapter(billing.InMemoryOptions{}),
+		Billing:   ledger,
 		Keys:      exchangetest.SharedKeys(t, legacyKey("seat")), KeyStore: signing.NewInMemoryKeyStore(),
 		ExchangeDomain: stepTenantDomain, CallerKeys: callers,
 		SoR:              sor.NewPostgresAdapter(sharedb.PoolRunner{Pool: pool}),
-		LedgerCurrencies: []string{billing.DemoCurrency},
+		LedgerCurrencies: currencies,
 	})
 	srv := exchangetest.ServePublic(t, sharedtestutil.DiscardLogger(), pool, mux,
 		runhttp.PublicSurfaceOptions{}, stepTenantDomain)

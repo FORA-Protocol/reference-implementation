@@ -136,9 +136,10 @@ type TenantRelayPolicyRepo interface {
 }
 
 // TenantListRepo reads every seat of the deployment. Its consumers are the
-// seat map, which must know every seat before a request selects one, and the
-// catalog import job, which serves every seat in one run. So it is unfiltered
-// by tenant_id by design.
+// seat map, which must know every seat before a request selects one, the
+// catalog import job, which serves every seat in one run, and the start-up
+// warning about seats left over from before the upgrade, which looks at every
+// seat. So it is unfiltered by tenant_id by design.
 type TenantListRepo interface {
 	ListAll(ctx context.Context) ([]Tenant, error)
 }

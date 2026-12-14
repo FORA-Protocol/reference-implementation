@@ -59,7 +59,7 @@ this is the only place this document names one, and every command below reuses
 it:
 
 ```bash
-VERSION=1.2.0
+VERSION=1.3.0
 docker pull ghcr.io/fora-protocol/console:$VERSION
 ```
 

@@ -197,6 +197,46 @@ func TestSetTenantStatusRefusesAnUnknownStatusOrNoReasonAndWritesNothing(t *test
 	}
 }
 
+// SuspendSeatSQL is SQL text an operator runs by hand, so this test runs it as
+// text: the statement itself is under test, and no other surface runs it. It
+// must leave a seat as SetTenantStatus leaves it, with a quote in the reason.
+func TestSuspendSeatSQLDoesWhatSetTenantStatusDoes(t *testing.T) {
+	ctx := context.Background()
+	pool := newTestPool(t, ctx)
+	const reason = "the operator's reason"
+	before := map[string]repo.Tenant{}
+	for _, id := range []string{"seat-a", "seat-b"} {
+		seat, _, err := createSeat(t, ctx, pool, repo.NewSeat{
+			TenantID: id, Domain: id + ".exchange.example", Ed25519KeyRef: "k", Status: repo.TenantStatusActive,
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+		before[id] = seat
+	}
+	// now() is the transaction's start time; see the test above.
+	time.Sleep(10 * time.Millisecond)
+
+	if _, err := setTenantStatus(t, ctx, pool, "seat-a", repo.TenantStatusSuspended, reason); err != nil {
+		t.Fatalf("SetTenantStatus: %v", err)
+	}
+	if _, err := pool.Exec(ctx, repo.SuspendSeatSQL("seat-b", reason)); err != nil {
+		t.Fatalf("run %q: %v", repo.SuspendSeatSQL("seat-b", reason), err)
+	}
+	reads := repo.NewTenantReadRepo(sqlc.New(pool))
+	for _, id := range []string{"seat-a", "seat-b"} {
+		got, err := reads.ByID(ctx, id)
+		if err != nil {
+			t.Fatalf("read %s: %v", id, err)
+		}
+		if got.Status != repo.TenantStatusSuspended || got.StatusReason != reason ||
+			!got.StatusChangedAt.After(before[id].StatusChangedAt) {
+			t.Errorf("%s after suspension = status %q reason %q changed at %v, want suspended with %q, later than %v",
+				id, got.Status, got.StatusReason, got.StatusChangedAt, reason, before[id].StatusChangedAt)
+		}
+	}
+}
+
 func TestSetTenantStatusOnAMissingTenantChangesNoRow(t *testing.T) {
 	ctx := context.Background()
 	pool := newTestPool(t, ctx)

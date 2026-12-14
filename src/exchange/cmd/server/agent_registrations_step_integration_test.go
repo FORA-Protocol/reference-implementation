@@ -124,6 +124,21 @@ func legacyDatabase(t *testing.T, other bool) (string, *pgxpool.Pool) {
 	return dsn, pool
 }
 
+// legacyDatabaseAtHead is legacyDatabase with both schemas migrated to head and
+// no one-time step run: the database the Exchange finds when a start stopped
+// after its migrations, or before anything else ran.
+func legacyDatabaseAtHead(t *testing.T, other bool) (string, *pgxpool.Pool) {
+	t.Helper()
+	dsn, pool := legacyDatabase(t, other)
+	if err := exchangeSchema.Migrator(t, dsn).Up(); err != nil {
+		t.Fatalf("migrate the Exchange schema to head: %v", err)
+	}
+	if err := sorSchema.Migrator(t, dsn).Up(); err != nil {
+		t.Fatalf("migrate the SoR schema to head: %v", err)
+	}
+	return dsn, pool
+}
+
 // requireMoved checks the state the step leaves: one registration per agent
 // with a billing_ref, on the current seat, with that agent's reference, digest
 // and first registration time; the agent rows unchanged; every SoR account on
@@ -247,28 +262,12 @@ func TestAgentRegistrationsStep_TheFirstStartMovesRegistrationsAndASecondSkips(t
 		t.Fatal("the step is not recorded after it ran")
 	}
 
-	// Evidence the step would refuse on: it has run, so a later start skips it.
+	// Evidence the step would warn about: it has run, so a later start skips
+	// it, which runs nothing and warns about nobody.
 	legacytest.SeedRegisterAudit(t, context.Background(), pool, "paid-two.agents.example", "t_other", time.Now())
-	startExchange(t, restart(t))
+	logs := startExchangeLogged(t, restart(t))
 	requireMoved(t, pool)
-}
-
-func TestAgentRegistrationsStep_ARegistrationOnAnotherTenantRefusesTheStart(t *testing.T) {
-	dsn, pool := legacyDatabase(t, true)
-	legacytest.SeedRegisterAudit(t, context.Background(), pool, "paid-two.agents.example", "t_other", registeredAt)
-	stepEnv(t, dsn)
-
-	err := startOnce(t)
-	for _, want := range []string{
-		"agent-registrations step", "current seat is " + stepTenantID,
-		"paid-two.agents.example registered on seat t_other",
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("run() = %v, want a refusal containing %q", err, want)
-		}
-	}
-	requireNotMoved(t, pool)
-	requireAccountsUnowned(t, pool)
+	requireStepSkipped(t, logs)
 }
 
 // requireAccountsUnowned checks that every legacy SoR account still has no seat.
@@ -335,14 +334,8 @@ func (f failAtCommit) WithTx(ctx context.Context, fn func(pgx.Tx) error) error {
 }
 
 func TestAgentRegistrationsStep_AStartAfterAFailedTransactionCompletesTheStep(t *testing.T) {
-	dsn, pool := legacyDatabase(t, false)
+	dsn, pool := legacyDatabaseAtHead(t, false)
 	ctx := context.Background()
-	if err := exchangeSchema.Migrator(t, dsn).Up(); err != nil {
-		t.Fatal(err)
-	}
-	if err := sorSchema.Migrator(t, dsn).Up(); err != nil {
-		t.Fatal(err)
-	}
 	_, err := service.RunAgentRegistrationsStep(ctx, failAtCommit{sharedb.PoolRunner{Pool: pool}},
 		service.CurrentTenantSettings{ExchangeDomain: stepTenantDomain},
 		sor.NewPostgresAdapter(sharedb.PoolRunner{Pool: pool}))
