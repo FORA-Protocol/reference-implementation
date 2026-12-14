@@ -281,8 +281,9 @@ func (s *CatalogService) commitAndPublish(ctx context.Context, accepted []repo.C
 	trace.accepted = len(committed)
 	snap := s.Snapshot().withRows(txCtx, committed, s.supportedProfiles)
 	s.snapshot.Store(snap)
-	trace.lap(PushPhaseRebuild)
-	trace.rebuilt, trace.rows = true, snap.Len()
+	duration := trace.lap(PushPhaseRebuild)
+	// Report under writeMu so overlapping pushes update the gauge in publication order.
+	s.metrics.ObserveSnapshot(SnapshotTriggerPush, duration, snap.Len())
 	return nil
 }
 

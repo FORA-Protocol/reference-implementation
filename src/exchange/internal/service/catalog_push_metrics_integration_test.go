@@ -6,12 +6,51 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service/servicetest"
 )
+
+type overlappingPushMetrics struct {
+	recordingMetrics
+	onFirstPhase func()
+}
+
+func (m *overlappingPushMetrics) ObservePushPhase(phase service.PushPhase, d time.Duration) {
+	m.recordingMetrics.ObservePushPhase(phase, d)
+	if run := m.onFirstPhase; run != nil {
+		m.onFirstPhase = nil
+		run()
+	}
+}
+
+// The second push finishes while the first push reports its phase timings.
+// Only the service metrics interface lets the test force this order.
+func TestPushResources_ReportsSnapshotsInPublicationOrder(t *testing.T) {
+	ctx := context.Background()
+	pool := servicetest.AcquireTestDB(t, ctx)
+	svc, ctx := newPushService(t, ctx, pool, repo.NewCatalogRepo(sqlc.New(pool)), pushTestSiteDomain)
+	bootstrapped(t, ctx, svc)
+	rec := &overlappingPushMetrics{onFirstPhase: func() {
+		if err := push(ctx, svc, page("/b", "second")); err != nil {
+			t.Fatalf("second push: %v", err)
+		}
+	}}
+	svc.SetMetrics(rec)
+	if err := push(ctx, svc, page("/a", "first")); err != nil {
+		t.Fatalf("first push: %v", err)
+	}
+	want := []observedSnapshot{
+		{trigger: service.SnapshotTriggerPush, rows: 1},
+		{trigger: service.SnapshotTriggerPush, rows: 2},
+	}
+	if !slices.Equal(rec.snapshots, want) {
+		t.Fatalf("snapshot reports = %+v, want %+v", rec.snapshots, want)
+	}
+}
 
 // TestPushResources_ReportsBootstrapAndAnAcceptedPush checks what a real
 // bootstrap and a real push against Postgres report: the bootstrap's snapshot,

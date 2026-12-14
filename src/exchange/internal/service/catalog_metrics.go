@@ -109,9 +109,7 @@ type phaseTiming struct {
 	d     time.Duration
 }
 
-// pushTrace collects what one PushResources call did, so the call reports it
-// once when it ends: the phases it reached, its entry counts and, when it
-// published, the snapshot it built.
+// pushTrace collects phase timings and entry counts for one PushResources call.
 type pushTrace struct {
 	clk      clock.Clock
 	start    time.Time
@@ -120,9 +118,6 @@ type pushTrace struct {
 	entries  int
 	accepted int
 	rejected int
-	// rebuilt is set once the push published a snapshot; rows is its size.
-	rebuilt bool
-	rows    int
 }
 
 func newPushTrace(clk clock.Clock, entries int) *pushTrace {
@@ -132,10 +127,12 @@ func newPushTrace(clk clock.Clock, entries int) *pushTrace {
 
 // lap ends phase at the current instant, measured from the end of the
 // previous phase (or the start of the push).
-func (t *pushTrace) lap(phase PushPhase) {
+func (t *pushTrace) lap(phase PushPhase) time.Duration {
 	now := t.clk.Now()
-	t.phases = append(t.phases, phaseTiming{phase: phase, d: now.Sub(t.mark)})
+	d := now.Sub(t.mark)
+	t.phases = append(t.phases, phaseTiming{phase: phase, d: d})
 	t.mark = now
+	return d
 }
 
 // pushResultOf classifies how a push ended. A caller that went away is
@@ -171,9 +168,6 @@ func (t *pushTrace) report(ctx context.Context, m CatalogMetrics, tenantID strin
 		m.ObservePushPhase(p.phase, p.d)
 	}
 	m.ObservePushPhase(PushPhaseTotal, total)
-	if t.rebuilt {
-		m.ObserveSnapshot(SnapshotTriggerPush, t.rebuildDuration(), t.rows)
-	}
 	m.PushFinished(result, t.accepted, t.rejected)
 
 	level := slog.LevelInfo
@@ -188,13 +182,4 @@ func (t *pushTrace) report(ctx context.Context, m CatalogMetrics, tenantID strin
 		attrs = append(attrs, "err", err)
 	}
 	reqctx.FromContext(ctx).Log(ctx, level, catalogPushMsg, attrs...)
-}
-
-func (t *pushTrace) rebuildDuration() time.Duration {
-	for _, p := range t.phases {
-		if p.phase == PushPhaseRebuild {
-			return p.d
-		}
-	}
-	return 0
 }
