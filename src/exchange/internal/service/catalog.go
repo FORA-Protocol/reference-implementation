@@ -70,6 +70,9 @@ type CatalogService struct {
 	// has its CoMP projection pre-rendered for these profiles; empty = no
 	// pre-render (no comp ext). Single source = cmd/server exchangeSupportedProfiles().
 	supportedProfiles []string
+	// metrics receives every push's outcome and timings and every new
+	// snapshot. Defaults to reporting nothing; SetMetrics wires Prometheus.
+	metrics CatalogMetrics
 }
 
 // CatalogDeps bundles the CatalogService wiring dependencies. Every field is
@@ -102,6 +105,7 @@ func NewCatalogService(d CatalogDeps) *CatalogService {
 		manifests: d.Manifests,
 		tx:        d.TxRunner,
 		clk:       clock.System{},
+		metrics:   noCatalogMetrics{},
 	}
 	// Never nil: discovery before Bootstrap reads an empty catalog.
 	svc.snapshot.Store(newEmptySnapshot())
@@ -114,6 +118,16 @@ func NewCatalogService(d CatalogDeps) *CatalogService {
 // calls this.
 func (s *CatalogService) SetClock(c clock.Clock) {
 	s.clk = c
+}
+
+// SetMetrics sets where the service reports catalog pushes and snapshot
+// updates. Call BEFORE Bootstrap so the start-up load is reported too. A nil m
+// reports nothing.
+func (s *CatalogService) SetMetrics(m CatalogMetrics) {
+	if m == nil {
+		m = noCatalogMetrics{}
+	}
+	s.metrics = m
 }
 
 // SetSupportedProfiles sets the extension-profile set pre-rendered into the
@@ -139,11 +153,14 @@ func (s *CatalogService) Bootstrap(ctx context.Context) error {
 	// the store would otherwise be overwritten by rows read before its commit.
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	start := s.clk.Now()
 	rows, err := s.repo.ListAll(ctx) // admin:cross_tenant — one read for every seat's index; see doc above
 	if err != nil {
 		return err
 	}
-	s.snapshot.Store(newEmptySnapshot().withRows(ctx, rows, s.supportedProfiles))
+	snap := newEmptySnapshot().withRows(ctx, rows, s.supportedProfiles)
+	s.snapshot.Store(snap)
+	s.metrics.ObserveSnapshot(SnapshotTriggerBootstrap, s.clk.Now().Sub(start), snap.Len())
 	return nil
 }
 
@@ -160,10 +177,28 @@ func (s *CatalogService) Snapshot() *CatalogSnapshot {
 // this method enforces Gate 2 (contributor authorization) per entry. source is
 // which client made the push, as the transport read it; every row the push
 // stores records it.
+//
+// Every call, whatever its outcome, is reported once to the service's
+// CatalogMetrics and written as one exchange.catalog_push log line.
 func (s *CatalogService) PushResources(
 	ctx context.Context,
 	req *forav1.PushResourcesRequest,
 	source PushSource,
+) (*forav1.PushResourcesResponse, error) {
+	s.metrics.PushStarted()
+	trace := newPushTrace(s.clk, len(req.GetEntries()))
+	out, err := s.pushResources(ctx, req, source, trace)
+	trace.report(ctx, s.metrics, req.GetTenantId(), err)
+	return out, err
+}
+
+// pushResources is PushResources without the reporting: it records the
+// phases it reaches and its entry counts in trace.
+func (s *CatalogService) pushResources(
+	ctx context.Context,
+	req *forav1.PushResourcesRequest,
+	source PushSource,
+	trace *pushTrace,
 ) (*forav1.PushResourcesResponse, error) {
 	if req == nil {
 		return nil, exchange.Newf(exchange.KindInvalidRequest, "nil request")
@@ -179,9 +214,11 @@ func (s *CatalogService) PushResources(
 	}
 
 	accepted, rejections, warnings, err := s.partitionByContributor(ctx, req)
+	trace.lap(PushPhaseValidate)
 	if err != nil {
 		return nil, err
 	}
+	trace.rejected = len(rejections)
 	// All-or-nothing: a submission is accepted only if EVERY entry is
 	// valid. Any per-entry rejection => persist NOTHING and reject the
 	// whole submission with per-item reasons, so the publisher fixes and
@@ -201,7 +238,7 @@ func (s *CatalogService) PushResources(
 	// whole batch back rather than leaving the catalog half-written (Arch rule 7).
 	if len(accepted) > 0 {
 		stampSource(accepted, source)
-		if err := s.commitAndPublish(ctx, accepted); err != nil {
+		if err := s.commitAndPublish(ctx, accepted, trace); err != nil {
 			return nil, err
 		}
 	}
@@ -224,19 +261,29 @@ func (s *CatalogService) PushResources(
 // the rows whenever the transaction runner reports a successful commit, also
 // when the caller has cancelled meanwhile, so a push a proxy timed out is still
 // discoverable. Applying is pure in-memory work that cannot fail.
-func (s *CatalogService) commitAndPublish(ctx context.Context, accepted []repo.CatalogEntry) error {
+//
+// trace records the wait for writeMu, the transaction and the apply, and the
+// rows the push stored.
+func (s *CatalogService) commitAndPublish(ctx context.Context, accepted []repo.CatalogEntry, trace *pushTrace) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	trace.lap(PushPhaseWait)
 	if err := ctx.Err(); err != nil {
 		return exchange.Wrap(exchange.KindUnavailable, err, "push abandoned before its commit, nothing persisted")
 	}
 	txCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushCommitLimit)
 	defer cancel()
 	committed, err := s.persistAccepted(txCtx, accepted)
+	trace.lap(PushPhasePersist)
 	if err != nil {
 		return err
 	}
-	s.snapshot.Store(s.Snapshot().withRows(txCtx, committed, s.supportedProfiles))
+	trace.accepted = len(committed)
+	snap := s.Snapshot().withRows(txCtx, committed, s.supportedProfiles)
+	s.snapshot.Store(snap)
+	duration := trace.lap(PushPhaseRebuild)
+	// Report under writeMu so overlapping pushes update the gauge in publication order.
+	s.metrics.ObserveSnapshot(SnapshotTriggerPush, duration, snap.Len())
 	return nil
 }
 

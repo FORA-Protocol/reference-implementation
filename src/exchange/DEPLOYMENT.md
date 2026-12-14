@@ -371,7 +371,9 @@ refuses to start without either one, and says so as it exits.
 
 The Exchange runs a **second listener** on `ADMIN_ADDR` (default `:8082`) that
 carries the operator's admin API: overriding a tenant's fee rate and its
-reporting policy. It is never mounted on the public port.
+reporting policy. It also serves the Prometheus metrics at `/metrics`
+([`RUNBOOK.md`](RUNBOOK.md) §2.4), so your scraper's address belongs in
+`ADMIN_ALLOWED_CIDRS` too. It is never mounted on the public port.
 
 There is no login on it. The only check is the IP allowlist in
 `ADMIN_ALLOWED_CIDRS`, and it has one constraint you must design around:

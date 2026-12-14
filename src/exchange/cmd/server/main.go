@@ -31,6 +31,7 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/billing"
 	exchangedb "gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/db/sqlc"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/metrics"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/repo"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/service"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/signing"
@@ -122,7 +123,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 	queries := sqlc.New(pool)
 	agentRegistry := buildAgentRegistry(queries, fetchClient)
-	catalogSvc, err := buildCatalog(ctx, pool, queries, agentRegistry, fetchClient)
+	exchangeMetrics := metrics.New()
+	catalogSvc, err := buildCatalog(ctx, catalogWiring{pool, queries, agentRegistry, fetchClient, exchangeMetrics})
 	if err != nil {
 		return err
 	}
@@ -187,30 +189,38 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	return serveExchangeAndAdmin(ctx, logger, pool, queries, wrapped, admission.audience, controls.adminRoutes)
+	return serveExchangeAndAdmin(ctx, logger, pool, queries, wrapped, admission.audience,
+		append(controls.adminRoutes, metricsRoute(exchangeMetrics)))
+}
+
+// catalogWiring groups the inputs buildCatalog needs.
+type catalogWiring struct {
+	pool          *pgxpool.Pool
+	queries       *sqlc.Queries
+	agentRegistry agentreg.Registry
+	fetchClient   forawellknown.HTTPDoer
+	// metrics receives catalog push and snapshot metrics; the admin listener
+	// serves them (metricsRoute).
+	metrics service.CatalogMetrics
 }
 
 // buildCatalog wires the catalog service and brings its discovery trie up from
 // the database, so run() carries one call rather than the whole sequence.
-func buildCatalog(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	queries *sqlc.Queries,
-	agentRegistry agentreg.Registry,
-	fetchClient forawellknown.HTTPDoer,
-) (*service.CatalogService, error) {
+func buildCatalog(ctx context.Context, w catalogWiring) (*service.CatalogService, error) {
 	svc := service.NewCatalogService(service.CatalogDeps{
-		Catalog:   repo.NewCatalogRepo(queries),
-		Sites:     repo.NewPublisherDomainReadRepo(queries),
-		Listings:  repo.NewPublisherListingReadRepo(queries),
-		Registry:  agentRegistry,
-		Manifests: newManifestCache(fetchClient),
-		TxRunner:  db.PoolRunner{Pool: pool},
+		Catalog:   repo.NewCatalogRepo(w.queries),
+		Sites:     repo.NewPublisherDomainReadRepo(w.queries),
+		Listings:  repo.NewPublisherListingReadRepo(w.queries),
+		Registry:  w.agentRegistry,
+		Manifests: newManifestCache(w.fetchClient),
+		TxRunner:  db.PoolRunner{Pool: w.pool},
 	})
 	// Pre-render CoMP for the advertised profiles at rebuild. Same
 	// single source as the manifest + ExchangeConfig; set BEFORE Bootstrap so the
 	// first rebuild renders.
 	svc.SetSupportedProfiles(exchangeSupportedProfiles())
+	// Also before Bootstrap, so the start-up load is measured.
+	svc.SetMetrics(w.metrics)
 	if err := svc.Bootstrap(ctx); err != nil {
 		return nil, err
 	}

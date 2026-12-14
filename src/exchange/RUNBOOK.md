@@ -94,8 +94,9 @@ Broker link is healthy — for that, watch the logs for
 
 ### 2.2 Logs
 
-JSON, one object per line, on stdout — `docker compose logs exchange`. **There is
-no `/metrics` endpoint and no Prometheus support**, so alerting is on log events.
+JSON, one object per line, on stdout — `docker compose logs exchange`. Prometheus
+metrics exist for catalog pushes and the catalog snapshot only (§2.4); everything
+else is alerted on log events.
 
 Everything in this section assumes the default `EXCHANGE_LOG_LEVEL` of `INFO`. Raised to
 `WARN`, the service stops writing the `INFO` lines below, and several checks and
@@ -120,6 +121,7 @@ table below gives both.
 | `exchange.execute_transaction` with `event=release_hold_failed` | ERROR | A failed purchase's reservation could not be released. It expires on its own; money is not lost, but the agent's available balance is understated until it does. |
 | `exchange.execute_transaction` with `event=denial_journal_failed` | ERROR | An item was refused and the agent received its denial, but the refusal could not be recorded in `fora.transaction_events`. No money is affected; the publisher's denial count in the console's revenue totals is one short. Carries `offer_id`, `publisher_id`, `denial_reason` and `err`. |
 | `exchange.report_usage` | INFO on success, WARN on rejection | One line per usage report. `outcome` is `VALIDATED`, `REPLAY`, `REJECTED_AUTHZ`, `REJECTED_FIELDS`, `REJECTED_BILLING_ID`, `REJECTED_TIMESTAMP` or `REJECTED_ALREADY_REPORTED`. `REJECTED_ALREADY_REPORTED` means a second, different report arrived for an obligation that had already been accepted: nothing was written to the obligation row, and this line is the only record of the attempt. Repeated lines from one agent are worth looking at — a settled report cannot be revised, so the agent is either retrying past a success it did not notice or trying to change a record it is the subject of. `REJECTED_WINDOW` and `REJECTED_TOLERANCE` are no longer produced — a report is accepted whatever the time and whatever quantity it states — but they survive on rows written before that changed. A report addressed to another Exchange never reaches this line — it is refused before the obligation is read, and appears as `foraaudience.refused` below. |
+| `exchange.catalog_push` | INFO, **WARN** on `result=error` | One line per `PushResources` call that reached the catalog service, whatever its outcome. Carries `tenant_id`, `result` (`accepted`, `rejected`, `error` or `canceled`), `entries` (in the submission), `accepted` (stored), `rejected` (entries refused), `duration_ms`, and `err` when the push failed. `canceled` means the caller went away before the answer — typically a proxy or client timeout — and the publisher will retry; the rows may still have been stored, since a push's transaction is not interrupted once it starts (ADR-031 D3). A push refused at the signature gate never reaches the service and writes `exchange.httpsig.reject` instead. |
 | `exchange.catalog_push.reject` | WARN | One line per catalog entry a push was refused for, whatever refused it. Carries `uri` and the machine-readable `reason` — the same token the publisher sees in the refusal message — plus `detail` when the refusing check has one. A push is all-or-nothing per submission, so any of these lines means the whole submission was refused and nothing from it was stored. This is what to grep when a publisher reports a refusal and you need to place it; §3.1 lists every reason with its fix. |
 | `license term refused at ingest` | WARN | The second line a term refusal writes, one gate deeper than the row above. Carries `uri`, the SDK `rule` id, the entry-relative `path` (`terms[i].…`) and the offending `token`, so you can name the bad value without asking for the publisher's feed. Only the ingest-tier term check produces it; every other reason has the row above and nothing more. |
 | `foraaudience.refused` | WARN, **ERROR** for the two below | A request named a recipient other than this Exchange and was refused before the handler ran, so it changed nothing. Carries `path` (the RPC), `verdict`, `self` (the identity this service answers to) and `reason`. `verdict` is `mismatch` (a well-formed domain naming somebody else), `empty` (no recipient at all) or `malformed` (not a bare domain). A steady stream of `mismatch` from one caller usually means their configured Exchange domain disagrees with `EXCHANGE_DOMAIN` here. At **ERROR** level it is not the caller's fault: `no_verdict` means this service's own identity is unusable and **every** caller is being refused, and any other verdict means a value this build does not understand. |
@@ -146,8 +148,9 @@ table below gives both.
 ### 2.3 Alerts
 
 **These are recommendations, not configured alerts.** Nothing here ships an
-alerting rule — the Exchange has no metrics endpoint, so these are log conditions
-for you to wire into whatever monitoring you already run. **"Wake on-call" means
+alerting rule. Most rows are log conditions, and the catalog-push rows can be
+read from the metrics in §2.4; wire either into whatever monitoring you already
+run. **"Wake on-call" means
 call the engineer on duty, at any hour.**
 
 | Signal | Severity | First action |
@@ -162,11 +165,51 @@ call the engineer on duty, at any hour.**
 | `event=denial_journal_failed` | Business hours | Refused purchases are not being recorded, so the publishers' denial counts are short. Purchases themselves are unaffected. Check the catalog database. |
 | `default tenant not found yet …` at boot | Business hours | No agent can register while this appears, so the deployment cannot take a single new customer. Create the tenant — §4.2. |
 | `event=sor_active_check_failed` | Business hours | The account registry is unreadable, so switched-off accounts are not being enforced. Purchases continue. Check the registry database. |
+| Catalog pushes ending `canceled` (`fora_exchange_catalog_push_requests_total{result="canceled"}` rising) | Business hours | Publishers' pushes outlast the proxy or client timeout, and each retry costs another push. Read `fora_exchange_catalog_push_duration_seconds` by `phase` (§2.4) to see where the time goes. |
+| Catalog pushes ending `error` | Business hours | The push failed on the Exchange's side — usually the catalog database. The `exchange.catalog_push` WARN line carries `err`. |
 
 **Do not alert on** transaction denials — an agent asked for something it may not
 have and was told no; that is the system working. Nor on
 `exchange.admin.ip_reject`: the admin listener refuses everything by default, by
 design, and the internet will try it.
+
+### 2.4 Metrics
+
+The admin listener serves Prometheus metrics at `GET /metrics` (`ADMIN_ADDR`,
+default `:8082`). It is behind the same `ADMIN_ALLOWED_CIDRS` allowlist as the
+admin API, so the scraper's address must be on that list; a scrape from anywhere
+else gets 403 and an `exchange.admin.ip_reject` line. The public listener has no
+`/metrics`.
+
+No metric carries a tenant, caller or URI label, so the number of series is fixed.
+Every labelled series exists at zero from start-up.
+
+| Metric | Type | Labels | Means |
+|---|---|---|---|
+| `fora_exchange_catalog_push_requests_total` | counter | `result` = `accepted` \| `rejected` \| `error` \| `canceled` | `PushResources` calls by outcome. `canceled`: the caller went away before the answer (proxy or client timeout), whatever else happened. `rejected`: refused for a reason the caller owns, nothing stored. `error`: failed on the Exchange's side. A push refused at the signature gate is not counted here (see `exchange.httpsig.reject`). |
+| `fora_exchange_catalog_push_entries_total` | counter | `result` = `accepted` \| `rejected` | Entries stored, and entries a push was refused for. `accepted` is ingestion speed. A `canceled` push whose rows were committed still counts them as `accepted`. |
+| `fora_exchange_catalog_push_duration_seconds` | histogram | `phase` = `validate` \| `wait` \| `persist` \| `rebuild` \| `total` | Where a push's time goes. `validate`: the per-entry gates and the URI-ownership read, run in parallel across pushes. `wait`: queued for the commit lock that serializes commits (ADR-031 D3). `persist`: the upsert transaction. `rebuild`: applying the push's rows to the snapshot. A phase is observed only when the push reached it. Buckets run from 5 ms to 240 s. |
+| `fora_exchange_catalog_push_in_flight` | gauge | — | Pushes in progress, including those waiting for the commit lock. |
+| `fora_exchange_catalog_snapshot_rows` | gauge | — | Catalog rows, across every seat, in the snapshot discovery reads. |
+| `fora_exchange_catalog_snapshot_rebuild_duration_seconds` | histogram | `trigger` = `bootstrap` \| `push` | Time to build a new snapshot: the full load at start-up, or one push's rows. |
+| `go_*`, `process_*` | (default) | | Go runtime and process: CPU, memory, GC, goroutines, file descriptors. |
+
+Useful queries:
+
+```promql
+# ingestion speed, entries/s
+sum(rate(fora_exchange_catalog_push_entries_total{result="accepted"}[5m]))
+
+# p95 push latency
+histogram_quantile(0.95, sum by (le) (rate(fora_exchange_catalog_push_duration_seconds_bucket{phase="total"}[5m])))
+
+# share of push time spent per phase (here: queued for the commit lock)
+sum(rate(fora_exchange_catalog_push_duration_seconds_sum{phase="wait"}[5m]))
+  / sum(rate(fora_exchange_catalog_push_duration_seconds_sum{phase="total"}[5m]))
+
+# pushes the caller gave up on (proxy / client timeouts)
+sum(rate(fora_exchange_catalog_push_requests_total{result="canceled"}[5m]))
+```
 
 ---
 
