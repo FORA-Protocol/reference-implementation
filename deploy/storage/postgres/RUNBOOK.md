@@ -59,16 +59,17 @@ and no service can start. Download links already issued keep working — they ar
 verified at the edge, which never touches the database — and visitors reading the
 publisher's site are unaffected.
 
-**A SoR database outage behaves differently, and you should know how.** An Exchange
-that is already running stays up, and paid transactions keep going through: a SoR it
-cannot reach is treated as a temporary fault, so the account check is skipped and a
-warning is logged each time (§2.2). This never stops on its own. For as long as the
-outage lasts, accounts you have switched off can still buy. Watch for that warning
-line.
+**A SoR database outage stops paid purchases, not the platform.** An Exchange that is
+already running stays up. Discovery, free content and download links already issued
+keep working, but a paid purchase is refused with `unavailable`, and a warning is
+logged each time (§2.2). Only an account the Exchange read as active within the cache
+lifetime (30 seconds by default) can still buy, until that cache entry expires.
+Purchases go through again as soon as the SoR answers. Watch for that warning line.
 
-Two things do fail. An Exchange that **restarts** during the outage will not boot —
-it applies the SoR migrations at start-up. And a clear "no such account" answer, as
-opposed to a database it cannot reach, denies the transaction.
+Two more things to know. An Exchange that **restarts** during the outage will not
+boot — it applies the SoR migrations at start-up. And a clear "no such account"
+answer, as opposed to a database it cannot reach, denies the transaction instead of
+refusing it as unavailable.
 
 **Two tables behave unlike the others.** `fora.transaction_evidence` and
 `fora.transaction_events` carry triggers that refuse `UPDATE`, `DELETE` and `TRUNCATE`
@@ -120,7 +121,7 @@ Both services log JSON, one object per line, to standard output.
 | Migration outcome | Once per migration sequence, per start. The Broker has one sequence, the Exchange two. | `{"level":"INFO","msg":"migrations applied","version":25,"dirty":false,"table":"schema_migrations_fora"}` then `{"level":"INFO","msg":"migrations applied","version":1,"dirty":false,"table":"schema_migrations_sor"}` |
 | SoR adapter ready | Once per Exchange start, after both migration lines | `{"level":"INFO","msg":"sor adapter: postgres","cache_ttl":30000000000}` — `cache_ttl` is in nanoseconds, so this is 30 seconds |
 | Failed query | On every query error, except one the caller abandoned: a statement that failed because its context ended (the client went away, or its deadline passed, or the service is shutting down) is logged at `DEBUG`, with an `err` naming `context canceled` or `context deadline exceeded`, since the code that issued it records its own outcome | `{"level":"ERROR","msg":"Query","sql":"...","args":[...],"err":"..."}` |
-| SoR unreachable during a transaction | Each time the account check fails on a transient error. The transaction proceeds. | `{"level":"WARN","msg":"exchange.execute_transaction","event":"sor_active_check_failed","err":"..."}` |
+| SoR unreachable during a transaction | Each time the account check fails on a transient error. The purchase is refused with `unavailable`. | `{"level":"WARN","msg":"exchange.execute_transaction","event":"sor_active_check_failed","err":"..."}` |
 | Boot aborted | When a migration or an adapter fails | `{"level":"ERROR","msg":"exchange.exit","err":"migrate up: ..."}`, or `broker.exit` |
 
 The `table` field is what tells the two Exchange migration lines apart. Read it, not
@@ -148,7 +149,7 @@ database metric, so each has to be wired into the monitoring you already run.
 | Connections above 80% of `max_connections` | **Wake on-call** | §3.2; compare with [`CONFIGURATION.md`](CONFIGURATION.md) §5. |
 | Data volume above 80% of the disk | **Wake on-call** | Nothing removes old rows from this database (§5.3). A full disk fails every write. |
 | `dirty = t` in any tracking table | **Wake on-call** | §3.1. Every replica of that service is refusing to start. |
-| `"event":"sor_active_check_failed"` WARN lines | **Wake on-call** | The Exchange cannot reach the SoR database and is letting paid transactions through unchecked. Check `$EXCHANGE_SOR_DSN`. |
+| `"event":"sor_active_check_failed"` WARN lines | **Wake on-call** | The Exchange cannot reach the SoR database and is refusing paid transactions. Check `$EXCHANGE_SOR_DSN`. |
 | Replication lag longer than the amount of data you can afford to lose (your RPO) | **Wake on-call** | Only if you run replicas; FORA neither requires nor is aware of them. |
 | `"msg":"Query"` ERROR lines in volume | Business hours | Correlate with the constraints in [`CONFIGURATION.md`](CONFIGURATION.md) §4.1. |
 | Growth rate of `fora.transaction_evidence` | Business hours | Old rows are never removed. Watch how fast it grows against the free space you have left (§5.3). |

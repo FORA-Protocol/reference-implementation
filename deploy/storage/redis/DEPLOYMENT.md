@@ -19,9 +19,10 @@ must remember every signature it has accepted so the same one cannot be sent
 twice. Redis is where that memory lives, so that all replicas of both services
 share one view of it.
 
-That is the entire job. The data is a set of short-lived markers, each expiring
-five minutes after it is written, each rebuilt the next time a caller signs a
-request.
+That is almost the entire job. The data is a set of short-lived markers, each
+expiring five minutes after it is written, each rebuilt the next time a caller
+signs a request. The Broker also keeps one spend counter per agent per month
+([`CONFIGURATION.md`](CONFIGURATION.md) §3).
 
 **A managed Redis with no persistence and default settings is a good fit and
 needs no special preparation.** Concretely, this deployment needs none of the
@@ -29,11 +30,11 @@ following:
 
 | Not needed | Why |
 |---|---|
-| Persistence (RDB snapshots or AOF) | Nothing stored is durable data — §5 of [`RUNBOOK.md`](RUNBOOK.md). |
+| Persistence (RDB snapshots or AOF) | Losing the data costs a five-minute replay window and this month's spend counts — §5 of [`RUNBOOK.md`](RUNBOOK.md). |
 | Backups | Same reason. There is nothing to restore. |
 | Replication or failover | An empty replay store is a safe starting state; a fresh instance is correct, just briefly empty. |
 | Cluster mode or sharding | The whole data set is a few minutes of request volume, and every service replica must see the *same* instance. |
-| Redis modules, Lua, keyspace notifications, pub/sub | The platform issues `PING` at start-up and then only `SET … NX EX`, `EXISTS`, `GET`, and `INCRBY` + `EXPIRE` in a transaction. Nothing else. |
+| Redis modules, Lua, keyspace notifications, pub/sub | The platform issues `PING` at start-up and then only `SET … NX EX`, `EXISTS`, `GET`, and `INCRBY` + `EXPIRE` in a transaction, and its Redis client adds `SELECT` and `CLIENT SETINFO` when it connects. Nothing else: the ACL ([`CONFIGURATION.md`](CONFIGURATION.md) §8) allows exactly these. |
 | A tuned eviction policy | See [`CONFIGURATION.md`](CONFIGURATION.md) §4 — the correct answer is `noeviction`, or nothing at all. |
 | More than one database | The three key prefixes are disjoint, so a single database serves both services. |
 
@@ -45,9 +46,10 @@ Redis 7 is what the platform is developed and tested against.
 
 | What | How to check you have it |
 |---|---|
-| A Redis 7 instance reachable from the Exchange and from every Broker replica | Step 2 below |
-| Its connection URL, including any password, held in `REDIS_URL` | `echo "${REDIS_URL:?not set}"` prints a `redis://` or `rediss://` URL |
-| The `redis-cli` client, to run the checks in this document | `redis-cli --version` prints a version |
+| A Redis 7 instance reachable from the Exchange and from every Broker replica, and from nothing else | Step 2 below |
+| A password for each ACL user, `broker`, `health` and `ops` ([`CONFIGURATION.md`](CONFIGURATION.md) §8) | You know where each one is stored |
+| Each service's connection URL, with its user and password, held in that service's `REDIS_URL` | `echo "${REDIS_URL:?not set}"` prints a `redis://` or `rediss://` URL with a user |
+| The `redis-cli` client, and the `ops` password in `REDISCLI_AUTH`, to run the checks in this document | `redis-cli --version` prints a version |
 
 ---
 
@@ -58,9 +60,10 @@ own container (§7). Settings to apply:
 
 | Setting | Value | Why |
 |---|---|---|
-| Persistence | **Off** | Nothing here is durable data. Leaving it on is harmless but suggests there is something to protect when there is not. |
-| TLS | **On** | The URL carries a password, and the values themselves are what protects the platform from replays. Use the `rediss://` scheme. |
-| Authentication | **On** | Create a password, or an ACL user with a password. |
+| Persistence | **Off** | Nothing here is data you must keep. Leaving it on is harmless: it keeps the month's spend counters across a restart. |
+| ACL | **Load [`users.acl.template`](users.acl.template)**, with its password slots filled | It turns off the built-in user that needs no password, and gives each service its own user, allowed only what that service needs — [`CONFIGURATION.md`](CONFIGURATION.md) §8. |
+| Network | **Only the services that use it** | Put Redis on a network that only its clients join. The Terraform stacks use an internal Docker network that only the Broker joins. |
+| TLS | **Follows the network path** | Not needed when Redis runs on the same host as its clients, on a network only they join: the traffic stays on that host. Strongly recommended on a private network you control end to end. Required on any network you do not control alone, such as a managed Redis service: use the `rediss://` scheme. |
 | `maxmemory-policy` | `noeviction`, or leave unset | An `allkeys-*` policy silently reopens the replay window it exists to close — [`CONFIGURATION.md`](CONFIGURATION.md) §4. |
 
 Then collect the connection URL — see [`CONFIGURATION.md`](CONFIGURATION.md) §2
@@ -78,9 +81,13 @@ redis-cli -u "$REDIS_URL" ping
 ```
 
 ```bash
-redis-cli -u "$REDIS_URL" info server | grep redis_version
+redis-cli --user ops info server | grep redis_version
 # Expect: redis_version:7.x.x
 ```
+
+The first check logs in as the service does. The second runs as `ops`, with its
+password in `REDISCLI_AUTH`; add your instance's `-h`, `-p` and, with TLS,
+`--tls`.
 
 If `ping` hangs, the network path or the port is wrong. If it returns
 `NOAUTH Authentication required` or `WRONGPASS`, the credentials in the URL are
@@ -91,19 +98,23 @@ wrong. Fix this before continuing — both services **refuse to start** when
 
 ## 5. Step 3 — set `REDIS_URL` on both services
 
-The same value goes to the Exchange and to every Broker replica. There is no
-per-service variant and no separate variable for the password or for TLS — they
-are inside the URL.
+Each service logs in as its own user, so each gets its own URL, and every
+replica of a service gets that service's URL. There is no separate variable for
+the user, the password or TLS — they are inside the URL.
 
 ```yaml
 services:
   exchange:
     environment:
-      REDIS_URL: "rediss://:${REDIS_PASSWORD}@cache.internal:6379/0"
+      REDIS_URL: "rediss://exchange:${REDIS_EXCHANGE_PASSWORD}@cache.internal:6379/0"
   broker:
     environment:
-      REDIS_URL: "rediss://:${REDIS_PASSWORD}@cache.internal:6379/0"
+      REDIS_URL: "rediss://broker:${REDIS_BROKER_PASSWORD}@cache.internal:6379/0"
 ```
+
+The `exchange` user is not in the template: add it as
+[`CONFIGURATION.md`](CONFIGURATION.md) §8 shows. `cache.internal` is a separate
+host here, so the example uses TLS (§3).
 
 > **The Exchange is not given `REDIS_URL` in any compose file in this
 > repository.** If you copy a compose file from here as a starting point, adding
@@ -142,7 +153,7 @@ docker compose logs exchange | grep replay_store
 through the platform — one agent discovery is enough — and look for keys:
 
 ```bash
-redis-cli -u "$REDIS_URL" --scan --pattern 'httpsig:*' | head
+redis-cli --user ops --scan --pattern 'httpsig:*' | head
 # Expect: at least one httpsig:exchange:replay:… and one httpsig:broker:… key.
 # Keys expire after five minutes, so run this within that window.
 ```
@@ -154,32 +165,50 @@ Redis — see [`RUNBOOK.md`](RUNBOOK.md) §2.1.
 
 ## 7. If you self-host it
 
-Both compose files in this repository use the same image and the same Redis
-command line, with persistence deliberately off. This is the e2e stack's service
-definition; the development one differs only in its healthcheck timings:
+This is the shape the Terraform stacks run. They also take a snapshot every
+60 seconds to a volume, where this example follows §3 and turns persistence off:
 
 ```yaml
 services:
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--loglevel", "warning"]
+    command: ["redis-server", "--save", "", "--loglevel", "warning", "--aclfile", "/etc/redis/users.acl"]
+    environment:
+      # The healthcheck's login: the health user may only PING.
+      REDISCLI_AUTH: "${REDIS_HEALTH_PASSWORD}"
+    volumes:
+      # users.acl.template with its password slots filled (CONFIGURATION.md §8).
+      - ./users.acl:/etc/redis/users.acl:ro
+    networks: [redis-net]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 2s
+      # redis-cli exits with 0 even when the login fails, so read the reply.
+      test: ["CMD-SHELL", "redis-cli --user health ping | grep -qx PONG"]
+      interval: 5s
       timeout: 3s
       retries: 20
+  broker:
+    environment:
+      REDIS_URL: "redis://broker:${REDIS_BROKER_PASSWORD}@redis:6379/0"
+    networks: [default, redis-net]
+
+networks:
+  redis-net:
+    # Only Redis and its clients join it, and it has no route out of the host.
+    internal: true
 ```
 
-`--save ""` disables snapshotting. Add `--requirepass` and TLS for anything
-beyond a private local network.
+`--save ""` disables snapshotting. The traffic stays on one host, on a network
+only Redis and the Broker join, so the URL needs no TLS (§3).
 
 ```bash
 docker compose up -d redis
 # Expect: the service reaches state "healthy" within about 15 seconds
 ```
 
-What you must still add before this leaves a private network is a password and
-TLS — see [`CONFIGURATION.md`](CONFIGURATION.md) §6.
+The repository's own compose files differ on purpose. The e2e stack loads the
+same ACL file but keeps Redis on the stack's single network. The development
+file runs Redis without an ACL, on `127.0.0.1` only: read
+[`CONFIGURATION.md`](CONFIGURATION.md) §6 before you copy it.
 
 ---
 

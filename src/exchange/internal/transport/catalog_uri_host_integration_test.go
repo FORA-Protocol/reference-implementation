@@ -3,6 +3,7 @@
 package transport_test
 
 import (
+	"strings"
 	"testing"
 
 	connect "connectrpc.com/connect"
@@ -204,15 +205,20 @@ func TestPushResources_HostMovingEntryVoidsItsValidSibling(t *testing.T) {
 // hex digits. The joined URI cannot be parsed for its host, so the service
 // refuses the entry as invalid_entry. The refusal is the service's rather than
 // the wire's: it carries no Violations detail, and it writes the audit line.
+// Unlike the U+0000 refusal it carries no detail either: the message and the
+// reject line name the entry and its reason only.
 func TestPushResources_RefusesAPathWhoseEscapeDoesNotParse(t *testing.T) {
 	h := newPushHarness(t)
 	const callerID = "caller.example"
 	client := setupTermContributor(t, h, callerID)
 
 	entry := hostEntry(h.publisherDom, "/50%-off")
+	uri := catalogURIOf(entry)
 	err := pushVerdict(h, client, callerID, entry)
-	assertRegistrationRefusal(t, h, catalogURIOf(entry), err, service.RejectionReasonInvalidEntry)
-	if violations := testutil.ValidationViolations(t, err); len(violations) != 0 {
-		t.Fatalf("the wire refused a path its rule admits: %d violation(s) attached (err=%v)", len(violations), err)
+	rec := assertRegistrationRefusal(t, h, uri, err, service.RejectionReasonInvalidEntry)
+	assertNoWireViolation(t, err, "the path rule admits this path")
+	if want := rejectionText(uri, service.RejectionReasonInvalidEntry, ""); !strings.Contains(err.Error(), want) {
+		t.Errorf("refusal %q does not carry %q", err.Error(), want)
 	}
+	assertRejectDetail(t, rec, "")
 }

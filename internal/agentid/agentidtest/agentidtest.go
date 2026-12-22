@@ -14,6 +14,8 @@
 // not travel in a production binary — the convention httptest and iotest follow.
 package agentidtest
 
+import "strings"
+
 // NonHostValue is one corpus entry: the value, and a name explaining why it names
 // no host. The name is what a t.Run subtest is called, so a failure reads as the
 // rule that was broken rather than as an opaque string.
@@ -66,6 +68,19 @@ func NonHostValues() []NonHostValue {
 		{
 			Name:  "non-canonical dotted quad",
 			Value: "010.0.0.1",
+		},
+		{
+			// DNS allows 63 characters in a label. Converting a label can cost the
+			// square of its length, so the converter refuses one over 256.
+			Name:  "label longer than the converter may accept",
+			Value: "https://" + strings.Repeat("п", 257) + ".example",
+		},
+		{
+			// "xn--example-" is punycode for plain "example". The international label
+			// beside it sends the whole name through the converter, which must not
+			// turn it into another party's host.
+			Name:  "plain label written as punycode",
+			Value: "https://xn--example-.пример",
 		},
 	}
 }

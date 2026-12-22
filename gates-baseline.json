@@ -1637,7 +1637,7 @@
     237
    ],
    "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
-    510
+    507
    ]
   },
   "src/exchange/internal/transport/catalog_jsonl_permutations_integration_test.go": {
@@ -1942,9 +1942,6 @@
   "src/exchange/internal/transport/integration_assert_test.go": {
    "revive/argument-limit: argument-limit: maximum number of arguments per function exceeded; max # but got #": [
     6
-   ],
-   "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
-    552
    ]
   },
   "src/exchange/internal/transport/integration_catalog_test.go": {
@@ -2179,7 +2176,7 @@
   },
   "src/identity/internal/mcp/tools_account_negatives_test.go": {
    "revive/file-length-limit: file-length-limit: file length is # lines, which exceeds the limit of #": [
-    637
+    626
    ]
   },
   "src/identity/internal/mcp/tools_discover.go": {

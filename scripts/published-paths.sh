@@ -285,8 +285,11 @@ DENY_PATHS=(
   deploy/terraform/scripts/release-rollout.sh                             # published-ref-allow: held back from the publish
   deploy/terraform/scripts/seed-prod.sh                                   # published-ref-allow: held back from the publish
   deploy/terraform/scripts/verify-state-backend.sh                        # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/bootstrap-production-db-bundle-format-test.py  # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/bootstrap-production-db-test.py          # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/bootstrap-production-db-version-test.py  # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/bundle-format-test.py                    # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/bundle_forms.py                          # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/check-release-plan-guard-test.sh         # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/database-contract-test.py                # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/fora-host-seat-dirs-test.sh              # published-ref-allow: held back from the publish
@@ -295,6 +298,8 @@ DENY_PATHS=(
   deploy/terraform/scripts/tests/fora-rollout-flow-test.py                # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/fora-rollout-install-test.sh             # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/fora-rollout-ready-test.sh               # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/fora-rollout-redis-acl-test.py           # published-ref-allow: held back from the publish
+  deploy/terraform/scripts/tests/fora-rollout-shipped-scripts-test.py     # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/migration-inventory-test.py              # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/migration-reconcile-test.py              # published-ref-allow: held back from the publish
   deploy/terraform/scripts/tests/production-billing-currencies-test.py    # published-ref-allow: held back from the publish

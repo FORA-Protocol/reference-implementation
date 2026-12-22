@@ -40,6 +40,37 @@ resource "aws_iam_user" "broker_model" {
   name  = "${var.name_prefix}-broker-model"
 }
 
+# query_discovery_model is either a plain model id (amazon.nova-lite-v1:0) or
+# the id of an AWS-defined inference profile
+# (us.anthropic.claude-haiku-4-5-20251001-v1:0). Bedrock sends a call through a
+# profile to one of several regions, and it checks the permission for the
+# profile and for the model in the region that serves the call.
+#
+# A profile id starts with one of the geographic prefixes AWS documents for
+# its inference profiles. Only such an id is looked up, so a plain model id
+# needs no Bedrock permission at plan time. The lookup fails the plan when
+# Bedrock has no profile of that id in aws_region, instead of writing a policy
+# that allows nothing.
+# ponytail: fixed prefix list; a prefix AWS adds later is read as a plain model
+# id, and the Broker's calls are refused until the prefix is added here.
+locals {
+  query_model_is_profile = can(regex("^(global|us|us-gov|eu|apac|jp|au|ca)\\.", var.query_discovery_model))
+}
+
+data "aws_bedrock_inference_profile" "query_model" {
+  count                = var.query_discovery_enabled && local.query_model_is_profile ? 1 : 0
+  inference_profile_id = var.query_discovery_model
+}
+
+locals {
+  query_model_profile = one(data.aws_bedrock_inference_profile.query_model)
+
+  query_model_resources = local.query_model_profile != null ? concat(
+    [local.query_model_profile.inference_profile_arn],
+    local.query_model_profile.models[*].model_arn,
+  ) : ["arn:aws:bedrock:${var.aws_region}::foundation-model/${var.query_discovery_model}"]
+}
+
 resource "aws_iam_user_policy" "broker_model" {
   count = var.query_discovery_enabled ? 1 : 0
   name  = "invoke-query-model"
@@ -51,7 +82,7 @@ resource "aws_iam_user_policy" "broker_model" {
       # The Converse API is authorized as InvokeModel.
       Effect   = "Allow"
       Action   = "bedrock:InvokeModel"
-      Resource = "arn:aws:bedrock:${var.aws_region}::foundation-model/${var.query_discovery_model}"
+      Resource = local.query_model_resources
     }]
   })
 }

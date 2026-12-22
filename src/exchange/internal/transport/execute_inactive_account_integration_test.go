@@ -15,6 +15,7 @@ import (
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/clock"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/sor"
 )
 
@@ -23,8 +24,10 @@ import (
 // DENIAL_REASON_ACCOUNT_INACTIVE before any money is reserved; free content
 // never consults the flag; the flag is read through the production 30-second
 // cache, so an operator's change converges within one lifetime and the SoR is
-// asked at most once per lifetime per account. SoR read errors on the hot path
-// fail open (ADR-021 Follow-up): the transaction proceeds with a warning log.
+// asked at most once per lifetime per account. A SoR read that fails refuses the
+// whole request with unavailable before any money is reserved, and a same-key
+// retry of a request that bought nothing is bought once the SoR answers again
+// (ADR-021, account-check read-error amendment).
 
 // sorControl decorates the in-memory SoR to model the system of record from
 // the OUTSIDE, the way its real backend (a separate database today, a CRM
@@ -84,9 +87,7 @@ func (c *sorControl) setActive(t *testing.T, billingRef string, active bool) {
 // assertPaidItemDeniedNoSideEffects drives one paid item and asserts the full
 // deny-before-Authorize post-condition shared by every billing-ref denial case:
 // the item is denied in-body with DENIAL_REASON_ACCOUNT_INACTIVE and
-// NOTHING happened on the side — no transaction_log row (same tier-2 repo read
-// the sibling negative tests use — no public transaction-read RPC yet), no
-// balance movement, and no billing hold.
+// assertStoppedBeforeAuthorize finds that nothing happened on the side.
 // caseLabel names the denied case in failure messages.
 func assertPaidItemDeniedNoSideEffects(
 	t *testing.T, h *testHarness, rec *recordingAdapter, idem string, offer *forav1.Offer, caseLabel string,
@@ -94,7 +95,20 @@ func assertPaidItemDeniedNoSideEffects(
 	t.Helper()
 	resp, err := executeSingleItem(t, h, idem, offer)
 	assertItemDenied(t, resp, err, forav1.DenialReason_DENIAL_REASON_ACCOUNT_INACTIVE)
-	assertNoTransaction(t, h, derivedTxKey(idem, offer))
+	assertStoppedBeforeAuthorize(t, h, rec, derivedTxKey(idem, offer), caseLabel)
+}
+
+// assertStoppedBeforeAuthorize asserts what a paid item leaves behind when the
+// account check stops it before any money is reserved, whether it was denied
+// in-body or refused with the whole request: no transaction_log row under
+// idempotencyKey (same tier-2 repo read the sibling negative tests use — no
+// public transaction-read RPC yet), no balance movement, and no billing hold.
+// caseLabel names the stopped case in failure messages.
+func assertStoppedBeforeAuthorize(
+	t *testing.T, h *testHarness, rec *recordingAdapter, idempotencyKey, caseLabel string,
+) {
+	t.Helper()
+	assertNoTransaction(t, h, idempotencyKey)
 	assertBalanceUnchanged(t, h)
 	assertNoBillingHold(t, rec, caseLabel)
 }
@@ -212,46 +226,116 @@ func TestExecuteTransaction_ActiveFlagCacheLifecycle(t *testing.T) {
 	assertItemSucceeded(t, reResp, "paid transaction after reactivation")
 }
 
-// TestExecuteTransaction_SorErrorFailsOpen pins the documented error policy
-// (ADR-021 Follow-up): a TRANSIENT SoR read failure on the hot path lets the
-// paid transaction proceed — the ledger still gates spending — and the failure
-// is loud (a warning log line), never silent.
-func TestExecuteTransaction_SorErrorFailsOpen(t *testing.T) {
+// sorOutageCause is the error the SoR returns in the outage tests. Like a real
+// database driver's error it names an address, so the tests can prove that the
+// operator's log carries it and the caller's reply does not.
+const sorOutageCause = "sor is down: dial tcp 10.0.0.9:5432: connection refused"
+
+// sorOutageLeaks are the parts of sorOutageCause that must never reach a caller.
+var sorOutageLeaks = []string{"sor is down", "10.0.0.9"}
+
+// assertRefusedAsSorOutage asserts err is the whole-request refusal a failed SoR
+// read produces: Connect unavailable, the protocol's code for an outcome the
+// caller cannot know, with an ErrorDetail that names the Exchange. Neither the
+// message nor the detail carries anything of the SoR's own error.
+func assertRefusedAsSorOutage(t *testing.T, err error) {
+	t.Helper()
+	assertConnectError(t, err, connect.CodeUnavailable, "temporarily unavailable")
+	detail := testutil.SingleErrorDetail(t, err)
+	assertExchangeDomain(t, detail)
+	for _, leak := range sorOutageLeaks {
+		if strings.Contains(err.Error(), leak) || strings.Contains(detail.GetMessage(), leak) {
+			t.Errorf("the refusal reveals the SoR error (%q): message %q, detail %q",
+				leak, err.Error(), detail.GetMessage())
+		}
+	}
+}
+
+// assertSorOutageLogged asserts the operator's record of a failed SoR read: the
+// exchange.execute_transaction record with event sor_active_check_failed, at
+// WARN, carrying the request_id and the SoR's own error, which the caller's
+// reply leaves out.
+func assertSorOutageLogged(t *testing.T, logs string) {
+	t.Helper()
+	line := findLogRecord(t, logs, "exchange.execute_transaction",
+		func(rec map[string]any) bool { return rec["event"] == "sor_active_check_failed" })
+	if got, _ := line["level"].(string); got != "WARN" {
+		t.Errorf("sor_active_check_failed line level = %q, want WARN (line: %v)", got, line)
+	}
+	if got, _ := line["err"].(string); got != sorOutageCause {
+		t.Errorf("sor_active_check_failed line err = %q, want %q (line: %v)", got, sorOutageCause, line)
+	}
+	if got, _ := line["request_id"].(string); got == "" {
+		t.Errorf("sor_active_check_failed line carries no request_id (line: %v)", line)
+	}
+}
+
+// TestExecuteTransaction_SorErrorFailsClosedThenRetrySucceeds pins the error
+// policy for a SoR read that fails (ADR-021, account-check read-error
+// amendment). The paid purchase is refused as a whole with unavailable before
+// any money is reserved: no transaction row, no hold, no balance movement. The
+// reply carries nothing of the SoR's error; the operator's log line does. Once
+// the SoR answers again, the same request under the same key is bought and
+// charged once. That retry first waits out the bound on a concurrent duplicate,
+// about three seconds, because the refused attempt left its request claim
+// without a finalized answer.
+func TestExecuteTransaction_SorErrorFailsClosedThenRetrySucceeds(t *testing.T) {
 	ctrl := newSorControl()
 	buf := &safeBuffer{}
-	h := newTestHarnessWith(t, harnessOptions{
+	h, rec := newRecordingHarnessWith(t, harnessOptions{
 		sor:    ctrl,
 		logger: slog.New(slog.NewJSONHandler(buf, nil)),
 	})
 	seedCatalog(t, h)
 	offer := discoverFirst(t, h)[0]
+	const key = "tx-sor-down"
 
-	ctrl.failWith(errors.New("sor is down"))
+	ctrl.failWith(errors.New(sorOutageCause))
+	_, err := executeSingleItem(t, h, key, offer)
+	assertRefusedAsSorOutage(t, err)
+	assertStoppedBeforeAuthorize(t, h, rec, derivedTxKey(key, offer), "a paid item whose account check failed")
+	assertSorOutageLogged(t, buf.String())
 
-	resp, err := executeOfferRaw(t, h, offer)
+	ctrl.failWith(nil)
+	resp, err := executeSingleItem(t, h, key, offer)
 	if err != nil {
-		t.Fatalf("paid transaction during a SoR outage: %v (fail open: must proceed)", err)
+		t.Fatalf("same-key retry after the SoR answers again: %v", err)
 	}
-	assertItemSucceeded(t, resp, "paid transaction during a SoR outage (fail open)")
-	if !strings.Contains(buf.String(), "sor_active_check_failed") {
-		t.Error("no sor_active_check_failed warning logged; fail-open must be loud")
-	}
-	// The charge landed normally: the ledger balance check still ran.
-	bal, err := h.billing.GetBalance(h.ctx, h.ledgerSeat(), h.billingRef, harnessCurrency)
-	if err != nil {
-		t.Fatalf("GetBalance: %v", err)
-	}
-	want := mustBillingAmount(t, "9.95", "USD") // 10.00 seed − 0.05 seedCatalog price
-	if bal.Value.Cmp(want.Value) != 0 {
-		t.Errorf("balance after fail-open charge = %s, want 9.95", bal.Value.FloatString(4))
+	assertItemSucceeded(t, resp, "same-key retry after the SoR answers again")
+	assertBillingLifecycle(t, rec, true, 1)
+	want := mustBillingAmount(t, "9.95", "USD") // 10.00 seed − 0.05 seedCatalog price, charged once
+	if got := balanceOf(t, h, h.billingRef); got.Cmp(want.Value) != 0 {
+		t.Errorf("balance after the retry = %s, want 9.95", got.FloatString(4))
 	}
 }
 
-// TestExecuteTransaction_SorAccountMissingDenied pins the fail-CLOSED half of
+// TestExecuteTransaction_SorErrorAfterABoughtItemAnswersUnavailable pins why the
+// refusal is unavailable and not internal. A request's items run one after
+// another, so when a later item's account check fails, an earlier item may
+// already be bought: here the free item comes first and never reads the SoR.
+// The protocol reads unavailable as "the outcome is unknown, retry with the
+// same key"; any other code would tell the caller that nothing was bought. What
+// that retry answers is not pinned here.
+func TestExecuteTransaction_SorErrorAfterABoughtItemAnswersUnavailable(t *testing.T) {
+	ctrl := newSorControl()
+	h, rec := newRecordingHarnessWith(t, harnessOptions{sor: ctrl})
+	paid, free := seedFreePaidUSD(t, h)
+	const key = "tx-sor-down-after-free"
+	c := h.defaultCaller()
+
+	ctrl.failWith(errors.New(sorOutageCause))
+	_, err := executeItems(t, h, key, signedItem(t, c, key, free), signedItem(t, c, key, paid))
+	assertRefusedAsSorOutage(t, err)
+	assertTransactionLogged(t, h.ctx, h, derivedTxKey(key, free))
+	assertStoppedBeforeAuthorize(t, h, rec, derivedTxKey(key, paid),
+		"a paid item whose account check failed after a free item")
+}
+
+// TestExecuteTransaction_SorAccountMissingDenied pins the definitive half of
 // the error policy: an account the SoR definitively does not know (a registered
 // agents row pointing at a ref the SoR lost) is denied like an inactive one —
-// a definitive answer is not an outage, so it never falls into the fail-open
-// branch.
+// a definitive answer is not an outage, so it is never answered with the
+// retryable unavailable.
 func TestExecuteTransaction_SorAccountMissingDenied(t *testing.T) {
 	ctrl := newSorControl()
 	h, rec := newRecordingHarnessWith(t, harnessOptions{sor: ctrl})

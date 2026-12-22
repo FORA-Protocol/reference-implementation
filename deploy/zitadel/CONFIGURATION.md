@@ -29,6 +29,8 @@ The requirements are ordinary, and any provider that follows the standard meets 
 | A **confidential** client | One that authenticates with a client secret. A public browser client will not work. |
 | An exact redirect address | `IDENTITY_AUTH_ISSUER` + `/callback`, matching character for character. |
 | The scopes `openid profile email` | The default. The service needs the developer's identity and email address. |
+| Confirmed email addresses | The provider has confirmed each developer's address — by a code or link it sent there, or because an external provider such as Google vouches for it — and says so in the ID token. The Identity Service refuses a sign-in whose ID token does not say `email_verified: true`, and creates nothing for it. |
+| The email claims in the ID token | `email` and `email_verified` in the ID token itself. The service reads them only from there and never calls the userinfo endpoint. With Zitadel that takes "User Info inside ID Token" on the client (§3). |
 
 **Zitadel is the provider FORA is tested against**, and the rest of this document is
 Zitadel-specific. If you already run an OIDC provider, use it instead —
@@ -224,9 +226,10 @@ for developers.
 
 ### Outbound mail, and why it is also a first-start setting
 
-Self-registration sends a confirmation code, and Zitadel does not treat the account
-as usable until the code is entered. Without a mail provider that code is never
-delivered, so anyone who registers is stuck.
+Self-registration sends a confirmation code, and the sign-in pages of the version
+pinned above, Zitadel's Login V1, do not treat the account as usable until the code is
+entered. Without a mail provider that code is never delivered, so anyone who registers
+is stuck.
 
 **The publisher console makes a mail provider effectively required.** It offers
 sign-in with an email address and password, so a publisher registers themselves,
@@ -236,6 +239,15 @@ and so does the Exchange, so a deployment with no mail provider has publishers
 who can sign in and do nothing. If every account arrives through an external
 provider such as Google, which vouches for the address, no mail provider is
 needed.
+
+**The Identity Service needs confirmed addresses too.** It refuses a developer whose
+address the provider has not confirmed and creates no agent for them, so a developer
+who registers with an email address and a password needs the code as well. Zitadel's
+newer sign-in pages, Login V2, send that code and wait for it only when the login
+container runs with `EMAIL_VERIFICATION=true`. Without it, Login V2 creates the account
+with an unconfirmed address and completes the sign-in, and the Identity Service then
+refuses that developer with a page asking them to confirm the address. If you run
+Login V2, set `EMAIL_VERIFICATION=true` and make sure mail is delivered.
 
 A provider can be configured in two ways, and they behave differently:
 
@@ -284,7 +296,7 @@ addresses:
 | Response type | Code |
 | Redirect address | the identity service: `IDENTITY_AUTH_ISSUER` + `/callback`. The publisher console: `CONSOLE_PUBLIC_ORIGIN` + `/auth/callback`. Exactly, in both cases |
 | Post-logout address | the publisher console only: `CONSOLE_PUBLIC_ORIGIN` + `/signed-out`, exactly. Signing out of the console ends the Zitadel session and Zitadel sends the browser back here; an address that is not registered stops the sign-out on Zitadel's own error page |
-| User Info inside ID Token | **On**. Both services read the person's email address, whether Zitadel has confirmed it (`email_verified`), and their name from the ID token only; neither calls Zitadel's userinfo endpoint. With this setting off, the ID token carries none of the three. The console then treats every address as unconfirmed and refuses its publisher pages, and the identity service records developers without an email address |
+| User Info inside ID Token | **On**. Both services read the person's email address, whether Zitadel has confirmed it (`email_verified`), and their name from the ID token only; neither calls Zitadel's userinfo endpoint. With this setting off, the ID token carries none of the three. The console then treats every address as unconfirmed and refuses its publisher pages, and the Identity Service refuses every developer's sign-in, because a token that does not say the address is confirmed reads as an unconfirmed one |
 | Development mode | **Off** |
 
 Development mode exists so Zitadel will accept a plain `http` address on your own

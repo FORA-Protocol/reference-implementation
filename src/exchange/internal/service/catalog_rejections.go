@@ -62,10 +62,12 @@ type CatalogPushRejection struct {
 	URI    string
 	Reason string
 	// Detail is the human-readable cause behind Reason, when the refusing check
-	// has one: for RejectionReasonInvalidTerms it is the SDK's
-	// RuleViolation.Message — the string every SDK's client-side check reports
-	// for the same finding, so a publisher's pre-check and the Exchange's
-	// refusal read alike. Empty for the other reasons.
+	// has one. This is the one list of the refusals that carry it. For
+	// RejectionReasonInvalidTerms it is the SDK's RuleViolation.Message — the
+	// string every SDK's client-side check reports for the same finding, so a
+	// publisher's pre-check and the Exchange's refusal read alike. For
+	// RejectionReasonInvalidEntry it is set only when the entry holds U+0000,
+	// and it names the field (rejectionDetail). Empty for the other reasons.
 	Detail string
 }
 
@@ -92,10 +94,11 @@ const catalogRejectMsg = "exchange.catalog_push.reject"
 //
 // It carries the machine-readable reason and the URI, which is what an operator
 // needs to place a refusal a publisher is reporting. Detail is carried when the
-// refusing check has one; only the ingest-tier term check does. That check ALSO
-// logs its own line, one gate deeper, because it holds the rule id, the
-// entry-relative path and the offending token — fields this vocabulary does not
-// carry and which are what an operator names the bad value from. The two lines
+// refusing check has one; CatalogPushRejection.Detail lists which do. The
+// ingest-tier term check ALSO logs its own line, one gate deeper, because it
+// holds the rule id, the entry-relative path and the offending token — fields
+// this vocabulary does not carry and which are what an operator names the bad
+// value from. The two lines
 // are not redundant: this one says which entries were refused and why, that one
 // says which value inside a term did it.
 func logRejections(ctx context.Context, rejections []CatalogPushRejection) {

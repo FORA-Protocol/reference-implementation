@@ -59,7 +59,7 @@ sites and have their catalogs filled without your help.
 | Redis | Exchange, Broker | Short-lived shared state: the record of already-accepted request signatures (so the same signed request cannot be replayed), and the Broker's per-agent spending counters. A plain managed Redis with default settings is enough. |
 | TigerBeetle | Exchange only | The financial ledger: agent balances, reservations, settled charges, publisher revenue. There is no managed TigerBeetle service — check the host requirements before planning anything else. |
 | Vault | Identity | Stores the agents' signing keys. |
-| Sign-in provider | Identity, publisher console | Where developers sign in before an agent is created for them, and where publishers sign in to the console. Each of the two services has a client of its own, and with Zitadel each side has an instance of its own: separate accounts, sessions and sign-in pages, so one email address can be a developer and a publisher with two passwords (`deploy/zitadel/CONFIGURATION.md` §3). Any standard OIDC provider works — if you already run one, use it. The console needs the person's email address and whether the provider has confirmed it, in the ID token, and records the name the token carries when it carries one; both services read them only from there (`deploy/zitadel/CONFIGURATION.md` §3). Zitadel is the provider FORA is tested against, and the one the guides set up. |
+| Sign-in provider | Identity, publisher console | Where developers sign in before an agent is created for them, and where publishers sign in to the console. Each of the two services has a client of its own, and with Zitadel each side has an instance of its own: separate accounts, sessions and sign-in pages, so one email address can be a developer and a publisher with two passwords (`deploy/zitadel/CONFIGURATION.md` §3). Any standard OIDC provider works — if you already run one, use it. Both services need the person's email address and whether the provider has confirmed it, in the ID token: the console refuses its publisher pages, and the Identity Service refuses to create an agent, for an address the provider has not confirmed. The console also records the name the token carries when it carries one. Both services read these only from the ID token (`deploy/zitadel/CONFIGURATION.md` §3). Zitadel is the provider FORA is tested against, and the one the guides set up. |
 
 The protocol definition lives in a separate published module — see
 References at the end of this document.
@@ -142,14 +142,16 @@ publisher's label (identity zone `mcp.demo.<your domain>`).
   proxy, every signed request fails while the service still reports
   healthy. (`src/exchange/CONFIGURATION.md` §4,
   `src/broker/CONFIGURATION.md` §4)
-- PostgreSQL connections need TLS when they cross a network. A
-  connection that stays on the database host — a socket, loopback, or a
-  Docker bridge shared with the database container — does not need it.
+- PostgreSQL and Redis connections need TLS when they cross a network.
+  A connection that stays on the store's host — a socket, loopback, or a
+  Docker bridge shared with the store's container — does not need it.
   On a private network you control end to end it is strongly
   recommended. On any path you do not control exclusively, such as a
-  managed database service, it is required, `sslmode=require` at
-  minimum. Nothing in the platform checks this, so the choice is yours.
-  (`deploy/storage/postgres/CONFIGURATION.md` §2.3)
+  managed database or cache service, it is required: `sslmode=require`
+  at minimum for PostgreSQL, the `rediss://` scheme for Redis. Nothing
+  in the platform checks this, so the choice is yours.
+  (`deploy/storage/postgres/CONFIGURATION.md` §2.3,
+  `deploy/storage/redis/DEPLOYMENT.md` §3)
 
 ### 3.4 Accounts and credentials
 
@@ -246,7 +248,7 @@ they need outbound internet access.
 | Publisher console | 8085 (`CONSOLE_ADDR`) | Public internet, through a TLS proxy | Sign-in through the sign-in provider: every publisher page needs a session with a confirmed email address. Health and the key directory are public by design. |
 | Edge worker | 443 on the CDN | Public internet | Verifies signed URLs before serving content. |
 | PostgreSQL | 5432 | Services only | Password. Whether TLS is needed follows the network path (§3.3). |
-| Redis | 6379 | Exchange and Broker only | Password + TLS, both inside `REDIS_URL`. |
+| Redis | 6379 | Broker, and the Exchange if it has `REDIS_URL` | One ACL user per service, with its password inside `REDIS_URL`. Whether TLS is needed follows the network path (§3.3). |
 | TigerBeetle | 3000 | **Exchange only** | **None.** See the rule below. |
 | Vault | 8200 (`VAULT_ADDR`) | Identity service only | Token + TLS. |
 | Zitadel | 443 | Public internet | Its own sign-in. |
@@ -276,12 +278,13 @@ no login. (`src/exchange/DEPLOYMENT.md` §7)
 
 **3. Storage stays private — and still needs credentials.** PostgreSQL,
 Redis, and Vault are never reachable from the public internet, and they
-run with passwords even inside the private network. Redis and Vault run
-with TLS wherever they run, with no same-host exception: Redis holds the
-replay-protection state the platform depends on, and Vault holds agent
-private keys (`deploy/storage/redis/DEPLOYMENT.md` §3,
-`deploy/storage/vault/CONFIGURATION.md` §4). PostgreSQL is the one store
-whose TLS decision follows the network path (§3.3). Vault is the most
+run with passwords even inside the private network. Redis runs with an
+ACL that gives each service its own user and turns off the user that
+needs no password, on a network only its clients join
+(`deploy/storage/redis/CONFIGURATION.md` §8). Vault runs with TLS
+wherever it runs, with no same-host exception: it holds agent private
+keys (`deploy/storage/vault/CONFIGURATION.md` §4). PostgreSQL and Redis
+decide TLS by the network path (§3.3). Vault is the most
 sensitive store in the platform: whoever can read it can act as any
 agent. Treat its access and its backups with the same care
 as a certificate authority. (`deploy/storage/vault/CONFIGURATION.md` §1)
@@ -290,7 +293,8 @@ as a certificate authority. (`deploy/storage/vault/CONFIGURATION.md` §1)
 ports on the VM: 22 (only from the operator's own `/32`), 80
 (certificate issuing and redirect to HTTPS), and 443. Caddy terminates
 TLS on 443 and forwards to the services. No storage port and no admin
-port is open to the internet.
+port is open to the internet. Redis sits on an internal Docker network
+that only the Broker joins, so no other container can reach it.
 
 Two edge rules that fail with no error anywhere when broken
 (`src/edge/DEPLOYMENT.md` §6): the publisher's origin must serve its own

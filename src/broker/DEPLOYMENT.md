@@ -44,7 +44,7 @@ both processes look healthy.
 | What | Where it goes | How to check you have it |
 |---|---|---|
 | A PostgreSQL database and a user that owns it | `BROKER_DSN` | `psql "$BROKER_DSN" -c 'select 1'` |
-| A Redis instance | `REDIS_URL` | `redis-cli -u "$REDIS_URL" ping` → `PONG` |
+| A Redis instance that loads the platform's ACL, and the Broker's user in the URL ([`deploy/storage/redis/CONFIGURATION.md`](../../deploy/storage/redis/CONFIGURATION.md) §8) | `REDIS_URL` | `redis-cli -u "$REDIS_URL" ping` → `PONG` |
 | A public hostname for the Broker, with TLS | `BROKER_DOMAIN` | `curl -sI https://broker.example.com` returns anything but a DNS error |
 | The address of the Exchange you route to | `BROKER_REGISTRY_FILE` (§7) | `curl -s https://exchange.example.com/.well-known/fora.json` returns JSON |
 | A container runtime | — | `docker version` |
@@ -66,7 +66,7 @@ this is the only place this document names one, and every command below reuses
 it:
 
 ```bash
-VERSION=1.3.0
+VERSION=1.4.0
 docker pull ghcr.io/fora-protocol/broker:$VERSION
 ```
 
@@ -205,7 +205,7 @@ services:
       BROKER_DSN: "postgres://fora:${DB_PASSWORD}@db.internal:5432/fora?sslmode=require"
       # Optional; unset means INFO. The start-up check below reads INFO lines.
       BROKER_LOG_LEVEL: "INFO"
-      REDIS_URL: "rediss://:${REDIS_PASSWORD}@cache.internal:6379/0"
+      REDIS_URL: "rediss://broker:${REDIS_BROKER_PASSWORD}@cache.internal:6379/0"
       BROKER_ID: "broker-01"
       BROKER_DOMAIN: "broker.example"
       BROKER_ED25519_SEED: "${BROKER_ED25519_SEED}"

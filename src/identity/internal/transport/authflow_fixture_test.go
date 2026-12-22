@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -102,10 +103,19 @@ type fixedSlug struct{ v string }
 func (s fixedSlug) New() (string, error) { return s.v, nil }
 
 type authFixture struct {
-	srv       *httptest.Server
-	client    *http.Client
-	tokens    *token.Issuer
-	devs      *repo.PgxDeveloperRepo
+	srv    *httptest.Server
+	client *http.Client
+	tokens *token.Issuer
+	devs   *repo.PgxDeveloperRepo
+	// cards arranges the card of a developer who already exists, through the
+	// production repository rather than the routes, for three reasons. A sign-in
+	// through the routes does write a card, but it writes exactly the card a later
+	// refused sign-in must leave alone, so a test arranged that way could not tell a
+	// rewrite from no change. That sign-in then waits out the agent-address budget
+	// (dirready.DefaultBudget, 45 seconds) for the new agent's https address, which
+	// nothing here serves, and answers 503. And no route creates an account with an
+	// unconfirmed address any more, which is the account these tests stand for.
+	cards     *repo.PgxCardRepo
 	up        oidcup.Authenticator
 	subdomain string
 	// drive completes the upstream leg: given the /authorize 302 Location it
@@ -117,9 +127,11 @@ type authFixture struct {
 // authServerOpts tunes the auth server the fixture wires. The zero value drives
 // the everyday flow; the keystore-outage negative overrides keyMount to point
 // custody at a mount that does not exist, so every keystore op fails with
-// keystore.ErrUnavailable.
+// keystore.ErrUnavailable. logger receives the server's log, through the same
+// required Logger field cmd/server fills; nil discards it.
 type authServerOpts struct {
 	keyMount string
+	logger   *slog.Logger
 }
 
 // buildAuthFixture wires the real server through the production composition root
@@ -151,6 +163,10 @@ func buildAuthFixture(
 	// server builds its own repo over the same pool inside app.Build.
 	devs := repo.NewDeveloperRepo(pool)
 	tokens := newTokenIssuer(t)
+	logger := opts.logger
+	if logger == nil {
+		logger = testutil.DiscardLogger()
+	}
 
 	// A deterministic session key keeps the fixture reproducible; the httptest server
 	// is plain http, so the issuer is http and cookies are not Secure (the production
@@ -163,7 +179,7 @@ func buildAuthFixture(
 	handler, _, err := app.Build(app.Config{
 		Pool:         pool,
 		Keys:         store,
-		Logger:       testutil.DiscardLogger(),
+		Logger:       logger,
 		BaseDomain:   baseZone,
 		DirectoryTTL: publisher.DefaultTTL,
 		Clock:        clock.System{},
@@ -191,8 +207,8 @@ func buildAuthFixture(
 	t.Cleanup(srv.Close)
 
 	return &authFixture{
-		srv: srv, client: newFlowClient(true), tokens: tokens, devs: devs, up: up,
-		subdomain: flowSlug + "." + baseZone, drive: drive,
+		srv: srv, client: newFlowClient(true), tokens: tokens, devs: devs, cards: repo.NewCardRepo(pool),
+		up: up, subdomain: flowSlug + "." + baseZone, drive: drive,
 	}
 }
 
@@ -214,7 +230,14 @@ const (
 // answer rather than a lookup that could never find anything.
 func (f *authFixture) noDeveloperProvisioned(t *testing.T) {
 	t.Helper()
-	_, err := f.devs.BySubject(t.Context(), stubUpstreamIssuer, stubUpstreamSubject)
+	f.noDeveloperFor(t, stubUpstreamIssuer, stubUpstreamSubject)
+}
+
+// noDeveloperFor asserts that no developer account exists for the identity
+// (issuer, subject), the key a sign-up of that identity would write its row under.
+func (f *authFixture) noDeveloperFor(t *testing.T, issuer, subject string) {
+	t.Helper()
+	_, err := f.devs.BySubject(t.Context(), issuer, subject)
 	if !errors.Is(err, account.ErrNotFound) {
 		t.Fatalf("looking up the developer a completed flow provisions gave %v, want ErrNotFound "+
 			"— this flow must provision nothing", err)
@@ -227,7 +250,7 @@ func (f *authFixture) noDeveloperProvisioned(t *testing.T) {
 func fakeUpstreamWith() (*fakeUpstream, func(*testing.T, string) (string, string)) {
 	up := &fakeUpstream{claims: oidcup.Claims{
 		Issuer: stubUpstreamIssuer, Subject: stubUpstreamSubject,
-		Email: "dev@acme.example", Name: "Dev One",
+		Email: "dev@acme.example", EmailVerified: true, Name: "Dev One",
 	}}
 	return up, func(*testing.T, string) (string, string) { return "upstream-code", up.state }
 }

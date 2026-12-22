@@ -157,6 +157,12 @@ output "postgres_password" {
   sensitive   = true
 }
 
+output "redis_ops_password" {
+  description = "Generated password for the Redis ops user (full rights), for the Redis runbook's checks and procedures. It is never delivered to the VM: Redis holds only its hash."
+  value       = module.compose_stack.redis_ops_password
+  sensitive   = true
+}
+
 # ── AWS-edge specifics (no staging counterpart) ──────────────────────────────
 
 output "lambda_edge_config" {

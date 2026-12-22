@@ -12,7 +12,6 @@ import (
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 	"google.golang.org/protobuf/proto"
 
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/ingest"
 )
 
@@ -168,10 +167,7 @@ func TestIngest_RefusedSubmissionStopsTheRun(t *testing.T) {
 	report, err := ingest.PushEntries(h.ctx,
 		mustCatalogClient(t, h.server.URL, kid, priv), pushTarget(publisherTenant, kid), entries)
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
-	if violations := testutil.ValidationViolations(t, err); len(violations) != 0 {
-		t.Fatalf("refusal carries %d wire violation(s); want none: the ingest tier refused, not the wire tier",
-			len(violations))
-	}
+	assertNoWireViolation(t, err, "the ingest tier should refuse this push")
 	for _, want := range []string{
 		fmt.Sprintf("submission 2 of 3 (entries %d-%d) refused", bound, 2*bound-1),
 		fmt.Sprintf("entries 0-%d were stored", bound-1),

@@ -135,9 +135,11 @@ instead of `https`, or a different hostname all produce the same failure: sign-i
 here with a redirect-address error, and nothing appears in the Identity Service's logs
 at all, because the request never reaches it.
 
-User Info inside ID Token puts the developer's email address and name into the ID token,
-which is the only place the Identity Service reads them from
-([`CONFIGURATION.md`](CONFIGURATION.md) §3).
+User Info inside ID Token puts the developer's email address, whether Zitadel has
+confirmed it, and their name into the ID token, which is the only place the Identity
+Service reads them from ([`CONFIGURATION.md`](CONFIGURATION.md) §3). Without it every
+developer's sign-in is refused: a token that does not say the address is confirmed
+reads as an unconfirmed one.
 
 Zitadel shows you a client id and a client secret at this point.
 
@@ -204,7 +206,8 @@ Discovery answering is not proof that sign-in works. The redirect address, the c
 secret and the scopes are only tested by a real sign-in, so do one.
 
 1. Have a developer — or you, with a test account — go through the Identity Service's
-   sign-up flow.
+   sign-up flow. Use an account whose email address is confirmed: one that is not ends
+   on a page asking the person to confirm it, and nothing is created.
 2. They should be sent to `https://login.example`, sign in, and be returned to
    `https://id.example/callback`.
 3. Confirm the account was created:

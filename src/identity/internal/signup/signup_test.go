@@ -2,6 +2,7 @@ package signup_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -128,10 +129,11 @@ func newHarness(t *testing.T, slugs ...string) harness {
 }
 
 var claims = oidcup.Claims{
-	Issuer:  "https://zitadel.example",
-	Subject: "user-1",
-	Email:   "dev@acme.example",
-	Name:    "Dev One",
+	Issuer:        "https://zitadel.example",
+	Subject:       "user-1",
+	Email:         "dev@acme.example",
+	EmailVerified: true,
+	Name:          "Dev One",
 }
 
 func TestSignIn_NewDeveloperProvisions(t *testing.T) {
@@ -149,6 +151,9 @@ func TestSignIn_NewDeveloperProvisions(t *testing.T) {
 	card, ok := h.cards.upserts[sub]
 	if !ok || card.ClientURI != "https://"+sub || card.ClientName != "Dev One" {
 		t.Errorf("card = %+v (present=%v), want claims-derived values", card, ok)
+	}
+	if !slices.Equal(card.Contacts, []string{"mailto:dev@acme.example"}) {
+		t.Errorf("card contacts = %q, want the confirmed address as its one mailto contact", card.Contacts)
 	}
 	if len(h.inval.calls) != 1 || h.inval.calls[0] != sub {
 		t.Errorf("invalidate calls = %v, want exactly [%s]", h.inval.calls, sub)

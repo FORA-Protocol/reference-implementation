@@ -361,7 +361,7 @@ func buildBrokerMux(d brokerMuxDeps) (*http.ServeMux, server.Handlers, error) {
 	// The resolver and replay store for the BrokerService surface are
 	// constructed inline from agentResolver and redisCli.
 	brokerResolver := d.agentSig1Resolver()
-	replayStore := replay.NewCoreAdapter(replay.NewStore(d.redisCli, "httpsig:broker:replay:"))
+	replayStore := replay.NewCoreAdapter(replay.NewStore(d.redisCli, rediscli.ReplayKeyPrefix))
 	// Built by the function the integration harness builds it with, so the mount
 	// those tests drive is this mount. It carries the nil-audience refusal too —
 	// the same refusal the Exchange's mounts make, made by the same function:

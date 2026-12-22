@@ -18,18 +18,37 @@ the only way the request can be traced.
 
 ## 1. Overview
 
-Redis holds one class of data that matters: **RFC 9421 replay nonces** — a marker
-per accepted request signature, recording that the signature has been used. "RFC
-9421" is the HTTP Message Signatures standard; the markers are what stop the same
-signed request being sent twice. Every marker expires after five minutes. Both
-the Exchange and the Broker write them, under three namespaces that never overlap
-(§4.1), which is why one instance and one database serve both.
+Redis holds two kinds of data. The first is **RFC 9421 replay nonces** — a
+marker per accepted request signature, recording that the signature has been
+used. "RFC 9421" is the HTTP Message Signatures standard; the markers are what
+stop the same signed request being sent twice. Every marker expires after five
+minutes, and both the Exchange and the Broker write them. The second is the
+Broker's **spend counters**, one per agent per month (§6). The keys sit under
+three namespaces that never overlap (§4.1), which is why one instance and one
+database serve both services.
 
 **Almost every operator instinct about Redis is wrong here.** There is nothing to
 back up (§5), no eviction policy to tune (§4.1), and nothing to shard (§3.3) —
 the data rebuilds itself as traffic arrives, and an empty replay store is a safe
 starting state. The one thing that *really matters*: **all replicas of both
 services must see the same instance**, or the protection silently stops working.
+
+**Running the commands.** The commands in this runbook run as the `ops` user,
+the one user that may run anything (the users are in
+[`CONFIGURATION.md`](CONFIGURATION.md) §8). The services' own users cannot: the
+Broker's, for example, may run only what the Broker needs. Give `redis-cli` the
+`ops` password through `REDISCLI_AUTH`, never `-a`, which puts it in the process
+list:
+
+```bash
+export REDISCLI_AUTH='<the ops password>'
+```
+
+In the Terraform stacks, `terraform output -raw redis_ops_password` prints the
+password. Redis there publishes no port and sits on a network only the Broker
+joins, so run the commands, the `export` included, inside the Redis container
+(`docker compose exec redis sh`), where `redis-cli` needs no host argument.
+Elsewhere, add your instance's `-h`, `-p` and, with TLS, `--tls` to each command.
 
 ---
 
@@ -38,9 +57,9 @@ services must see the same instance**, or the protection silently stops working.
 ### 2.1 Health
 
 ```bash
-redis-cli -u "$REDIS_URL" ping && redis-cli -u "$REDIS_URL" dbsize
-# Expect: PONG, then a small integer. 0 is normal when idle — every key
-# expires after five minutes.
+redis-cli --user ops ping && redis-cli --user ops dbsize
+# Expect: PONG, then a small integer: the replay markers of the last five
+# minutes, plus one spend counter for each agent that resolved offers this month.
 ```
 
 > **`/healthz` on the Exchange and the Broker does not cover Redis.** Both ping
@@ -67,7 +86,7 @@ exactly as it would with Redis, so nothing else will ever tell you.
 **Memory.** Watch resident memory, because nothing limits it (§2.3):
 
 ```bash
-redis-cli -u "$REDIS_URL" info memory | grep -E 'used_memory_rss_human|maxmemory_human'
+redis-cli --user ops info memory | grep -E 'used_memory_rss_human|maxmemory_human'
 # Expect: used_memory_rss_human in the low megabytes; maxmemory_human:0B
 # (0B means no limit is set — see CONFIGURATION.md §4)
 ```
@@ -79,7 +98,7 @@ into whatever monitoring you already run.
 
 | Signal | Severity | First action |
 |---|---|---|
-| `redis-cli ping` fails for 2 minutes | **Wake on-call** | The platform refuses requests rather than letting them through, but the outage **shows up as mass authentication failures, not 503s** — see §3.1. Restore Redis. |
+| `PING` gets no `PONG` for 2 minutes. Send it logged in, as the `health` user may: without a login Redis answers `NOAUTH`, and `redis-cli` still exits with 0. | **Wake on-call** | The platform refuses requests rather than letting them through, but the outage **shows up as mass authentication failures, not 503s** — see §3.1. Restore Redis. |
 | `used_memory_rss` growing steadily and not plateauing | Business hours | No `maxmemory` is set anywhere in the platform, so memory can grow forever until the instance is killed for running out of memory, rather than keys being thrown out early. Confirm keys are expiring (§3.2), then size the instance or set `maxmemory` with `noeviction`. |
 
 ---
@@ -90,8 +109,9 @@ into whatever monitoring you already run.
 
 | Symptom | Why | What to do |
 |---|---|---|
-| **Mass authentication failures with no code change** | Redis is unreachable. The replay check refuses the request rather than letting it through, and the store error is recorded as a *signature* failure — it reaches the client as `CodeUnauthenticated` (HTTP `401`) and is audit-logged with `outcome=signature`. **The outage looks like a key problem.** | **Check Redis before chasing keys.** `redis-cli -u "$REDIS_URL" ping`. |
-| A service refuses to start, error mentions redis | `REDIS_URL` is set but the instance did not answer the start-up ping, or the URL is malformed. | Verify with the commands in [`DEPLOYMENT.md`](DEPLOYMENT.md) §4. |
+| **Mass authentication failures with no code change** | Redis is unreachable. The replay check refuses the request rather than letting it through, and the store error is recorded as a *signature* failure — it reaches the client as `CodeUnauthenticated` (HTTP `401`) and is audit-logged with `outcome=signature`. **The outage looks like a key problem.** | **Check Redis before chasing keys.** `redis-cli --user ops ping`, run as in "Running the commands" (§1), must answer `PONG`. |
+| Requests fail after a Broker upgrade, and `redis-cli --user ops acl log` lists refusals for the `broker` user | The ACL refuses a command the Broker sends: the ACL file is older than the Broker, or was changed by hand. A refused replay check fails the request like a Redis outage does. | Load the ACL file from the same release as the Broker ([`CONFIGURATION.md`](CONFIGURATION.md) §8), then restart Redis. |
+| A service refuses to start, error mentions redis | `REDIS_URL` is set but the instance did not answer the start-up ping, the URL is malformed, or the login is refused: `NOAUTH` means the URL has no user, `WRONGPASS` a wrong user or password. | Verify with the commands in [`DEPLOYMENT.md`](DEPLOYMENT.md) §4. |
 | Replay rejections behave oddly after a restart — signatures accepted that were used moments before | Expected when `REDIS_URL` is unset: the per-process store is discarded with the process. | Set `REDIS_URL`. Confirm with §3.2. |
 | **The same signed request succeeds against two different replicas** | `REDIS_URL` is unset on that service, so each process has its own store and neither knows what the other has seen. The boot log said so once (§2.2) and nothing has repeated it since. Note the Exchange is **not** given `REDIS_URL` in any compose file in this repository. | Set `REDIS_URL` on every replica of both services, pointing at the **same** instance. |
 | A relay route returns `500` instead of `401` during a Redis outage | The Broker's two hand-written relay routes treat a store error as internal rather than as a signature failure. Same root cause, different code. | Same fix — restore Redis. |
@@ -103,15 +123,15 @@ against memory growing forever. Run within five minutes of live traffic, or the
 keys will already have gone:
 
 ```bash
-redis-cli -u "$REDIS_URL" --scan --pattern 'httpsig:*' | cut -d: -f1-4 | sort | uniq -c
+redis-cli --user ops --scan --pattern 'httpsig:*' | cut -d: -f1-4 | sort | uniq -c
 # Expect: counts under the prefixes carrying traffic — httpsig:exchange:replay
 # and httpsig:broker:replay
 
-redis-cli -u "$REDIS_URL" --scan --pattern 'budget:*' | wc -l
-# Expect: 0 — those keys are never written (§6)
+redis-cli --user ops --scan --pattern 'budget:*' | wc -l
+# Expect: one key for each agent that resolved offers this month (§6)
 
-redis-cli -u "$REDIS_URL" --scan --pattern 'httpsig:*' | head -1 | \
-  xargs -I{} redis-cli -u "$REDIS_URL" ttl {}
+redis-cli --user ops --scan --pattern 'httpsig:*' | head -1 | \
+  xargs -I{} redis-cli --user ops ttl {}
 # Expect: an integer between 1 and 300 (seconds). -1 would mean no TTL was set.
 ```
 
@@ -154,23 +174,32 @@ environment variable, no config file, no runtime setting.
 **Flushing the instance.**
 
 ```bash
-redis-cli -u "$REDIS_URL" flushall
+redis-cli --user ops flushall
 # Expect: OK
 ```
 
-The cost is **a five-minute replay window and nothing else**: for the next five
-minutes, a signature captured just before the flush could be replayed. No request
-fails, no state is lost, no service needs restarting.
+The cost is **a five-minute replay window and this month's spend counters**: for
+the next five minutes, a signature captured just before the flush could be
+replayed, and every agent's spend count for the month starts again from zero
+(§6). No request fails, and no service needs restarting.
 
-**Changing the password or moving the instance.** Authentication and TLS are part
-of `REDIS_URL`; there is no separate variable for either. Update the URL on
-the Exchange and every Broker replica and restart them — it is read only at boot.
+**Changing a password or moving the instance.** A service's login and TLS are
+part of its `REDIS_URL`; there is no separate variable for either. Change the
+hash in the ACL file and the password in that service's URL together, then
+restart Redis and every replica of the service — the URL is read only at boot.
+In the Terraform stacks, replace the user's generated password and apply, which
+renders both again; for the Broker's:
+`terraform apply -replace=module.compose_stack.random_password.redis_broker`.
+The apply only renders the files. The new password is in force once they are
+on the host and Redis and the service have restarted. In the staging and demo
+stacks, the same apply does that, because it replaces the VM. Until then the
+old password keeps working, so a leaked password stays usable until then.
 
 **Memory limit.** Nothing in the platform sets one. If you set a `maxmemory`, pair
 it with `noeviction`:
 
 ```bash
-redis-cli -u "$REDIS_URL" config set maxmemory-policy noeviction
+redis-cli --user ops config set maxmemory-policy noeviction
 # Expect: OK
 ```
 
@@ -205,29 +234,35 @@ needed afterwards — both reconnect on their own. Deploy a specific tag, never
 **Backup is not required. There is nothing to back up, and no restore procedure
 exists because none is needed.**
 
-Every key Redis holds for this platform is a replay nonce with a five-minute
-lifetime, and it rebuilds itself as traffic arrives — each is simply a record
-that a signature was seen, re-created the next time a caller signs a request.
-(The `budget:` counters, at 35 days, would be the one longer-lived class of data,
-but they are never written — §6.)
+Almost every key Redis holds for this platform is a replay nonce with a
+five-minute lifetime, and it rebuilds itself as traffic arrives — each is simply
+a record that a signature was seen, re-created the next time a caller signs a
+request. The one longer-lived class is the Broker's `budget:` counters, one per
+agent per month (§6).
 
 **An empty replay store is a safe starting state.** A fresh, empty instance can
 only allow a replay of a signature created in the preceding five minutes; older
-signatures are refused on their own expiry, independently of Redis. The whole
-cost of losing this data is a five-minute replay window. That is all of it.
+signatures are refused on their own expiry, independently of Redis. Losing the
+data therefore costs a five-minute replay window, and restarts every agent's
+spend count for the month, which loosens only the Broker's discovery-side budget
+check, never billing.
 
 This is why [`DEPLOYMENT.md`](DEPLOYMENT.md) §3 turns persistence off, and why
-both compose files in this repository run Redis with `--save ""` and no volume.
+the development and e2e compose files run Redis with `--save ""` and no data
+volume.
+The Terraform stacks' Redis takes a snapshot to a volume every 60 seconds, so a
+restart there keeps the counters; a crash loses at most the last minute of
+changes.
 
 ---
 
 ## 6. Limitations
 
-- **The budget counters are never written.** The Broker checks an agent's period
-  budget before returning offers but never records spend against it, so no
-  `budget:` key is ever created and the monthly cap is really a per-request price
-  ceiling. Deliberate: the Exchange is the only component that charges money, and
-  recording spend here too would double-count.
+- **The budget counters are a check on discovery, not a billing record.** On each
+  admitted `Resolve` the Broker adds the winning offer's value to the agent's
+  counter for the month, and when the agent declares a budget it refuses a
+  `Resolve` whose winning offer would take the counter past it. The Exchange is
+  the only component that charges money; the counters never move money.
 - **There is no Redis-backed discovery cache.** The publisher-manifest cache is
   per-process and in-memory; it is not shared between replicas and does not
   survive a restart.

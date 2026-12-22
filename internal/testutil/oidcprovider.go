@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/coreos/go-oidc/v3/oidc/oidctest"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/oidcup"
 )
 
 // OIDCProvider is a login provider for tests that run the real OIDC client
@@ -128,20 +131,111 @@ func (p *OIDCProvider) Claims(now time.Time, audience, subject, nonce string) ID
 	}
 }
 
-// Sign returns claims as an ID token signed with key under keyID: the
-// provider's own key, or one it never published.
+// SignOmitting returns claims as an ID token signed with key under keyID (the
+// provider's own key, or one it never published), with the members named in
+// omit left out of the token. That is how a provider leaves out a claim it was
+// not set up to send. Zitadel, for one, puts neither email nor email_verified
+// in the ID token unless the client has "User Info inside ID Token" turned on,
+// so a token without them is one a real deployment can issue.
 //
-// It takes no testing.TB because its natural caller is an Answer callback,
-// which runs on the server's goroutine, where a test may not stop. Claims hold
-// strings, numbers and a bool only, so marshalling them cannot fail; like
+// When omit is empty, the token carries the claims as json.Marshal writes
+// them. Otherwise its members are re-encoded through a map, which keeps every
+// value, numbers included, and changes only the order of the members, which a
+// JWT does not depend on.
+//
+// It takes no testing.TB because it runs inside an Answer callback, such as
+// the one Issuing returns, and the token endpoint calls that callback on the
+// server's goroutine, where a test may not stop. The claims hold only strings,
+// numbers and a bool, so marshalling them cannot fail; like
 // oidctest.SignIDToken, it panics if it ever does, and net/http turns the
 // panic into a failed token exchange.
-func (p *OIDCProvider) Sign(key *rsa.PrivateKey, keyID string, claims IDTokenClaims) string {
+func (p *OIDCProvider) SignOmitting(key *rsa.PrivateKey, keyID string, claims IDTokenClaims, omit ...string) string {
 	raw, err := json.Marshal(claims)
 	if err != nil {
 		panic("testutil: id token claims: " + err.Error())
 	}
+	if len(omit) > 0 {
+		raw = withoutMembers(raw, omit)
+	}
 	return oidctest.SignIDToken(key, keyID, oidc.RS256, string(raw))
+}
+
+// withoutMembers returns the JSON object raw with the named members removed.
+// raw is what json.Marshal made of IDTokenClaims, so decoding it cannot fail;
+// it panics if it ever does, for the reason SignOmitting gives.
+func withoutMembers(raw []byte, omit []string) []byte {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var members map[string]any
+	if err := dec.Decode(&members); err != nil {
+		panic("testutil: id token claims: " + err.Error())
+	}
+	for _, name := range omit {
+		delete(members, name)
+	}
+	out, err := json.Marshal(members)
+	if err != nil {
+		panic("testutil: id token claims: " + err.Error())
+	}
+	return out
+}
+
+// TokenSpec is the ID token the provider issues for a sign-in: the claims Claims
+// makes for Audience and Subject at Now, with the address and the name a test
+// chooses. EmailVerified false is written into the token as false; leaving the
+// claim out is Omit's job.
+//
+// Change edits the claims last, for a token a test makes wrong on purpose:
+// another issuer, audience, nonce or authorized party. Key signs the token; nil
+// means the provider's own key, the one its key set publishes. Omit names the
+// members left out of the token, as SignOmitting leaves them out.
+type TokenSpec struct {
+	Now               time.Time
+	Audience, Subject string
+	Email             string
+	EmailVerified     bool
+	Name              string
+	Change            func(*IDTokenClaims)
+	Key               *rsa.PrivateKey
+	Omit              []string
+}
+
+// Issuing returns the Answer callback that answers every sign-in with spec's
+// token, carrying the nonce of the sign-in it ends. A test states only what its
+// token says; how a token is built and signed is written here once.
+func (p *OIDCProvider) Issuing(spec TokenSpec) func(nonce string) string {
+	return func(nonce string) string {
+		claims := p.Claims(spec.Now, spec.Audience, spec.Subject, nonce)
+		claims.Email, claims.EmailVerified, claims.Name = spec.Email, spec.EmailVerified, spec.Name
+		if spec.Change != nil {
+			spec.Change(&claims)
+		}
+		key := spec.Key
+		if key == nil {
+			key = p.Key
+		}
+		return p.SignOmitting(key, p.KeyID, claims, spec.Omit...)
+	}
+}
+
+// clientSecret is the secret ClientFor's clients present. The provider checks
+// no client secret, so any value works, and oidcup.New refuses to build a
+// client without one.
+const clientSecret = "test-client-secret"
+
+// ClientFor registers redirectURL with the provider and returns the real OIDC
+// client for clientID, built with oidcup.New, as the services build theirs at
+// start-up. It stops the test if the client cannot be built.
+func (p *OIDCProvider) ClientFor(tb testing.TB, clientID, redirectURL string) *oidcup.Zitadel {
+	tb.Helper()
+	p.Register(redirectURL)
+	client, err := oidcup.New(tb.Context(), oidcup.Config{
+		Issuer: p.URL, ClientID: clientID, ClientSecret: clientSecret, RedirectURL: redirectURL,
+	})
+	if err != nil {
+		tb.Fatalf("oidc client %q for the test provider: %v", clientID, err)
+	}
+	return client
 }
 
 // authorize remembers the request's nonce and sends the browser back to the

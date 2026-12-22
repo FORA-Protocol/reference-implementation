@@ -141,35 +141,43 @@ func (s *ExchangeService) resolveBilling(
 // asked at most once per cache lifetime per account and an operator's change
 // takes effect within one lifetime.
 //
-// Error policy (ADR-021 Follow-up): definitive answers fail closed — a
-// known-but-switched-off account and an account the SoR does not know are both
-// denied in-body with DENIAL_REASON_ACCOUNT_INACTIVE. Transient read
-// errors fail open — the transaction proceeds with a warning log, because the
-// ledger balance check still bounds spending, a SoR outage must not stop every
-// paid transaction, and the cache never stores errors, so enforcement resumes
-// the moment the SoR answers again.
+// Error policy (ADR-021, account-check read-error amendment): the purchase goes
+// ahead only on a read that succeeds and says active. A definitive "no" — a
+// known-but-switched-off account, or an account the SoR does not know — is
+// denied in-body with DENIAL_REASON_ACCOUNT_INACTIVE. A read that fails refuses
+// the whole request with unavailable, so a failed read never lets a purchase
+// through. Unavailable and not internal: a request's items run one after
+// another, so an earlier item may already be bought, and the protocol reads
+// unavailable as "the outcome is unknown, retry with the same key". Only when
+// nothing was bought before the check failed does a same-key retry run the
+// purchase again; a request that had already bought an item is a purchase cut
+// off midway, which a same-key retry does not resume. The reply names nothing
+// of the SoR's error, which can carry internal addresses; the cause goes to the
+// operator's log instead. The cache never stores errors, so the first read after
+// the SoR recovers lets purchases through again.
 func (s *ExchangeService) checkAccountActive(ctx context.Context, billingRef string) error {
 	active, err := s.sor.IsActive(ctx, billingRef)
 	switch {
+	case err == nil && active:
+		return nil
+	case err == nil:
+		return exchange.Newf(exchange.KindAccountInactive,
+			"account is switched off: contact the operator to turn it back on")
 	case errors.Is(err, sor.ErrAccountNotFound):
 		return exchange.Wrap(exchange.KindAccountInactive, err,
 			"no billing account found for this agent: contact the operator")
-	case err != nil:
-		// Transient-only bucket (SoR unreachable, timing out). A definitive
+	default:
+		// The SoR could not answer (unreachable, timing out). A definitive
 		// negative answer must be classified above, next to ErrAccountNotFound,
-		// so it fails closed instead of sliding into this fail-open arm.
-		// The message is the op name and the condition lives in the "event"
-		// attr, sharing logOutcome's greppable style: an operator following a
-		// transaction's log stream by message sees the fail-open events too.
+		// so it keeps its ACCOUNT_INACTIVE denial instead of becoming this
+		// retryable refusal. The log message is the op name and the condition
+		// lives in the "event" attr, sharing logOutcome's greppable style: an
+		// operator following a transaction's log stream by message sees these
+		// refusals too.
 		reqctx.FromContext(ctx).WarnContext(ctx, "exchange.execute_transaction",
 			"event", "sor_active_check_failed",
 			"err", err.Error())
-		return nil
-	case !active:
-		return exchange.Newf(exchange.KindAccountInactive,
-			"account is switched off: contact the operator to turn it back on")
-	default:
-		return nil
+		return exchange.Newf(exchange.KindUnavailable, "the account check is temporarily unavailable")
 	}
 }
 

@@ -399,7 +399,8 @@ requirement that `ext` and attestation `claims` are objects.
   hard rejection. An unregistered bare **restriction** token is only a warning, returned in
   the response, because that vocabulary is open and forward-compatible.
 - *Authorization and identity*. Each offending entry gets a machine-readable reason, and
-  the failed push reports them as `uri (reason)` pairs:
+  the failed push reports them as `uri (reason)` pairs, or `uri (reason: detail)` when the
+  check names the cause:
 
 | Reason | Meaning |
 |---|---|
@@ -412,7 +413,7 @@ requirement that `ext` and attestation `claims` are objects.
 | `publisher_manifest_version_refused` | The publisher's `/.well-known/fora.json` carries a document `ver` this Exchange does not accept — another major, or none. The Exchange reads major 1 and any minor of it. |
 | `invalid_license_terms` | A term failed a per-line check: an unregistered metering token, or a restriction naming one token as both permitted and prohibited after canonicalisation. |
 | `uri_owned_by_other_resource` | The URI already belongs to a different catalog row, or two entries in this push claim it under different keys. |
-| `invalid_entry` | The entry would not convert for storage — a missing `domain` or `path`; a `domain` and `path` that, joined, do not parse as a URL, carry userinfo, or name a host other than `domain`; or terms that will not marshal. A `%` in a `path` must start a two-hex-digit escape: write a literal percent sign as `%25`. |
+| `invalid_entry` | The entry would not convert for storage — a text value anywhere in the line that holds U+0000 (NUL), which the catalog cannot store; a missing `domain` or `path`; a `domain` and `path` that, joined, do not parse as a URL, carry userinfo, or name a host other than `domain`; or terms that will not marshal. The U+0000 refusal names the field: `invalid_entry: title contains the NUL character U+0000, which the catalog cannot store`. Other control characters are stored as sent. A `%` in a `path` must start a two-hex-digit escape: write a literal percent sign as `%25`. |
 
 Any one of these voids the whole SUBMISSION — every line sent in the same request, which
 is the whole feed unless it needed more than one. The reasons name every offending entry
@@ -440,6 +441,10 @@ Each of these is a decision, not an oversight.
 - **Stateful server gates** — tenant resolution, caller signature, contributor
   authorization, the resource-owner payee, URI ownership across tenants, and the
   per-submission all-or-nothing rule. These depend on Exchange state, not on the line.
+- **U+0000 (NUL) in a text value.** The protocol and the SDK accept it in every field they
+  give no pattern, such as `title`, `content_id` and `ext`, so the schema accepts it too.
+  This Exchange's catalog cannot store it, so the Exchange refuses the line as
+  `invalid_entry` and names the field.
 - **`unit` on a `free` or `flat` term.** The ingester silently ignores it rather than
   refusing the line, so the schema permits it too. It has no effect.
 - **Leading and trailing whitespace** around a case-insensitive enum value. The mapper
@@ -461,8 +466,8 @@ Everything else in the "Where each rule is enforced" list above **is** checked h
 to the per-token length and character rules and the envelope's own bounds — the host shape
 of `domain`, the leading slash and forbidden characters in `path`, the length cap on every
 optional scalar, the non-negative counts, and the cap on each list. A line this schema
-accepts can still be refused for a registry-membership or a stateful reason, but not for a
-shape reason.
+accepts can still be refused for a registry-membership or a stateful reason, or for U+0000
+in a text value (above), but not for any other shape reason.
 
 That is asserted rather than claimed: one corpus of envelope violations is driven through
 both this schema and the SDK's own `ValidateResourceEntry`, and each line has to be refused

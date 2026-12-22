@@ -213,10 +213,7 @@ func assertIngestTierRefusal(
 			entry.GetDomain(), c.publisherDom)
 	}
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
-	if violations := testutil.ValidationViolations(t, err); len(violations) != 0 {
-		t.Fatalf("the wire tier attached %d violation(s) to what the corpus records as an ingest-tier refusal: %v",
-			len(violations), err)
-	}
+	assertNoWireViolation(t, err, "the corpus records this as an ingest-tier refusal")
 	assertIngestRefusal(t, c.pushHarness, entry.GetPath(), err,
 		ingestRefusal{rule: want.Rule, path: want.Path, token: want.Token, detail: want.Message})
 	assertOfferCount(t, c.pushHarness, catalogURIOf(entry), 0)

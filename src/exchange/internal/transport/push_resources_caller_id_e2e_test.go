@@ -10,6 +10,8 @@ import (
 
 	connect "connectrpc.com/connect"
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/agentid/agentidtest"
 )
 
 // The caller_id spellings a catalog push may carry, on both sides of the
@@ -169,4 +171,40 @@ func TestPushResources_CallerIDNamingNoHostIsInvalidArgument(t *testing.T) {
 	if got := discoverOfferCount(t, h, "https://"+h.publisherDom+"/articles/nohost"); got != 0 {
 		t.Fatalf("offers = %d, want 0 — the entry landed despite a refused caller_id", got)
 	}
+}
+
+// TestPushResources_UnsignedCallerIDNamingNoHostIsRefusedBeforeTheSignatureCheck
+// sends the shared corpus of non-hosts with no signature at all. caller_id selects
+// the key a push is verified with, so the Exchange reads it as a host name before it
+// can check any signature, and a caller that never authenticates reaches that step.
+// If an over-long label passed there, one request could take seconds of CPU, because
+// the cost of converting a label grows with the square of its length.
+//
+// The code proves the order of the two checks: an unsigned push whose caller_id does
+// name a host is refused as Unauthenticated instead.
+func TestPushResources_UnsignedCallerIDNamingNoHostIsRefusedBeforeTheSignatureCheck(t *testing.T) {
+	h := newPushHarness(t)
+	const path = "/articles/unsigned-nohost"
+	for _, tc := range agentidtest.NonHostValues() {
+		t.Run(tc.Name, func(t *testing.T) {
+			_, err := h.unsignedCat.PushResources(
+				h.ctx,
+				connect.NewRequest(newPushRequest(h.tenantID, tc.Value, []*forav1.ResourceEntry{{
+					Domain: h.publisherDom, Path: path,
+					Terms: []*forav1.LicenseTerm{seedPricedTerm()},
+				}})),
+			)
+			assertConnectCode(t, err, connect.CodeInvalidArgument)
+			assertCatalogRejectionField(t, err, "caller_id")
+			line := findLogRecord(t, h.logs.String(), "catalog caller_id is not a host",
+				func(rec map[string]any) bool { return rec["caller_id"] == tc.Value })
+			if got, _ := line["level"].(string); got != "WARN" {
+				t.Errorf("refusal line level = %q, want WARN", got)
+			}
+			if got, _ := line["request_id"].(string); got == "" {
+				t.Error("refusal line carries no request_id")
+			}
+		})
+	}
+	assertOfferCount(t, h, "https://"+h.publisherDom+path, 0)
 }

@@ -5,33 +5,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/structpb"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 )
 
-// repoRoot resolves the repository root (the dir holding go.mod) by anchoring on
-// this source file (runtime.Caller) and walking up. Anchoring on the source —
-// not the cwd — keeps the helpers robust to which package's test is running when
-// a render slice consumes the oracle.
+// repoRoot resolves the repository root. testutil.RepoRoot anchors on its own
+// source file, not the cwd, so the helpers do not depend on which package's
+// test is running when a render slice consumes the oracle.
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	_, self, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	dir := filepath.Dir(self)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("repo root (go.mod) not found above " + self)
-		}
-		dir = parent
-	}
+	return testutil.RepoRoot(t)
 }
 
 // canonicalDir resolves deploy/fixtures/comp/canonical (the vendored examples).

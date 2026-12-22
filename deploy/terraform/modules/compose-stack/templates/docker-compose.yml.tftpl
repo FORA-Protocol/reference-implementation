@@ -34,14 +34,25 @@ services:
       retries: 20
 
 %{ endif ~}
+  # Redis loads the ACL rendered from deploy/storage/redis/users.acl.template:
+  # a client that does not log in can run nothing, and each user may run only
+  # what its role needs. It is on redis-net alone, which only the Broker joins.
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning", "--aclfile", "/etc/redis/users.acl"]
+    environment:
+      # The healthcheck's login. The health user may only PING.
+      REDISCLI_AUTH: "${redis_health_password}"
     volumes:
       - redisdata:/data
+      - /opt/fora/redis/users.acl:/etc/redis/users.acl:ro
+    networks:
+      - redis-net
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # redis-cli exits with 0 even when the login fails, so the check reads
+      # the reply instead of trusting the exit code.
+      test: ["CMD-SHELL", "redis-cli --user health ping | grep -qx PONG"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -309,7 +320,7 @@ services:
     restart: unless-stopped
     environment:
       BROKER_DSN: "${database_dsns.fora}"
-      REDIS_URL: "redis://redis:6379/0"
+      REDIS_URL: "redis://broker:${redis_broker_password}@redis:6379/0"
       BROKER_ADDR: ":8082"
       BROKER_ID: "${broker_id}"
       BROKER_DOMAIN: "${broker_hostname}"
@@ -398,6 +409,10 @@ services:
 %{ if external_database ~}
       - /opt/fora/database/ca.pem:/db-ca/ca.pem:ro
 %{ endif ~}
+    # default for everything else; redis-net is the only way to Redis.
+    networks:
+      - default
+      - redis-net
     # Same distroless-image constraint as the exchange: the binary is the probe.
     healthcheck:
       test: ["CMD", "/broker", "healthcheck"]
@@ -976,6 +991,12 @@ networks:
     ipam:
       config:
         - subnet: ${network_subnet}
+  # Only Redis and the Broker join it, so no container on another Docker
+  # network can reach Redis. The host itself can, and so can a container on
+  # the host's network (Vault in server mode); the ACL refuses any client that
+  # does not log in. internal: the network has no route out of the host either.
+  redis-net:
+    internal: true
 
 volumes:
 %{ if !external_database ~}

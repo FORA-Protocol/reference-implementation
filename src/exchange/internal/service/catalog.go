@@ -226,10 +226,10 @@ func (s *CatalogService) pushResources(
 	// tiers before this point: the wire tier (the protovalidate interceptor —
 	// term shape and cross-field rules, refused before this method runs) and
 	// the ingest tier (the SDK helpers, in classifyEntry, over canonicalized
-	// terms). The gates the Exchange owns — contributor authorization,
-	// resource-owner attestation, site and listing registration, URI ownership —
-	// run in the same per-entry chain, and this refusal of the whole set is the
-	// Exchange's.
+	// terms). The gates the Exchange owns — the conversion for storage,
+	// contributor authorization, resource-owner attestation, site and listing
+	// registration, URI ownership — run in the same per-entry chain, and this
+	// refusal of the whole set is the Exchange's.
 	if len(rejections) > 0 {
 		return nil, exchange.Newf(exchange.KindInvalidRequest,
 			"push rejected, nothing persisted; fix and resubmit: %s", formatRejections(rejections))
@@ -391,9 +391,10 @@ func (s *CatalogService) resolveSeat(ctx context.Context) (repo.Tenant, error) {
 //
 // Chain order: token canonicalization (the SDK's NormalizeResourceEntry, in
 // place); the seat check against any caller-supplied tenant_id; proto→repo
-// conversion with a seat-scoped resource_id, which refuses an entry whose
-// joined URI would name a host other than its domain (authorityIsDomain); the
-// site lookup, which refuses an unregistered domain; contributor authorization
+// conversion with a seat-scoped resource_id, which refuses an entry holding
+// U+0000 in any text value (unstorableTextError) and an entry whose joined URI
+// would name a host other than its domain (authorityIsDomain); the site
+// lookup, which refuses an unregistered domain; contributor authorization
 // (Gate 2) and resource-owner attestation, both read off the site's manifest;
 // the remaining registration gates, which check that the attested payee is the
 // one the site is registered under and that this seat lists the site as active;
@@ -437,7 +438,9 @@ func (s *CatalogService) classifyEntry(
 	entry, err := entryFromProto(seat.ID, e)
 	if err != nil {
 		// A malformed entry drops as a per-entry rejection, not a batch abort.
+		// It carries the refusal's detail when the caller may read one.
 		rej := reject(uriFromEntry(e), RejectionReasonInvalidEntry)
+		rej.Detail = rejectionDetail(err)
 		return repo.CatalogEntry{}, rej, nil, nil //nolint:nilerr // err->rejection
 	}
 	// The site comes from the URI that was just materialized, through the same

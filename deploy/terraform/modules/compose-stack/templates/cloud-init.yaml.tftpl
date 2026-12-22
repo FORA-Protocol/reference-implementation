@@ -40,6 +40,12 @@ write_files:
     permissions: "0644"
     content: |
       ${indent(6, caddyfile)}
+  # The Redis ACL. It holds password hashes only, and the redis user inside
+  # the container must be able to read it.
+  - path: /opt/fora/redis/users.acl
+    permissions: "0644"
+    content: |
+      ${indent(6, redis_acl)}
 %{ if !external_database ~}
   - path: /opt/fora/init-sql/10-create-exchange-dbs.sql
     permissions: "0644"

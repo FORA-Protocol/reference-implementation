@@ -214,6 +214,16 @@ x-broker-env: &broker-env
 # node holds fixture documents, publishes no port and lives as long as the stack.
 x-es-password: &es-password "e2e-elastic-throwaway"
 
+# The Redis logins, test-only literals like the Elasticsearch password above.
+# redis-acl fills the shared ACL template with their hashes; the Brokers log in
+# as broker, with this password repeated in their REDIS_URL (if the two ever
+# differ, the Brokers cannot log in and the stack does not come up); the
+# healthcheck logs in as health. Nothing in the stack logs in as ops: the user
+# is there because the template defines it, as in the deployed stacks.
+x-redis-broker-password: &redis-broker-password "e2e-redis-broker-throwaway"
+x-redis-health-password: &redis-health-password "e2e-redis-health-throwaway"
+x-redis-ops-password: &redis-ops-password "e2e-redis-ops-throwaway"
+
 # A throwaway Postgres cluster, as one unit. `make e2e-down` runs `down -v` and
 # every stack-up re-inits from scratch, so nothing in PGDATA has to survive.
 # Keeping the data directory in RAM with the durability work switched off takes
@@ -391,12 +401,55 @@ services:
       # TCP keeps the container unhealthy until it actually accepts app connections.
       test: ["CMD-SHELL", "pg_isready -U fora -d fora -h 127.0.0.1"]
 
+  # Renders deploy/storage/redis/users.acl.template, the ACL the deployed
+  # stacks render with Terraform, with this stack's throwaway passwords, so the
+  # Brokers run under the production rules. Each password slot becomes the
+  # SHA-256 of its user's password. A slot left unfilled fails here, and Redis
+  # would refuse the file anyway.
+  redis-acl:
+    image: alpine:3.20
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        hash() { printf '%s' "$$1" | sha256sum | cut -d' ' -f1; }
+        sed -e "s/@BROKER_PASSWORD_SHA256@/$$(hash "$$REDIS_BROKER_PASSWORD")/" \
+            -e "s/@HEALTH_PASSWORD_SHA256@/$$(hash "$$REDIS_HEALTH_PASSWORD")/" \
+            -e "s/@OPS_PASSWORD_SHA256@/$$(hash "$$REDIS_OPS_PASSWORD")/" \
+            /template/users.acl.template > /acl/users.acl
+        if grep -q '@[A-Z_]*_SHA256@' /acl/users.acl; then
+          echo "redis-acl: a password slot in users.acl is still unfilled" >&2
+          exit 1
+        fi
+    environment:
+      REDIS_BROKER_PASSWORD: *redis-broker-password
+      REDIS_HEALTH_PASSWORD: *redis-health-password
+      REDIS_OPS_PASSWORD: *redis-ops-password
+    volumes:
+      - ./deploy/storage/redis/users.acl.template:/template/users.acl.template:ro
+      - redis-acl:/acl
+
+  # The ACL file and the healthcheck are the deployed stacks' (the
+  # compose-stack module): a client that does not log in can run nothing.
+  # Unlike there, Redis stays on the stack's network. Another network would
+  # take a subnet from Docker's private address pools, which every e2e stack on
+  # the machine shares, and the module's own tests check the deployed layout.
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--loglevel", "warning"]
+    command: ["redis-server", "--save", "", "--loglevel", "warning", "--aclfile", "/etc/redis/users.acl"]
+    environment:
+      REDISCLI_AUTH: *redis-health-password
+    volumes:
+      - redis-acl:/etc/redis:ro
+    depends_on:
+      redis-acl:
+        condition: service_completed_successfully
     healthcheck:
       <<: *health-timing
-      test: ["CMD", "redis-cli", "ping"]
+      # redis-cli exits with 0 even when the login fails, so the check reads
+      # the reply.
+      test: ["CMD-SHELL", "redis-cli --user health ping | grep -qx PONG"]
 
   publisher:
     image: nginx:alpine
@@ -1201,7 +1254,7 @@ services:
     environment:
       <<: *broker-env
       BROKER_DSN: "postgres://fora:fora@postgres:5432/fora?sslmode=disable"
-      REDIS_URL: "redis://redis:6379/0"
+      REDIS_URL: "redis://broker:e2e-redis-broker-throwaway@redis:6379/0"
       BROKER_ID: "broker-e2e"
       BROKER_DOMAIN: "broker:8082"
       # The https origin every request the Broker signs names as its
@@ -1378,7 +1431,7 @@ services:
     environment:
       <<: *broker-env
       BROKER_DSN: "postgres://fora:fora@postgres:5432/fora_broker_es?sslmode=disable"
-      REDIS_URL: "redis://redis:6379/1"
+      REDIS_URL: "redis://broker:e2e-redis-broker-throwaway@redis:6379/1"
       BROKER_ID: "broker-es-e2e"
       BROKER_DOMAIN: "broker-es:8082"
       BROKER_PUBLIC_ORIGIN: "https://broker-es"
@@ -2685,6 +2738,8 @@ volumes:
   # Ephemeral RSA keypair written by rsa-keygen at stack-up (never committed);
   # private half read by the Exchange, public half by the aws-edge shim.
   rsa-keys:
+  # The Redis ACL redis-acl renders at stack-up; Redis reads it.
+  redis-acl:
   # Zitadel's Postgres data and the bootstrap volume the init one-shot writes the
   # admin PAT + the minted OIDC client id/secret into (identity reads the latter).
   zitadeldata:

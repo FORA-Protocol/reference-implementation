@@ -110,7 +110,9 @@ file next to it), and secrets go into a separate gitignored
 - **Catalog search (optional)** — the Broker runs at most one. Either
   `query_discovery_enabled = true` (the model and the catalog feeds; one
   search returns at most `query_discovery_result_limit` tracks, 20 by
-  default), or
+  default; `query_discovery_model` selects the Bedrock model, Amazon Nova
+  Lite by default, and an Anthropic model needs a one-time form, see
+  [Changing the catalog-search model on a running demo](#changing-the-catalog-search-model-on-a-running-demo)), or
   `elasticsearch_search` in `secrets.auto.tfvars` (an index someone else
   maintains, searched through the index owner's search template). The plan
   fails when both are set. An Elasticsearch search with a filter schema
@@ -1015,6 +1017,73 @@ apply, so it carries the key.
 Step 6 checks `docker compose ps ledger` and `https://evidence.demo.<domain>/healthz`
 (200), then opens the page in a browser. A purchase made through the demo shows
 its delivery rows and a verified delivery check.
+
+### Changing the catalog-search model on a running demo
+
+`query_discovery_model` selects the Bedrock model that turns a free-text query
+into search tags. It takes one of two forms:
+
+- a model id that Bedrock offers on demand in `aws_region`, such as
+  `amazon.nova-lite-v1:0`, the default;
+- the id of an inference profile that AWS defines, such as
+  `us.anthropic.claude-haiku-4-5-20251001-v1:0`. An inference profile is a
+  Bedrock id that sends each call to one of several regions. Bedrock offers
+  the Anthropic models only this way.
+
+The stack gives the Broker's IAM user, `<name_prefix>-broker-model`,
+permission for exactly the configured model: the model in `aws_region` for a
+model id, or the profile and the model in each region of the profile for a
+profile id. An id that starts with a geographic prefix of the AWS inference
+profiles (`global.`, `us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`, `ca.`) is a
+profile id. Terraform looks such a profile up in `aws_region`, and the plan
+fails when Bedrock has no profile of that id. A plain model id needs no
+lookup. The Broker sends the same request for both forms, so a change of model
+needs no new image.
+
+An Anthropic model answers only after someone submits Anthropic's use-case
+form for the AWS account. A person with rights on the account opens an
+Anthropic model in the Bedrock console and submits the form there, once per
+account. Until then Bedrock refuses every call with "Model use case details
+have not been submitted for this account", and every catalog search fails.
+Check the form before the rollout:
+
+```bash
+aws bedrock get-use-case-for-model-access --region <aws_region>   # an error means: no form yet
+```
+
+The rollout uses the procedure above, with these differences:
+
+1. Set the new value of `query_discovery_model` in `terraform.tfvars`.
+2. Plan into the private directory. The plan updates
+   `aws_iam_user_policy.broker_model[0]` in place, changes the `compose_yaml`
+   output, and wants to change the instance. Do not apply this plan.
+3. Apply the policy only, and read the targeted plan before confirming: it
+   must list the one policy and nothing under `module.vm`.
+
+   ```bash
+   terraform apply -target=aws_iam_user_policy.broker_model
+   ```
+
+4. Take the compose file from the saved plan, compare and install it, as in
+   steps 3 and 4 above. The Caddyfile does not change. The compose diff must
+   show only the `BROKER_IN_MEMORY_MODEL` line.
+5. Recreate only the Broker container. Broker calls fail for those seconds.
+
+   ```bash
+   $SSH "sudo docker compose -f /opt/fora/docker-compose.yml up -d --no-deps broker"
+   ```
+
+6. Check the setting and one search. `docker compose ps broker` must report
+   the container healthy, and the Broker log must have no Bedrock error after
+   one free-text search through the demo.
+
+   ```bash
+   $SSH "sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' \$(sudo docker compose -f /opt/fora/docker-compose.yml ps -q broker) | grep BROKER_IN_MEMORY_MODEL"
+   ```
+
+To return to Nova Lite, set `query_discovery_model = "amazon.nova-lite-v1:0"`
+(or remove the line) and run the same steps. Nothing else changes: no code, no
+image. Nova Lite needs no form.
 
 ## After the first deployment — updating
 

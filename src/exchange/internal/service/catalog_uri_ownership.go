@@ -7,12 +7,14 @@ import (
 )
 
 // RejectionReasonInvalidEntry is emitted when a ResourceEntry fails proto→repo
-// conversion (entryFromProto): a missing domain or path; a catalog URI, joined
-// from the two, that does not parse, carries userinfo, or names a host other
-// than the domain; or terms or metadata that will not marshal. Like every
-// per-entry verdict it refuses the whole submission, since a push is all or
-// nothing, and it is reported twice: beside the entry's URI in the
-// InvalidArgument message, and in the structured rejection log.
+// conversion (entryFromProto): U+0000 in any text value, which the catalog
+// cannot store; a missing domain or path; a catalog URI, joined from the two,
+// that does not parse, carries userinfo, or names a host other than the domain;
+// or terms or metadata that will not marshal. Like every per-entry verdict it
+// refuses the whole submission, since a push is all or nothing, and it is
+// reported twice: beside the entry's URI in the InvalidArgument message, and in
+// the structured rejection log. CatalogPushRejection.Detail says which of these
+// refusals also carry a detail.
 const RejectionReasonInvalidEntry = "invalid_entry"
 
 // RejectionReasonURIOwnedByOther is emitted when an entry's materialized URI is

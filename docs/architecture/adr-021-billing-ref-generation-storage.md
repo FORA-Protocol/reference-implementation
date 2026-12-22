@@ -1,6 +1,6 @@
 # ADR-021 — How `billing_ref` (the account id) is generated and stored
 
-**Status:** Proposed (2026-07-09) · D5 amended and open question 1 resolved (2026-07-13) · D6 added (2026-07-13) · D6 partly superseded (2026-07-14) · D3 superseded by ADR-026 amendment (2026-10-30) S2
+**Status:** Proposed (2026-07-09) · D5 amended and open question 1 resolved (2026-07-13) · D6 added (2026-07-13) · D6 partly superseded (2026-07-14) · D3 superseded by ADR-026 amendment (2026-10-30) S2 · Follow-up error policy amended (2026-12-15)
 **Amendment (2026-08-18):** The one denial reason this ADR wrote for both refusals became two.
 `DENIAL_REASON_BILLING_REF_INACTIVE` no longer exists: an agent with no `billing_ref` is denied
 `DENIAL_REASON_ACCOUNT_NOT_REGISTERED`, whose remedy is to call `Register`, and an account the SoR
@@ -264,6 +264,30 @@ billing account unknown to the SoR, is `DENIAL_REASON_ACCOUNT_INACTIVE`: contact
 the operator. This updates the wire vocabulary in D5 and the active-check
 follow-up below; their registration and billing decisions remain unchanged.
 
+### Account-check read-error amendment (2026-12-15)
+
+A SoR read that fails on the paid path no longer lets the purchase through. The Exchange refuses
+the whole request with `unavailable`, reserves no money for the item whose check failed, and logs
+the same `sor_active_check_failed` warning, with the SoR's error, for the operator. The reply names
+nothing of that error. When nothing was bought before the check failed, a retry with the same
+`idempotency_key` after the SoR answers again is bought as normal: the cache never stores errors,
+so the first read after recovery decides.
+Definitive answers are unchanged: an inactive account, and an account the SoR does not know, are
+still denied `DENIAL_REASON_ACCOUNT_INACTIVE`. Free content is untouched.
+
+This reverses the fail-open half of the error policy in the active-check follow-up below, for
+these reasons:
+
+- A switched-off account could otherwise keep buying, up to its remaining balance, for as long as
+  the SoR read failed. The balance limits how much it spends, not whether it may buy.
+- The answer is `unavailable`, not `internal`. A request's items run one after another, so an
+  earlier item may already be bought when a later item's check fails. The protocol reads
+  `unavailable` as "the outcome is unknown, retry with the same key"; any other code says that no
+  item was bought.
+- A ledger outage already refuses paid purchases with `unavailable`, so both dependencies of the
+  paid path now fail the same way.
+- The SoR's error can carry internal addresses and names, so it goes to the log, not to the caller.
+
 ### Implementation follow-ups
 
 - The agent-registration work should follow this ADR and point to it for how `billing_ref` is generated,
@@ -274,7 +298,9 @@ follow-up below; their registration and billing decisions remain unchanged.
   any money is reserved (through the 30-second read-through cache built for exactly this) and a
   switched-off account is denied in-body with `DENIAL_REASON_ACCOUNT_INACTIVE`
   (see the [account-denial amendment](#account-denial-vocabulary-amendment-2026-09-07) for the historical wire reason). Error policy on
-  the hot path: **definitive answers fail closed** — a known-inactive account and an account the SoR
+  the hot path, as first written (the
+  [account-check read-error amendment](#account-check-read-error-amendment-2026-12-15) reverses its
+  fail-open half): **definitive answers fail closed** — a known-inactive account and an account the SoR
   does not know are both denied; **transient SoR read errors fail open** — the transaction proceeds
   with a warning log. Reasons: the ledger balance check still bounds what any account can spend, a
   SoR outage must not stop every paid transaction on the platform, and the cache never stores

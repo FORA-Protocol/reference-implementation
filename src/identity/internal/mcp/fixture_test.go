@@ -276,10 +276,11 @@ type agent struct {
 // claimsFor is the upstream identity provision signs subject in with.
 func claimsFor(subject string) oidcup.Claims {
 	return oidcup.Claims{
-		Issuer:  "https://idp.example",
-		Subject: subject,
-		Email:   subject + "@acme.example",
-		Name:    "Dev " + subject,
+		Issuer:        "https://idp.example",
+		Subject:       subject,
+		Email:         subject + "@acme.example",
+		EmailVerified: true,
+		Name:          "Dev " + subject,
 	}
 }
 

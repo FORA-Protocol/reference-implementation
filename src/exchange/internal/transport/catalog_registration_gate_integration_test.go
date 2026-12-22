@@ -68,8 +68,8 @@ func (c registrationGateCase) pushOne(t *testing.T, h *pushHarness, callerID, pa
 
 // assertRegistrationRefusal checks the three halves of a refused push: the
 // caller's InvalidArgument naming the reason, no discoverable row at the URI,
-// and the operator's audit line under the same reason.
-func assertRegistrationRefusal(t *testing.T, h *pushHarness, uri string, err error, wantReason string) {
+// and the operator's audit line under the same reason, which it returns.
+func assertRegistrationRefusal(t *testing.T, h *pushHarness, uri string, err error, wantReason string) map[string]any {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("push for %s was accepted; want a refusal under %q", uri, wantReason)
@@ -79,7 +79,7 @@ func assertRegistrationRefusal(t *testing.T, h *pushHarness, uri string, err err
 		t.Fatalf("refusal %q does not name %q", err.Error(), wantReason)
 	}
 	assertOfferCount(t, h, uri, 0)
-	assertCatalogRejectLoggedForURI(t, h.logs, uri, wantReason)
+	return assertCatalogRejectLoggedForURI(t, h.logs, uri, wantReason)
 }
 
 // TestPushResources_RegisteredPublisherAccepted is the positive case the three

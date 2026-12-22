@@ -43,7 +43,7 @@ called out in §3 and §5.
 | `BROKER_ADDR` | Optional | The address the Broker listens on. Default `:8082`. The container image publishes port 8082, so if you change this you must change the published port too. | `:8082` |
 | `BROKER_LOG_LEVEL` | Optional | The lowest level of log record the Broker writes: `DEBUG`, `INFO`, `WARN` or `ERROR`, in any case. Default `INFO`. Any other value stops the Broker at start-up with a `broker.exit` line naming the variable. Read the section below before raising it. | `INFO` |
 | `FORA_TRUST_PROXY_HEADERS` | **Required** behind a TLS-terminating proxy, forbidden otherwise | Makes signature verification use the scheme from `X-Forwarded-Proto`, so requests signed for `https` verify behind a proxy that forwards plain `http`. Only the exact values `true` or `1` enable it — anything else keeps it off. **Never set it on a directly-exposed Broker** — see §4. | `true` |
-| `REDIS_URL` | Optional, **set it** | Redis connection string, used to remember which signed requests have already been seen. Leave it unset and each process remembers on its own — see the warning below. Username, password and TLS all travel inside the URL; there is no separate variable for them. | `rediss://:PASSWORD@cache.internal:6379/0` |
+| `REDIS_URL` | Optional, **set it** | Redis connection string, used to remember which signed requests have already been seen and each agent's spend for the month. Leave it unset and each process remembers on its own — see the warning below. Username, password and TLS all travel inside the URL; there is no separate variable for them. The URL logs in as the Broker's own user, `broker` ([`deploy/storage/redis/CONFIGURATION.md`](../../deploy/storage/redis/CONFIGURATION.md) §8). | `rediss://broker:PASSWORD@cache.internal:6379/0` |
 | `BROKER_ID` | Optional | A short name for this Broker, used in the documents it publishes. Default `broker-local`. | `broker-01` |
 | `BROKER_DOMAIN` | Optional | The public hostname of this Broker. It is written into the documents the Broker publishes, so it must match the name callers actually use. Default `broker.local`. | `broker.example` |
 | `BROKER_PUBLIC_ORIGIN` | Optional | The Broker's own https origin. Every request the Broker sends to an Exchange is signed naming this origin as its `Signature-Agent`, and the Exchange fetches the relay key from `<origin>/.well-known/http-message-signatures-directory`, so it must be where this Broker serves its key directory, over https, with the `Host` header preserved by any proxy in front. Default `https://<BROKER_DOMAIN>`. The key directory also names the Broker's list of withdrawn keys on this origin: its `revocation_url` is always `<origin>/.well-known/fora-key-revocations.json`, the address the Broker serves the list at, so the Exchange polls the list this Broker serves. **The Broker refuses to start** when the value is not an https origin: `https://`, a lowercase host, a port only when it is not 443, and nothing after it, so no path and no credentials. The refusal names the setting, not the value. | `https://broker.example` |
@@ -288,7 +288,7 @@ Values marked *fill in* are specific to your environment.
 BROKER_DSN=postgres://fora:<password>@<db-host>:5432/fora?sslmode=require
 BROKER_ADDR=:8082
 BROKER_LOG_LEVEL=INFO
-REDIS_URL=rediss://:<password>@<redis-host>:6379/0
+REDIS_URL=rediss://broker:<password>@<redis-host>:6379/0
 BROKER_ID=broker-01
 BROKER_DOMAIN=broker.example
 BROKER_RELAY_KEY_FILE=/keys/broker-key.json
@@ -338,7 +338,7 @@ and the Broker matches them against the index.
 |---|---|---|---|
 | `BROKER_IN_MEMORY_CATALOG_FILE` | One of these two **required** | Path to a JSONL catalog feed the Exchange ingests. | `/catalog/feed.jsonl` |
 | `BROKER_IN_MEMORY_CATALOG_URL` | The other, or both | An `https` URL of a JSONL catalog feed, fetched once at start. It carries no credentials. | `https://music.example/feed/feed.jsonl` |
-| `BROKER_IN_MEMORY_MODEL` | **Required** | The Bedrock model that extracts the tags. | `amazon.nova-lite-v1:0` |
+| `BROKER_IN_MEMORY_MODEL` | **Required** | The Bedrock model that extracts the tags: a model id, or the id of an inference profile. The Broker sends the same request for both forms. An Anthropic model answers only after someone submits Anthropic's use-case form for the AWS account in the Bedrock console, once per account. | `amazon.nova-lite-v1:0`, `us.anthropic.claude-haiku-4-5-20251001-v1:0` |
 | `BROKER_IN_MEMORY_RESULT_LIMIT` | **Required** | The most URLs one search returns, from 1 to 256. There is no default, for the same reason as `BROKER_ES_RESULT_LIMIT`. | `20` |
 
 With both sources set, the two feeds load into one index, and a URI in both

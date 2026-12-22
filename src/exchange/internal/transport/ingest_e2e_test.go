@@ -16,7 +16,6 @@ import (
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/catalogfeed"
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/exchangetest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/ingest"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/ingest/ingesttest"
@@ -179,10 +178,7 @@ func TestIngest_BadTermRejectedNotPersisted(t *testing.T) {
 	_, err := ingest.PushEntries(h.ctx,
 		mustCatalogClient(t, h.server.URL, kid, priv), pushTarget(publisherTenant, kid), entries)
 	assertConnectCode(t, err, connect.CodeInvalidArgument)
-	if violations := testutil.ValidationViolations(t, err); len(violations) != 0 {
-		t.Fatalf("refusal carries %d wire violation(s); want none: the ingest tier refused, not the wire tier",
-			len(violations))
-	}
+	assertNoWireViolation(t, err, "the ingest tier should refuse this push")
 
 	// All-or-nothing: NEITHER the bad nor the valid sibling persisted.
 	for _, p := range []string{goodPath, badPath} {

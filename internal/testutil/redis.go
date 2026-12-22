@@ -17,18 +17,27 @@ import (
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/tcstart"
 )
 
-// runRedis starts a redis:7-alpine container and returns it with a connected
-// client. Shared by StartRedis (per-test) and StartSharedRedis (one per package)
-// so the run + connect boilerplate exists in exactly one place.
-func runRedis(ctx context.Context) (*tcredis.RedisContainer, *redis.Client, error) {
+// redisLogin is the ACL user a client logs in as. The zero value logs in as
+// nobody, for a Redis without an ACL.
+type redisLogin struct {
+	user, secret string
+}
+
+// runRedis starts a redis:7-alpine container, customized by extra, and returns
+// it with a client logged in as login. Shared by StartRedis (per-test),
+// StartSharedRedis (one per package) and StartSharedACLRedis, so the run +
+// connect boilerplate exists in exactly one place.
+func runRedis(
+	ctx context.Context, login redisLogin, extra ...testcontainers.ContainerCustomizer,
+) (*tcredis.RedisContainer, *redis.Client, error) {
+	customizers := append([]testcontainers.ContainerCustomizer{
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("Ready to accept connections").
+				WithStartupTimeout(30 * time.Second),
+		),
+	}, extra...)
 	c, err := tcstart.Run(ctx, func(ctx context.Context) (*tcredis.RedisContainer, error) {
-		return tcredis.Run(
-			ctx, "redis:7-alpine",
-			testcontainers.WithWaitStrategy(
-				wait.ForLog("Ready to accept connections").
-					WithStartupTimeout(30*time.Second),
-			),
-		)
+		return tcredis.Run(ctx, "redis:7-alpine", customizers...)
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("start redis: %w", err)
@@ -43,6 +52,7 @@ func runRedis(ctx context.Context) (*tcredis.RedisContainer, *redis.Client, erro
 		_ = c.Terminate(context.Background())
 		return nil, nil, fmt.Errorf("parse redis url: %w", err)
 	}
+	opts.Username, opts.Password = login.user, login.secret
 	client := redis.NewClient(opts)
 	if pingErr := client.Ping(ctx).Err(); pingErr != nil {
 		_ = client.Close()
@@ -58,7 +68,7 @@ func runRedis(ctx context.Context) (*tcredis.RedisContainer, *redis.Client, erro
 // per package via a TestMain) for suites with several Redis-backed tests.
 func StartRedis(tb testing.TB, ctx context.Context) *redis.Client {
 	tb.Helper()
-	c, client, err := runRedis(ctx)
+	c, client, err := runRedis(ctx, redisLogin{})
 	if err != nil {
 		tb.Fatalf("%v", err)
 	}
@@ -98,7 +108,7 @@ func (s *SharedRedis) Reset(ctx context.Context) error {
 // is no migrate/snapshot step; the per-test reset is (*SharedRedis).Reset
 // (FLUSHDB). Sibling of db.StartSharedPostgres.
 func StartSharedRedis(ctx context.Context, logger *slog.Logger) (*SharedRedis, func(), error) {
-	c, client, err := runRedis(ctx)
+	c, client, err := runRedis(ctx, redisLogin{})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -22,6 +22,18 @@ output "postgres_password" {
   sensitive   = true
 }
 
+output "redis_acl" {
+  description = "The Redis ACL file the compose file mounts from /opt/fora/redis/users.acl: deploy/storage/redis/users.acl.template with each password slot filled by that user's SHA-256 hash. For a stack that delivers the bundle another way. It holds hashes, not passwords, and is sensitive only because it is derived from them."
+  value       = local.redis_acl
+  sensitive   = true
+}
+
+output "redis_ops_password" {
+  description = "Generated password for the Redis ops user (full rights), for the Redis runbook's checks and procedures. It is never delivered to the VM: Redis holds only its hash."
+  value       = random_password.redis_ops.result
+  sensitive   = true
+}
+
 output "zitadel_admin_password" {
   description = "Generated password for the Zitadel console admin (username zadmin). Needed to reach the console at the Zitadel hostname; the identity bootstrap script does not use it — it authenticates with the machine user's PAT."
   value       = random_password.zitadel_admin.result

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/oidcup"
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/identity/internal/signup"
 )
 
 // handleCallback is where Zitadel returns. The shared upstream flow reopens the
@@ -32,7 +33,18 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	subdomain, err := s.cfg.SignUp.SignIn(r.Context(), claims)
-	if err != nil {
+	switch {
+	case errors.Is(err, signup.ErrEmailUnverified):
+		// A page, like every other sign-up failure here, rather than a redirect: only
+		// the person can fix this, at their provider. The log names the account so an
+		// operator can find it there, and says whether the token carried an address at
+		// all: a token without one means the provider is not sending the email claims,
+		// which refuses every developer. The address itself is never logged.
+		logWarn(r, "oauthserver.signin.email_unverified",
+			"oidc_issuer", claims.Issuer, "oidc_subject", claims.Subject, "email_claim", claims.Email != "")
+		userError(w, http.StatusForbidden, emailUnverifiedMsg)
+		return
+	case err != nil:
 		s.unavailableOrServerError(w, r, "oauthserver.callback.provision", err)
 		return
 	}

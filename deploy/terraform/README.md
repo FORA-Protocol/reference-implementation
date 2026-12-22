@@ -150,12 +150,14 @@ own-DC publishers.
 ## Secrets — read this
 
 - The Terraform **state files are secrets**: they contain the rendered
-  cloud-init — the signing keys, the database passwords, every secret the
-  identity plane generates (the Vault root token, Zitadel's master key and
-  console admin password, the Identity Service's session and token-signing
-  keys), and the publisher console's session key. State is local and
-  gitignored in both stacks. Do not move it to a shared backend without
-  encryption.
+  cloud-init — the signing keys, the database passwords, the Broker's and the
+  healthcheck's Redis passwords, every secret the identity plane generates
+  (the Vault root token, Zitadel's master key and console admin password, the
+  Identity Service's session and token-signing keys), and the publisher
+  console's session key. They also hold the Redis `ops` password, which the
+  cloud-init does not carry: operators read it from the `redis_ops_password`
+  output. State is local and gitignored in both stacks. Do not move it to a
+  shared backend without encryption.
 - The staging VM receives its whole configuration — **every secret above
   included** — as EC2 user data. Anyone with EC2 read access in the AWS
   account can read user data back through the API

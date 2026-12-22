@@ -124,7 +124,9 @@ Rules:
    tag, for example "electronic" to genre:electronica. Never add an attribute the request does not
    state: "fast" is tempo:fast only, never also energy:high.
 4. The kind of content the music is for is a use:* tag: a vlog, podcast (including a podcast intro),
-   documentary, trailer or corporate video. Always include it when the request names one.
+   documentary, trailer or corporate video. Always include it when the request names one. Add one use:*
+   tag only, for the kind of content: the topic of that content is not a tag, so a "travel vlog" is
+   use:vlog only, never also use:travel.
 5. "No vocals", "without vocals", "no singing" and "instrumental" are always exclude ["vocals:true"].
    Never write include ["vocals:false"].
 6. Licensing and usage words are never tags: personal, commercial, online, YouTube, broadcast,

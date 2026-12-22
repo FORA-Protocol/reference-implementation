@@ -285,7 +285,7 @@ variable "query_discovery_enabled" {
 }
 
 variable "query_discovery_model" {
-  description = "Bedrock model the Broker calls for catalog search, available on demand in aws_region."
+  description = "Bedrock model the Broker calls for catalog search: a model id available on demand in aws_region (amazon.nova-lite-v1:0), or the id of an AWS-defined inference profile (us.anthropic.claude-haiku-4-5-20251001-v1:0). The Broker's IAM user may call only this model. An Anthropic model works only after someone submits Anthropic's use-case form for the account in the Bedrock console, once per account. To return to the default, set this variable back and roll out the change as the demo guide describes."
   type        = string
   default     = "amazon.nova-lite-v1:0"
   nullable    = false

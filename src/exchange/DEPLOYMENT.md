@@ -48,7 +48,7 @@ not exist, is a crash that does **not** fix itself (§4, §8).
 |---|---|---|
 | A PostgreSQL database and a user that owns it | `EXCHANGE_DSN` | `psql "$EXCHANGE_DSN" -c 'select 1'` |
 | **A second PostgreSQL database**, same user, for the account registry | `EXCHANGE_SOR_DSN` | `psql "$EXCHANGE_SOR_DSN" -c 'select 1'` |
-| A Redis instance | `REDIS_URL` | `redis-cli -u "$REDIS_URL" ping` → `PONG` |
+| A Redis instance that loads the platform's ACL, with a user for the Exchange in it ([`deploy/storage/redis/CONFIGURATION.md`](../../deploy/storage/redis/CONFIGURATION.md) §8) | `REDIS_URL` | `redis-cli -u "$REDIS_URL" ping` → `PONG` |
 | A public hostname for the Exchange, with TLS | `EXCHANGE_DOMAIN` | `curl -sI https://exchange.example.com` returns anything but a DNS error |
 | The address of your Broker's published document | `EXCHANGE_BROKER_WELLKNOWN_URL` | `curl -s https://broker.example.com/.well-known/fora.json` returns JSON |
 | An internal network range for the admin port | `ADMIN_ALLOWED_CIDRS` | You can name the CIDR your operators connect from |
@@ -70,7 +70,7 @@ this is the only place this document names one, and every command below reuses
 it:
 
 ```bash
-VERSION=1.3.0
+VERSION=1.4.0
 docker pull ghcr.io/fora-protocol/exchange:$VERSION
 ```
 
@@ -275,7 +275,7 @@ services:
       EXCHANGE_SOR_DSN: "postgres://fora:${DB_PASSWORD}@db.internal:5432/fora_sor?sslmode=require"
       # Optional; unset means INFO. The start-up check below reads INFO lines.
       EXCHANGE_LOG_LEVEL: "INFO"
-      REDIS_URL: "rediss://:${REDIS_PASSWORD}@cache.internal:6379/0"
+      REDIS_URL: "rediss://exchange:${REDIS_EXCHANGE_PASSWORD}@cache.internal:6379/0"
       EXCHANGE_DOMAIN: "exchange.example"
       EXCHANGE_PUBLIC_ORIGIN: "https://exchange.example"
       # The seat, which is this Exchange's own hostname — never a publisher's.

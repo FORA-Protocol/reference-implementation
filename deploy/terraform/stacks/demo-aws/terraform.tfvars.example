@@ -145,9 +145,13 @@ acme_email = "ops@example.com"
 
 # Broker catalog search (off by default): an agent's free-text query is matched
 # against the demo music feed through a Bedrock model. Creates an IAM user that
-# may invoke only that model; its key reaches the Broker alone. The model must
-# be enabled for the account in aws_region.
+# may invoke only that model; its key reaches the Broker alone. The model is a
+# model id available on demand in aws_region, or the id of an AWS-defined
+# inference profile. For an Anthropic model, someone must first submit
+# Anthropic's use-case form for the account in the Bedrock console (once per
+# account). Nova Lite, the default, needs no form.
 # query_discovery_enabled = true
 # query_discovery_model   = "amazon.nova-lite-v1:0"
+# query_discovery_model   = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 # The most tracks one search returns, best first (1 to 256).
 # query_discovery_result_limit = 20

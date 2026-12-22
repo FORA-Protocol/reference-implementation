@@ -80,6 +80,24 @@ func TestLogCapture_AssertLoggedOnceChecksTheCapturedRecord(t *testing.T) {
 	assertOneFailure(t, failures, "svc.warned logged at WARN, want INFO")
 }
 
+// AssertNeverLogged refuses a value found in any record, passes a capture that
+// never wrote it, and refuses an empty value, which would match every record.
+func TestLogCapture_AssertNeverLoggedRefusesAValueInAnyRecord(t *testing.T) {
+	t.Parallel()
+	capture, logger := NewLogCapture()
+	logger.Info("svc.event", "contact", "mailto:someone@publisher.example")
+
+	assertOneFailure(t, FailuresOf(t, func(tb testing.TB) {
+		capture.AssertNeverLogged(tb, "someone@publisher.example", "the address")
+	}), "a log record carries the address")
+	assertOneFailure(t, FailuresOf(t, func(tb testing.TB) {
+		capture.AssertNeverLogged(tb, "nobody@publisher.example", "another address")
+	}), "")
+	assertOneFailure(t, FailuresOf(t, func(tb testing.TB) {
+		capture.AssertNeverLogged(tb, "", "nothing")
+	}), "needs a value to look for")
+}
+
 // assertOneFailure fails t unless failures is empty when want is "", or holds
 // exactly one message containing want.
 func assertOneFailure(t *testing.T, failures []string, want string) {

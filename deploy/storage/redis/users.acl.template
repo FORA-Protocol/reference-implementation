@@ -1,0 +1,4 @@
+user default off
+user broker on #@BROKER_PASSWORD_SHA256@ resetchannels -@all +ping +client|setinfo +select +get +set +exists +incrby +expire +multi +exec ~httpsig:broker:replay:* ~budget:*
+user health on #@HEALTH_PASSWORD_SHA256@ resetchannels -@all +ping
+user ops on #@OPS_PASSWORD_SHA256@ ~* &* +@all

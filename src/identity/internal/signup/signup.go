@@ -1,5 +1,6 @@
-// Package signup owns the developer sign-up act: on a verified upstream sign-in it
-// mints the agent's subdomain, key, and card. It sits above custody (keystore) and
+// Package signup owns the developer sign-up act: on a verified upstream sign-in
+// whose email address the provider has confirmed, it mints the agent's subdomain,
+// key, and card. It sits above custody (keystore) and
 // persistence (the account/card stores) and depends on them through narrow ports, so
 // its policy is unit-testable with fakes and its wiring is integration-tested through
 // the HTTP surface.
@@ -99,15 +100,24 @@ func New(cfg Config) (*Service, error) {
 // the cache is invalidated. When the wait fails the error wraps
 // ErrAddressUnavailable and the agent is not handed out; a retry replays the
 // steps above as no-ops and waits again.
+//
+// Before any of that, a sign-in whose email address the provider has not
+// confirmed is refused with ErrEmailUnverified, and nothing is read or written.
+// That holds for a returning developer too: their account, key and card are left
+// exactly as they are.
 func (s *Service) SignIn(ctx context.Context, claims oidcup.Claims) (string, error) {
-	dev, err := s.resolveOrReserve(ctx, claims)
+	id, err := confirmed(claims)
+	if err != nil {
+		return "", err
+	}
+	dev, err := s.resolveOrReserve(ctx, id)
 	if err != nil {
 		return "", err
 	}
 	if err := s.ensureKey(ctx, dev.Subdomain); err != nil {
 		return "", err
 	}
-	if err := s.ensureCard(ctx, dev.Subdomain, claims); err != nil {
+	if err := s.ensureCard(ctx, dev.Subdomain, id); err != nil {
 		return "", err
 	}
 	s.cfg.Invalidator.Invalidate(dev.Subdomain)
@@ -117,14 +127,39 @@ func (s *Service) SignIn(ctx context.Context, claims oidcup.Claims) (string, err
 	return dev.Subdomain, nil
 }
 
+// confirmedIdentity is a sign-in whose email address the login provider has
+// confirmed. It is the only form of the sign-in identity the steps below accept, so
+// none of them can store or publish an address the provider has not vouched for.
+// confirmed is the only place one is made.
+type confirmedIdentity struct {
+	issuer, subject, email, name string
+}
+
+// confirmed refuses claims whose email address the provider has not confirmed. An
+// absent email_verified claim reads as false (oidcup.Claims), so a provider that
+// sends no email claims is refused too. This is the rule the publisher console and
+// the Exchange apply to a publisher's address. An empty address the provider marks
+// confirmed passes: it publishes no contact.
+func confirmed(claims oidcup.Claims) (confirmedIdentity, error) {
+	if !claims.EmailVerified {
+		return confirmedIdentity{}, ErrEmailUnverified
+	}
+	return confirmedIdentity{
+		issuer:  claims.Issuer,
+		subject: claims.Subject,
+		email:   claims.Email,
+		name:    claims.Name,
+	}, nil
+}
+
 // resolveOrReserve returns the developer's existing account or reserves a new one.
-func (s *Service) resolveOrReserve(ctx context.Context, claims oidcup.Claims) (account.Developer, error) {
-	dev, err := s.cfg.Developers.BySubject(ctx, claims.Issuer, claims.Subject)
+func (s *Service) resolveOrReserve(ctx context.Context, id confirmedIdentity) (account.Developer, error) {
+	dev, err := s.cfg.Developers.BySubject(ctx, id.issuer, id.subject)
 	switch {
 	case err == nil:
 		return dev, nil
 	case errors.Is(err, account.ErrNotFound):
-		return s.reserve(ctx, claims)
+		return s.reserve(ctx, id)
 	default:
 		return account.Developer{}, fmt.Errorf("signup: look up developer: %w", err)
 	}
@@ -132,16 +167,16 @@ func (s *Service) resolveOrReserve(ctx context.Context, claims oidcup.Claims) (a
 
 // reserve mints subdomains until one is free — or until a concurrent sign-in turns
 // out to have already created this identity's account, in which case that row wins.
-func (s *Service) reserve(ctx context.Context, claims oidcup.Claims) (account.Developer, error) {
+func (s *Service) reserve(ctx context.Context, id confirmedIdentity) (account.Developer, error) {
 	for attempt := 0; attempt < maxSlugAttempts; attempt++ {
 		slug, err := s.cfg.Slugs.New()
 		if err != nil {
 			return account.Developer{}, fmt.Errorf("signup: mint slug: %w", err)
 		}
 		dev, err := s.cfg.Developers.Reserve(ctx, account.Developer{
-			Issuer:    claims.Issuer,
-			Subject:   claims.Subject,
-			Email:     claims.Email,
+			Issuer:    id.issuer,
+			Subject:   id.subject,
+			Email:     id.email,
 			Subdomain: slug + "." + s.cfg.BaseDomain,
 		})
 		switch {
@@ -150,7 +185,7 @@ func (s *Service) reserve(ctx context.Context, claims oidcup.Claims) (account.De
 		case errors.Is(err, account.ErrSubdomainTaken):
 			continue
 		case errors.Is(err, account.ErrAlreadyExists):
-			return s.cfg.Developers.BySubject(ctx, claims.Issuer, claims.Subject)
+			return s.cfg.Developers.BySubject(ctx, id.issuer, id.subject)
 		default:
 			return account.Developer{}, fmt.Errorf("signup: reserve subdomain: %w", err)
 		}
@@ -178,40 +213,41 @@ func (s *Service) ensureKey(ctx context.Context, subdomain string) error {
 	return nil
 }
 
-// ensureCard writes the agent's Signature Agent Card from the sign-in claims. Upsert
-// is idempotent, so a returning developer's card is refreshed, not duplicated.
-func (s *Service) ensureCard(ctx context.Context, subdomain string, claims oidcup.Claims) error {
-	if _, err := s.cfg.Cards.Upsert(ctx, subdomain, cardFromClaims(subdomain, claims)); err != nil {
+// ensureCard writes the agent's Signature Agent Card from the confirmed sign-in
+// identity. Upsert is idempotent, so a returning developer's card is refreshed, not
+// duplicated.
+func (s *Service) ensureCard(ctx context.Context, subdomain string, id confirmedIdentity) error {
+	if _, err := s.cfg.Cards.Upsert(ctx, subdomain, cardFor(subdomain, id)); err != nil {
 		return fmt.Errorf("signup: write card: %w", err)
 	}
 	return nil
 }
 
-// cardFromClaims derives the public card from the sign-in identity. The agent's own
-// subdomain is its client_uri; the verified email becomes a mailto contact; purpose
-// stays empty — sign-up asserts no intended use on the agent's behalf.
-func cardFromClaims(subdomain string, claims oidcup.Claims) directory.Card {
+// cardFor derives the public card from the confirmed sign-in identity. The agent's
+// own subdomain is its client_uri; the confirmed email becomes a mailto contact;
+// purpose stays empty — sign-up asserts no intended use on the agent's behalf.
+func cardFor(subdomain string, id confirmedIdentity) directory.Card {
 	card := directory.Card{
-		ClientName: displayName(claims, subdomain),
+		ClientName: displayName(id, subdomain),
 		ClientURI:  "https://" + subdomain,
 	}
-	if claims.Email != "" {
-		card.Contacts = []string{"mailto:" + claims.Email}
+	if id.email != "" {
+		card.Contacts = []string{"mailto:" + id.email}
 	}
 	return card
 }
 
 // displayName falls back from the OIDC display name to the email local-part to the
 // subdomain, so the card always carries a non-empty client_name.
-func displayName(claims oidcup.Claims, subdomain string) string {
-	if claims.Name != "" {
-		return claims.Name
+func displayName(id confirmedIdentity, subdomain string) string {
+	if id.name != "" {
+		return id.name
 	}
-	if claims.Email != "" {
-		if at := strings.IndexByte(claims.Email, '@'); at > 0 {
-			return claims.Email[:at]
+	if id.email != "" {
+		if at := strings.IndexByte(id.email, '@'); at > 0 {
+			return id.email[:at]
 		}
-		return claims.Email
+		return id.email
 	}
 	return subdomain
 }

@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 )
 
 // emitUnpopulatedLiteral matches a protojson MarshalOptions composite literal
@@ -75,23 +77,10 @@ var forbiddenPaths = []string{
 	"src/exchange/internal/licenseterm",
 }
 
-// repoRoot walks up from the working directory to the go.mod root.
+// repoRoot is the repository root, for the guards that read the tree.
 func repoRoot(t testing.TB) string {
 	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("go.mod not found walking up from test dir")
-		}
-		dir = parent
-	}
+	return testutil.RepoRoot(t)
 }
 
 // appSourceFiles yields every non-test, non-generated .go file under src/ and

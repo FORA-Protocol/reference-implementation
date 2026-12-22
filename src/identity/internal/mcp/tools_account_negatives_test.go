@@ -339,13 +339,13 @@ func TestRegister_NeverLogsTheSubmittedFields(t *testing.T) {
 
 	// The success path.
 	callTool[registerResult](t, session, "fora_register", args)
-	assertUnlogged(t, f, sentinel, "a successful registration")
+	f.logs.AssertNeverLogged(t, sentinel, "the fields a successful registration submitted")
 
 	// And the failure path, which is where a naive fix leaks: the refusal handler
 	// records the whole cause for the operator.
 	f.exchange.failWith(errStub("the Exchange said no"))
 	callToolErr(t, session, "fora_register", args)
-	assertUnlogged(t, f, sentinel, "a refused registration")
+	f.logs.AssertNeverLogged(t, sentinel, "the fields a refused registration submitted")
 }
 
 // TestRegister_BoundsAnExchangeThatEchoesThePayloadBack drives the case the
@@ -443,20 +443,9 @@ func TestRegister_NeverLogsAMemberNameTheCallerChose(t *testing.T) {
 		t.Fatalf("the refusal %q does not name the offending member, so this test is "+
 			"not driving the path it claims to", msg)
 	}
-	assertUnlogged(t, f, sentinel, "a locally refused registration")
+	f.logs.AssertNeverLogged(t, sentinel, "the fields a locally refused registration submitted")
 	if len(f.exchange.Calls()) != 0 {
 		t.Error("the refused payload was signed and sent anyway")
-	}
-}
-
-// assertUnlogged fails when the sentinel appears anywhere in what the service
-// recorded.
-func assertUnlogged(t *testing.T, f *fixture, sentinel, what string) {
-	t.Helper()
-	for _, line := range f.logs.Lines() {
-		if strings.Contains(line, sentinel) {
-			t.Fatalf("%s put the submitted fields in a log line: %s", what, line)
-		}
 	}
 }
 

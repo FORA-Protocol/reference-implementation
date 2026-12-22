@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/auth"
@@ -115,12 +114,9 @@ func TestSignIn_RefusesATokenIssuedToAnotherClient(t *testing.T) {
 // records no account and opens no session.
 func TestSignIn_ReadsTheAuthorizedPartyFromTheRealToken(t *testing.T) {
 	provider := testutil.StartOIDCProvider(t, nil)
+	// issued is the console's token naming azp as its authorized party.
 	issued := func(azp string) func(string) string {
-		return func(nonce string) string {
-			claims := provider.Claims(time.Now(), consoleClient, "publisher-1", nonce)
-			claims.Email, claims.EmailVerified, claims.AuthorizedParty = "editor@publisher.example", true, azp
-			return provider.Sign(provider.Key, provider.KeyID, claims)
-		}
+		return publisherToken(provider, func(c *testutil.IDTokenClaims) { c.AuthorizedParty = azp }, nil)
 	}
 	for name, azp := range map[string]string{"issued to the identity service": identityClient, "naming no client": ""} {
 		t.Run(name, func(t *testing.T) {

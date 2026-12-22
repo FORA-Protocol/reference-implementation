@@ -429,8 +429,8 @@ type ingestRefusal struct{ rule, path, token, detail string }
 // assertIngestRefusal checks every face of an ingest-tier reject for the entry
 // at path: the rejection text renders the SDK's message behind the
 // invalid_license_terms reason for the entry's URI, and the server logged BOTH
-// lines a term refusal produces — the uniform one naming the entry and its
-// reason, which every refused entry gets, and the term tier's own, carrying the
+// lines a term refusal produces — the uniform one naming the entry, its reason
+// and the SDK's message as its detail, and the term tier's own, carrying the
 // violation's rule, entry-relative path and token. Asserting both is what keeps
 // them from collapsing into one that carries half the fields. Each record is
 // selected by URI because the harness's sink accumulates one per rejected
@@ -438,11 +438,11 @@ type ingestRefusal struct{ rule, path, token, detail string }
 func assertIngestRefusal(t *testing.T, h *pushHarness, path string, err error, want ingestRefusal) {
 	t.Helper()
 	uri := "https://" + h.publisherDom + path
-	text := uri + " (invalid_license_terms: " + want.detail + ")"
+	text := rejectionText(uri, service.RejectionReasonInvalidTerms, want.detail)
 	if !strings.Contains(err.Error(), text) {
 		t.Fatalf("rejection text = %q, want it to carry %q", err.Error(), text)
 	}
-	assertCatalogRejectLogged(t, h, path, service.RejectionReasonInvalidTerms)
+	assertRejectDetail(t, assertCatalogRejectLogged(t, h, path, service.RejectionReasonInvalidTerms), want.detail)
 	line := findLogRecord(t, h.logs.String(), "license term refused at ingest",
 		func(rec map[string]any) bool { return rec["uri"] == uri })
 	wantAttrs := map[string]string{"level": "WARN", "rule": want.rule, "path": want.path, "token": want.token}

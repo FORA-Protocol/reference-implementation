@@ -93,6 +93,22 @@ func (c *LogCapture) AssertLoggedOnce(tb testing.TB, event, level string) map[st
 	return AssertRecordOnce(tb, c.decoded(tb), event, level)
 }
 
+// AssertNeverLogged fails the test if value appears anywhere in a captured
+// record: in its message, a key or a field. what says, for the failure message,
+// what value is, such as "the unconfirmed address". An empty value would match
+// every record, so it is refused as a mistake in the test.
+func (c *LogCapture) AssertNeverLogged(tb testing.TB, value, what string) {
+	tb.Helper()
+	if value == "" {
+		tb.Fatalf("AssertNeverLogged needs a value to look for, here for %s", what)
+	}
+	for _, line := range c.Lines() {
+		if strings.Contains(line, value) {
+			tb.Fatalf("a log record carries %s: %s", what, line)
+		}
+	}
+}
+
 // decoded returns every record captured so far, decoded.
 func (c *LogCapture) decoded(tb testing.TB) []map[string]any {
 	tb.Helper()

@@ -11,6 +11,14 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// ReplayKeyPrefix is the Redis key prefix of the Broker's replay records: the
+// signatures its BrokerService has already accepted. The deployment's ACL,
+// deploy/storage/redis/users.acl.template, lets the broker user touch keys
+// under this prefix and under budget: only, so a change here needs the same
+// change there. The ACL integration test in this package fails until the two
+// agree.
+const ReplayKeyPrefix = "httpsig:broker:replay:"
+
 // Setup opens a redis client using the given DSN (redis://...), pings it once
 // to confirm reachability, and returns the client. When dsn is empty it
 // returns (nil, nil) — the Broker operates in Redis-less fallback mode.

@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/oidcup"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/internal/testutil"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/app"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/console/internal/auth"
@@ -65,18 +64,23 @@ func throughProvider(
 	t *testing.T, provider *testutil.OIDCProvider, accounts *recordingAccounts, logger *slog.Logger,
 ) option {
 	return func(c *app.Config, _ *exchangetest.Exchange) {
-		callback := c.PublicOrigin + auth.CallbackPath
-		provider.Register(callback)
-		upstream, err := oidcup.New(t.Context(), oidcup.Config{
-			Issuer: provider.URL, ClientID: consoleClient, ClientSecret: "console-secret",
-			RedirectURL: callback,
-		})
-		if err != nil {
-			t.Fatalf("provider client: %v", err)
-		}
+		upstream := provider.ClientFor(t, consoleClient, c.PublicOrigin+auth.CallbackPath)
 		accounts.AccountRepo = c.Accounts
 		c.Upstream, c.Accounts, c.Logger = upstream, accounts, logger
 	}
+}
+
+// publisherToken is the provider's answer to a sign-in at the console: the
+// token it issues to the console for publisher-1, whose address it has
+// confirmed, edited by change and signed with key. A nil change or key leaves
+// the token as the provider issues it.
+func publisherToken(
+	provider *testutil.OIDCProvider, change func(*testutil.IDTokenClaims), key *rsa.PrivateKey,
+) func(string) string {
+	return provider.Issuing(testutil.TokenSpec{
+		Now: time.Now(), Audience: consoleClient, Subject: "publisher-1",
+		Email: "editor@publisher.example", EmailVerified: true, Change: change, Key: key,
+	})
 }
 
 // TestConsole_SignsInOnlyThroughItsOwnProvider hands the console's callback
@@ -87,36 +91,29 @@ func TestConsole_SignsInOnlyThroughItsOwnProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("other key: %v", err)
 	}
-	// token is the provider's answer to a sign-in: the claims it issues to the
-	// console for the person, changed by change, signed with key.
-	token := func(change func(*testutil.IDTokenClaims), key *rsa.PrivateKey) func(string) string {
-		return func(nonce string) string {
-			claims := provider.Claims(time.Now(), consoleClient, "publisher-1", nonce)
-			claims.Email, claims.EmailVerified = "editor@publisher.example", true
-			change(&claims)
-			return provider.Sign(key, provider.KeyID, claims)
-		}
-	}
 	refused := []struct {
 		name  string
 		token func(string) string
 	}{
-		{"signed with a key the provider never published", token(func(*testutil.IDTokenClaims) {}, otherKey)},
+		{"signed with a key the provider never published", publisherToken(provider, nil, otherKey)},
 		{
 			"issued by the developers' instance",
-			token(func(c *testutil.IDTokenClaims) { c.Issuer = developersIssuer }, provider.Key),
+			publisherToken(provider, func(c *testutil.IDTokenClaims) { c.Issuer = developersIssuer }, nil),
 		},
 		{
 			"issued to the identity service",
-			token(func(c *testutil.IDTokenClaims) { c.Audience = identityClient }, provider.Key),
+			publisherToken(provider, func(c *testutil.IDTokenClaims) { c.Audience = identityClient }, nil),
 		},
 		{
 			"carrying another sign-in's nonce",
-			token(func(c *testutil.IDTokenClaims) { c.Nonce = "another-sign-in" }, provider.Key),
+			publisherToken(provider, func(c *testutil.IDTokenClaims) { c.Nonce = "another-sign-in" }, nil),
 		},
-		{"the developers' instance's token for the identity service", token(func(c *testutil.IDTokenClaims) {
-			c.Issuer, c.Audience = developersIssuer, identityClient
-		}, otherKey)},
+		{
+			"the developers' instance's token for the identity service",
+			publisherToken(provider, func(c *testutil.IDTokenClaims) {
+				c.Issuer, c.Audience = developersIssuer, identityClient
+			}, otherKey),
+		},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,7 +136,7 @@ func TestConsole_SignsInOnlyThroughItsOwnProvider(t *testing.T) {
 	t.Run("the provider's own token for the console", func(t *testing.T) {
 		accounts := &recordingAccounts{}
 		f := startConsole(t, verifiedClaims(), throughProvider(t, provider, accounts, testutil.DiscardLogger()))
-		provider.Answer(token(func(*testutil.IDTokenClaims) {}, provider.Key))
+		provider.Answer(publisherToken(provider, nil, nil))
 		if status, body := f.get(
 			t,
 			auth.LoginPath,

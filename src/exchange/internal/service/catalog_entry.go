@@ -6,10 +6,15 @@ package service
 // rebuild flows that call them.
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
+	"strings"
 
 	forav1 "github.com/FORA-Protocol/protocol/gen/go/fora/v1"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
 
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/catalogid"
 	"gitlab.postindustria.com/pi-ai/prebid-agentic-content-access/src/exchange/internal/metadatacodec"
@@ -37,8 +42,13 @@ func siteDomainFromURI(uri string) (string, error) {
 }
 
 // entryFromProto converts a ResourceEntry message into the repo.CatalogEntry
-// shape, materializing the stable resource_id and the pricing JSON payload.
+// shape, materializing the stable resource_id and the pricing JSON payload. It
+// first refuses an entry holding text the catalog cannot store
+// (unstorableTextError), before anything reads or writes that text.
 func entryFromProto(tenantID string, e *forav1.ResourceEntry) (repo.CatalogEntry, error) {
+	if field, found := nulTextField(e); found {
+		return repo.CatalogEntry{}, &unstorableTextError{field: field}
+	}
 	if e.GetDomain() == "" || e.GetPath() == "" {
 		return repo.CatalogEntry{}, fmt.Errorf("missing domain/path")
 	}
@@ -78,6 +88,96 @@ func entryFromProto(tenantID string, e *forav1.ResourceEntry) (repo.CatalogEntry
 		// present-but-empty field.
 		Title: titleOrNil(e.GetTitle()),
 	}, nil
+}
+
+// unstorableTextError refuses an entry that holds U+0000 (NUL) in any text
+// value: a string field, a list element, a map value or a map key, at any depth.
+// PostgreSQL stores neither form the catalog writes. A text column refuses the
+// byte, and protojson writes it into the jsonb documents as the escape \u0000,
+// which jsonb refuses. The protocol accepts U+0000 in every field it gives no
+// pattern, such as title, content_id, ext and a term's scopes, so without this
+// refusal such an entry failed its whole push as an internal error. Other
+// control characters are stored as sent.
+//
+// The message names the field only, never its value or a map key, so it is safe
+// to return to the caller and to log: it echoes no caller text.
+type unstorableTextError struct{ field string }
+
+func (e *unstorableTextError) Error() string {
+	return e.field + " contains the NUL character U+0000, which the catalog cannot store"
+}
+
+// rejectionDetail is the part of an entryFromProto refusal the caller is told
+// beside the invalid_entry reason. Only an unstorableTextError has one, because
+// only its message is written for the caller: it names the field and quotes no
+// caller text. The other conversion errors are written for the log. They quote
+// the joined URI back in URL-parser wording, carry protojson's wording, or say
+// only that the domain or the path is missing.
+func rejectionDetail(err error) string {
+	if e, ok := errors.AsType[*unstorableTextError](err); ok {
+		return e.Error()
+	}
+	return ""
+}
+
+// nulTextField walks every value the entry carries and reports where the first
+// U+0000 sits, as fieldPathOf renders it, and whether there is one. It reads
+// string values and string map keys. A map key appears only as a step of the
+// path, never as a value of its own, so a walk over values alone would miss a
+// U+0000 in an ext key. The walk is stable (fields in number order, map keys
+// sorted), so the same entry always names the same field.
+func nulTextField(e *forav1.ResourceEntry) (string, bool) {
+	var field string
+	found := false
+	// Range returns nil here: the callback returns only nil or Terminate.
+	_ = protorange.Options{Stable: true}.Range(e.ProtoReflect(), func(p protopath.Values) error {
+		last := p.Index(-1)
+		if !holdsNUL(last.Value.Interface()) && !keyHoldsNUL(last.Step) {
+			return nil
+		}
+		field, found = fieldPathOf(p.Path), true
+		return protorange.Terminate
+	}, nil)
+	return field, found
+}
+
+// holdsNUL reports whether v is a string that contains U+0000.
+func holdsNUL(v any) bool {
+	s, ok := v.(string)
+	return ok && strings.ContainsRune(s, 0)
+}
+
+// keyHoldsNUL reports whether step is a map key that contains U+0000.
+func keyHoldsNUL(step protopath.Step) bool {
+	return step.Kind() == protopath.MapIndexStep && holdsNUL(step.MapIndex().Interface())
+}
+
+// fieldPathOf renders where a value sits, relative to the ResourceEntry, in the
+// form the term check's log line and the SDK's entry verdict use: field names
+// joined by dots, each list index in brackets (terms[0].scopes[1]). It stops at
+// a field of a google.protobuf message, so a Struct reads as the field that
+// holds it (ext, attestations[0].claims) rather than as the Struct's own
+// fields. It also stops at a map key, which it never renders.
+func fieldPathOf(path protopath.Path) string {
+	var b strings.Builder
+	for _, step := range path[1:] {
+		switch step.Kind() {
+		case protopath.FieldAccessStep:
+			fd := step.FieldDescriptor()
+			if fd.ContainingMessage().FullName().Parent() == "google.protobuf" {
+				return b.String()
+			}
+			if b.Len() > 0 {
+				b.WriteByte('.')
+			}
+			b.WriteString(string(fd.Name()))
+		case protopath.ListIndexStep:
+			b.WriteString("[" + strconv.Itoa(step.ListIndex()) + "]")
+		default:
+			return b.String()
+		}
+	}
+	return b.String()
 }
 
 // authorityIsDomain refuses a catalog URI that does not name exactly the domain

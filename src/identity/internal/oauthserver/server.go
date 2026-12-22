@@ -189,6 +189,13 @@ func (s *Server) serverError(w http.ResponseWriter, r *http.Request, tag string,
 // sign-up server returns — browser or JSON — reads the same.
 const unavailableMsg = "the service is temporarily unavailable; try again"
 
+// emailUnverifiedMsg is the 403 a person gets when their login provider has not
+// confirmed their email address. Sign-up created nothing for them, and nothing
+// here can confirm the address: only the provider can, so the message sends them
+// there and back to the application that started the sign-in.
+const emailUnverifiedMsg = "your login provider has not confirmed your email address; " +
+	"confirm it with the provider, then sign in again from your application"
+
 // serviceUnavailable logs and answers a browser-facing 503 with the canonical
 // message. It is the one place the browser 503 leg is written; the compound helper
 // below and the /authorize store branch (whose non-store error is a 400, not a 500)
@@ -233,7 +240,14 @@ func logError(r *http.Request, msg string, err error) {
 // sibling identity transport WARN-logs ErrUnavailable the same way, and without
 // this the new handlers would answer 503 with no server-side trace.
 func logUnavailable(r *http.Request, msg string, err error) {
-	reqctx.FromContext(r.Context()).WarnContext(r.Context(), "identity."+msg, "err", err.Error())
+	logWarn(r, msg, "err", err.Error())
+}
+
+// logWarn records, at WARN, something an operator should look at that is not a
+// fault of this service, such as a sign-in the login provider let through with an
+// address it has not confirmed. args are structured slog key/value pairs.
+func logWarn(r *http.Request, msg string, args ...any) {
+	reqctx.FromContext(r.Context()).WarnContext(r.Context(), "identity."+msg, args...)
 }
 
 // logInfo records a sign-up success against the request logger, so a client

@@ -243,6 +243,43 @@ resource "random_bytes" "identity_token_signing_key" {
   length = 32
 }
 
+# ── Redis users ──────────────────────────────────────────────────────────────
+# One password for each user that logs in to Redis, as
+# deploy/storage/redis/users.acl.template defines them. Letters and digits
+# only: the broker password travels in REDIS_URL without escaping.
+#
+# Redis itself holds only their SHA-256 hashes (redis_acl below). The broker
+# password reaches the VM inside the Broker's REDIS_URL, and the health
+# password inside the Redis container's environment for its healthcheck, both
+# in the rendered compose file, like the Postgres password. The ops password
+# never reaches the VM: operators read it from the redis_ops_password output.
+
+resource "random_password" "redis_broker" {
+  length  = 32
+  special = false
+}
+
+resource "random_password" "redis_health" {
+  length  = 32
+  special = false
+}
+
+resource "random_password" "redis_ops" {
+  length  = 32
+  special = false
+}
+
+locals {
+  # The ACL file Redis loads: the shared template with each password slot
+  # filled by the SHA-256 of that user's password, and nothing else changed.
+  # A slot left unfilled is not a valid hash, so Redis refuses to start on it.
+  redis_acl = replace(replace(replace(
+    file("${path.module}/../../../storage/redis/users.acl.template"),
+    "@BROKER_PASSWORD_SHA256@", sha256(random_password.redis_broker.result)),
+    "@HEALTH_PASSWORD_SHA256@", sha256(random_password.redis_health.result)),
+  "@OPS_PASSWORD_SHA256@", sha256(random_password.redis_ops.result))
+}
+
 locals {
   # Static compose-network addressing: EXCHANGE_BILLING_TB_ADDRESS rejects
   # hostnames (IP:port only), so TigerBeetle gets a fixed address — host 10
@@ -368,6 +405,11 @@ locals {
     database_host     = local.database_host
     database_port     = local.database_port
     database_dsns     = local.database_dsns
+
+    # The two Redis logins that reach the VM: the Broker's, in its REDIS_URL,
+    # and the healthcheck's, in the Redis container's environment.
+    redis_broker_password = random_password.redis_broker.result
+    redis_health_password = random_password.redis_health.result
 
     # The onboarding block is gated by one flag; the precondition above
     # guarantees the image is set whenever the hostname is. The relay for its
@@ -503,6 +545,7 @@ locals {
   user_data = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
     compose_yaml            = local.compose_yaml
     caddyfile               = local.caddyfile
+    redis_acl               = local.redis_acl
     init_sql                = local.init_sql
     external_database       = local.external_database
     database_config_json    = local.database_config_json
